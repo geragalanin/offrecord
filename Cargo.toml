@@ -21,3 +21,11 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Smaller debug builds: line tables for our crates, no debug info for
+# dependencies (keeps target/ a few GB instead of 10+).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

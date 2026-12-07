@@ -10,9 +10,39 @@ bun install
 cargo build --workspace
 ```
 
-## Recording a Google Meet call end to end
+## Running the app
 
-Until the desktop app does this automatically, use the CLI.
+```bash
+bun run dev
+```
+
+This builds the native messaging host, the MCP server and the extension
+(`scripts/prepare-sidecars.sh debug`), starts Vite and opens the app. On
+launch the app copies the helpers to `~/Library/Application Support/Offrecord/bin/`
+and registers the native messaging host for Chrome, Arc, Brave, Edge and
+Chromium (both the release and the development host names).
+
+Then load the extension from `apps/extension/.output/chrome-mv3` (see
+[getting-started.md](getting-started.md)). Its ID is pinned to
+`dliknlimicbmmofejghbldneclgkofel` by the manifest key.
+
+To review the UI in a browser without the backend, run `bun run --cwd
+apps/desktop dev` and open http://localhost:1420: a development-only mock
+(`apps/desktop/src/dev/mock.ts`) answers the commands with sample data.
+
+Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder, and
+`OFFRECORD_SKIP_HELPER_INSTALL=1` to keep the app from registering helpers.
+
+## Building a release
+
+```bash
+bun run --cwd apps/desktop tauri build
+```
+
+Produces `target/release/bundle/macos/Offrecord.app` and a `.dmg`. Builds are
+not signed or notarized yet.
+
+## Recording without the app (CLI)
 
 1. Choose a library folder:
 
@@ -20,30 +50,13 @@ Until the desktop app does this automatically, use the CLI.
    cargo run -p offrecord-cli -- set-library ~/Offrecord
    ```
 
-2. Register the native messaging host for your Chromium-based browsers
-   (writes `app.offrecord.host.json` into each browser's `NativeMessagingHosts`
-   folder and copies the host binary to the app data `bin/` folder):
+2. Register the native messaging host:
 
    ```bash
    cargo build -p offrecord-host && cargo run -p offrecord-cli -- install-host
    ```
 
-3. Build the extension and load it:
-
-   ```bash
-   bun run build:extension
-   ```
-
-   In Chrome open `chrome://extensions`, turn on **Developer mode**, click
-   **Load unpacked** and pick `apps/extension/.output/chrome-mv3`. The extension
-   ID must be `dliknlimicbmmofejghbldneclgkofel` (pinned by the manifest key).
-   Allow the microphone on the setup page that opens, and pin the extension.
-
-4. Join a call (`https://meet.new`), click the Offrecord icon in the toolbar
-   and press **Start recording** (or press <kbd>⌥⇧R</kbd>). After the first
-   click on the icon, the **Record** button on the Meet page works for that tab.
-
-5. Stop the recording, then finalize it into the library:
+3. Record a call with the extension, then finalize it into the library:
 
    ```bash
    cargo run -p offrecord-cli -- staging
@@ -71,5 +84,6 @@ no key.
 Logs of the native host: `~/Library/Application Support/Offrecord/logs/host.log`.
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder while testing.
 
-For `bun run dev:extension` (WXT dev mode) register the development host name
-too: `cargo run -p offrecord-cli -- install-host --dev`.
+For `bun run dev:extension` (WXT dev mode) the extension uses the development
+host name, which the debug app registers too (or run
+`cargo run -p offrecord-cli -- install-host --dev`).

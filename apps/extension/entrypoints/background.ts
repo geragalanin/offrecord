@@ -113,6 +113,24 @@ export default defineBackground(() => {
     if (current.status !== "idle") {
       return { ok: false, code: "busy", message: "Offrecord is already recording." };
     }
+    // Ask Chrome first, while the click that invoked the extension still counts;
+    // the stream id stays valid for a few seconds.
+    let streamId: string;
+    try {
+      streamId = await browser.tabCapture.getMediaStreamId({ targetTabId: tabId });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/invoked|activeTab|permission/i.test(message)) {
+        return {
+          ok: false,
+          code: "needs-invocation",
+          message:
+            "Chrome needs one click on the Offrecord icon in the toolbar before it can record this tab.",
+        };
+      }
+      return { ok: false, code: "error", message };
+    }
+
     const host = await hostStatus();
     if (!host.ok) {
       return {
@@ -130,22 +148,6 @@ export default defineBackground(() => {
     }
     if (typeof host.freeBytes === "number" && host.freeBytes < MIN_FREE_BYTES) {
       return { ok: false, code: "host", message: "Less than 1 GB of disk space is free." };
-    }
-
-    let streamId: string;
-    try {
-      streamId = await browser.tabCapture.getMediaStreamId({ targetTabId: tabId });
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (/invoked|activeTab|permission/i.test(message)) {
-        return {
-          ok: false,
-          code: "needs-invocation",
-          message:
-            "Chrome needs one click on the Offrecord icon in the toolbar before it can record this tab.",
-        };
-      }
-      return { ok: false, code: "error", message };
     }
 
     const tab = await browser.tabs.get(tabId);
@@ -287,6 +289,34 @@ export default defineBackground(() => {
         void browser.tabs.create({ url: browser.runtime.getURL("/setup.html") });
         return;
     }
+  });
+
+  // The offscreen recorder talks to the native host through this relay:
+  // the service worker can always use connectNative, and the steady flow of
+  // messages keeps it alive while recording.
+  browser.runtime.onConnect.addListener((port) => {
+    const prefix = "native-relay:";
+    if (!port.name.startsWith(prefix)) return;
+    const host = port.name.slice(prefix.length);
+    if (host !== HOST) {
+      port.disconnect();
+      return;
+    }
+    let native: Browser.runtime.Port;
+    try {
+      native = browser.runtime.connectNative(host);
+    } catch {
+      port.disconnect();
+      return;
+    }
+    native.onMessage.addListener((m) => port.postMessage(m));
+    native.onDisconnect.addListener(() => {
+      try {
+        port.disconnect();
+      } catch {}
+    });
+    port.onMessage.addListener((m) => native.postMessage(m));
+    port.onDisconnect.addListener(() => native.disconnect());
   });
 
   browser.commands.onCommand.addListener(async (command, tab) => {

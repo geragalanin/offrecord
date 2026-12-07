@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "app.offrecord.desktop",
   "build": {
-    "beforeDevCommand": "cargo build -p offrecord-host -p offrecord-mcp && bun run dev",
+    "beforeDevCommand": "bash ../../scripts/prepare-sidecars.sh debug && bun run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build",
+    "beforeBuildCommand": "bash ../../scripts/prepare-sidecars.sh release && bun run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -43,6 +43,16 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "externalBin": ["binaries/offrecord-host", "binaries/offrecord-mcp"],
+    "resources": {
+      "../../extension/.output/chrome-mv3/": "extension/"
+    },
+    "category": "Productivity",
+    "shortDescription": "Local-first meeting recorder",
+    "copyright": "Copyright (c) 2026 Offrecord contributors",
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
   }
 }

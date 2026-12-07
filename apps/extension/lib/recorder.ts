@@ -47,7 +47,9 @@ export class TabRecorder {
     this.muted = cfg.meeting?.muted ?? null;
     this.link = new NativeLink({
       sessionId: cfg.sessionId,
-      connect: () => browser.runtime.connectNative(cfg.hostName) as unknown as PortLike,
+      // Relayed by the service worker (see entrypoints/background.ts).
+      connect: () =>
+        browser.runtime.connect({ name: `native-relay:${cfg.hostName}` }) as unknown as PortLike,
       onFatal: (message) => {
         cfg.onError(message);
         void this.stop("error", message);

@@ -11,7 +11,8 @@ read your meetings through MCP.
 - **Your files, your folder.** Recordings, transcripts and notes live in a folder
   you choose, as plain video, audio, JSON and Markdown files.
 - **Your keys, your models.** Bring an API key for speech-to-text (xAI, OpenAI,
-  more coming) and for notes (Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama).
+  more coming) and for notes (Anthropic, OpenAI, xAI, Gemini, OpenRouter, or a
+  local model). Auto mode picks the best provider and falls back when one fails.
 - **Bot-free.** A Chrome extension records the Meet tab: no bot joins your call.
 - **Speaker-aware.** Diarization plus your own microphone track and Meet's active
   speaker hints tell who said what.
@@ -31,7 +32,8 @@ offrecord-host ──▶ staging folder ──▶ Offrecord app: finalize ▶ tr
                                    offrecord-mcp ◀── your AI agents
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details,
+Start with [docs/getting-started.md](docs/getting-started.md). See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details,
 [docs/mcp.md](docs/mcp.md) to connect your AI agents,
 [docs/development.md](docs/development.md) to build and try it, and
 [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned.

@@ -102,6 +102,22 @@ user ("Me", or "Room 1..n" when several voices share the microphone), then names
 remaining speakers by overlap with Meet's active-speaker hints. Raw provider
 responses are kept so attribution can be re-run without paying again.
 
+## Choosing providers
+
+Every provider works on its own (with only an OpenAI or only an xAI key, that
+provider transcribes and writes notes). For each step Offrecord builds an
+ordered list of candidates (`offrecord_core::providers`):
+
+- **Auto**: the best provider the user has a key for, then the rest
+  (transcription: xAI, OpenAI; notes: Anthropic, OpenAI, xAI, Gemini,
+  OpenRouter).
+- **Explicit** provider and model: tried first; the others follow unless the
+  user turned fallback off.
+
+A candidate that fails with a key, balance, quota, outage, refusal or
+malformed-answer error hands over to the next one. The provider that did the
+work and the failed attempts are recorded in `meeting.json`.
+
 ## Notes (summaries)
 
 Templates are Markdown files with front matter. Two clients cover all providers:

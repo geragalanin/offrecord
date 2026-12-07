@@ -52,10 +52,14 @@ fn install_platform_store() -> keyring_core::Result<()> {
     ))
 }
 
-/// Uses an in-memory store (tests).
+/// Uses an in-memory store (tests). Installed once per process, so parallel
+/// tests share it instead of wiping each other's keys.
 pub fn init_mock() {
-    let _ = INIT.set(Ok(()));
-    keyring_core::set_default_store(keyring_core::mock::Store::new().expect("mock store"));
+    static MOCK: std::sync::Once = std::sync::Once::new();
+    MOCK.call_once(|| {
+        let _ = INIT.set(Ok(()));
+        keyring_core::set_default_store(keyring_core::mock::Store::new().expect("mock store"));
+    });
 }
 
 fn entry(provider: &str) -> Result<Entry, SecretsError> {

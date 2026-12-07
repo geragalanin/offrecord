@@ -226,6 +226,8 @@ export const api = {
   saveTemplate: (t: { id: string; name: string; description: string; prompt: string }) =>
     invoke<void>("save_template", t),
   deleteTemplate: (id: string) => invoke<void>("delete_template", { id }),
+  getLaunchAtLogin: () => invoke<boolean>("get_launch_at_login"),
+  setLaunchAtLogin: (enabled: boolean) => invoke<void>("set_launch_at_login", { enabled }),
 };
 
 /** URL the webview can load for a local file inside the library. */

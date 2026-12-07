@@ -3,7 +3,8 @@ import { useCallback, useState } from "react";
 export type Route =
   | { view: "library"; filter: "all" | "recorded" | "imported" }
   | { view: "meeting"; id: string; at?: number }
-  | { view: "settings"; section: SettingsSection };
+  | { view: "settings"; section: SettingsSection }
+  | { view: "usage" };
 
 export type SettingsSection =
   | "general"

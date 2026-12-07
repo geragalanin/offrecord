@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Upload } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -7,7 +8,7 @@ import { api, errorText } from "./lib/api";
 import { useAppInfo, useLibraryEvents, useMeetings } from "./lib/data";
 import { useRouter } from "./lib/route";
 import { useTheme } from "./lib/theme";
-import { LibraryView, MEDIA_EXTENSIONS } from "./views/Library";
+import { LibraryView, MEDIA_EXTENSIONS, pickAndImport } from "./views/Library";
 import { MeetingView } from "./views/Meeting";
 import { Onboarding } from "./views/Onboarding";
 import { SettingsView } from "./views/Settings";
@@ -51,6 +52,19 @@ export function App() {
   }, [info, onboarding]);
 
   const hovering = useDropImport(onboarding === false, setDropError);
+
+  // Actions chosen in the menu bar menu.
+  const { go } = router;
+  useEffect(() => {
+    const unlisten = listen<{ action: string }>("tray-action", (e) => {
+      if (e.payload.action === "import") void pickAndImport(setDropError);
+      if (e.payload.action === "settings") go({ view: "settings", section: "general" });
+      if (e.payload.action === "usage") go({ view: "usage" });
+    });
+    return () => {
+      void unlisten.then((f) => f());
+    };
+  }, [go]);
 
   if (error) {
     return (

@@ -23,7 +23,8 @@
           "x": 16,
           "y": 18
         },
-        "dragDropEnabled": true
+        "dragDropEnabled": true,
+        "visible": false
       }
     ],
     "security": {

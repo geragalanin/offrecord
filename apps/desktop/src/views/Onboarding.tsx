@@ -60,6 +60,7 @@ export function Onboarding({ info, onDone }: { info: AppInfo; onDone: () => void
   const [folder, setFolder] = useState(info.config.library_dir ?? info.suggested_library);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [atLogin, setAtLogin] = useState(true);
 
   const saveFolder = async () => {
     setBusy(true);
@@ -133,9 +134,26 @@ export function Onboarding({ info, onDone }: { info: AppInfo; onDone: () => void
       title="Install the Chrome extension"
       description="It records Google Meet calls without a bot and saves them here."
       footer={
-        <Button variant="primary" onClick={onDone}>
-          Open Offrecord
-        </Button>
+        <>
+          <label className="mr-auto flex items-center gap-2 text-[13px] text-fg-muted">
+            <input
+              type="checkbox"
+              checked={atLogin}
+              onChange={(e) => setAtLogin(e.target.checked)}
+              className="accent-[var(--fg)]"
+            />
+            Open Offrecord at login (runs in the menu bar)
+          </label>
+          <Button
+            variant="primary"
+            onClick={async () => {
+              await api.setLaunchAtLogin(atLogin).catch(() => {});
+              onDone();
+            }}
+          >
+            Open Offrecord
+          </Button>
+        </>
       }
     >
       <ExtensionGuide info={info} />

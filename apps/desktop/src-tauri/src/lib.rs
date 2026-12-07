@@ -1,6 +1,7 @@
 mod commands;
 mod jobs;
 mod state;
+mod tray;
 
 use std::path::PathBuf;
 
@@ -87,9 +88,13 @@ fn extension_dir(app: &tauri::App) -> Option<PathBuf> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_logging();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![tray::BACKGROUND_ARG]),
+        ))
         .setup(|app| {
             let (tx, rx) = mpsc::unbounded_channel();
             let state = AppState::new(tx, extension_dir(app))?;
@@ -99,10 +104,26 @@ pub fn run() {
             install_helpers();
             state.rebuild_index();
             app.manage(state);
+            tray::setup(app.handle())?;
             jobs::spawn_worker(app.handle().clone(), rx);
             jobs::resume_interrupted(&app.state::<AppState>());
             jobs::spawn_staging_watcher(app.handle().clone());
+            // Started at login: stay in the menu bar until the user opens the window.
+            if std::env::args().any(|a| a == tray::BACKGROUND_ARG) {
+                tray::hide_main(app.handle());
+            } else {
+                tray::show_main(app.handle());
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window keeps Offrecord running in the menu bar.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+            {
+                api.prevent_close();
+                tray::hide_main(window.app_handle());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -125,7 +146,16 @@ pub fn run() {
             commands::retry_failed_recordings,
             commands::save_template,
             commands::delete_template,
+            commands::get_launch_at_login,
+            commands::set_launch_at_login,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Offrecord");
+        .build(tauri::generate_context!())
+        .expect("error while starting Offrecord");
+
+    app.run(|handle, event| {
+        // Clicking the Dock icon (or opening the app again) shows the window.
+        if let tauri::RunEvent::Reopen { .. } = event {
+            tray::show_main(handle);
+        }
+    });
 }

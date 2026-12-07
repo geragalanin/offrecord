@@ -149,6 +149,7 @@ pub fn spawn_staging_watcher(app: AppHandle) {
             let recording = sessions.iter().any(|s| s.state == SessionState::Recording);
             if recording != last_recording {
                 last_recording = recording;
+                crate::tray::set_recording(&app, recording);
                 notify(&app, None);
             }
             if state.library().is_none() {

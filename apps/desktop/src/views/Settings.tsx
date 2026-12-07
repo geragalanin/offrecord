@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowRight, Check, ExternalLink, FolderOpen, KeyRound, Plus, Trash2 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   Badge,
   Button,
@@ -187,6 +187,29 @@ function LibraryFolder({ info }: { info: AppInfo }) {
   );
 }
 
+function LaunchAtLogin() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  useEffect(() => {
+    void api.getLaunchAtLogin().then(setEnabled);
+  }, []);
+  return (
+    <Field
+      label="Open at login"
+      hint="Offrecord runs in the menu bar: closing the window keeps it finishing and processing recordings. Quit from the menu bar icon."
+    >
+      <Switch
+        checked={enabled ?? false}
+        disabled={enabled === null}
+        label="Open at login"
+        onChange={async (v) => {
+          setEnabled(v);
+          await api.setLaunchAtLogin(v).catch(() => setEnabled(!v));
+        }}
+      />
+    </Field>
+  );
+}
+
 function General({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void }) {
   const c = info.config;
   return (
@@ -203,6 +226,7 @@ function General({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
           ]}
         />
       </Field>
+      <LaunchAtLogin />
       <Field
         label="Transcribe new recordings automatically"
         hint="Uses your speech-to-text provider after each call or import."

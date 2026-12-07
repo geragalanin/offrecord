@@ -681,3 +681,24 @@ pub fn delete_template(id: String) -> CmdResult<()> {
         Err(e) => Err(err(e)),
     }
 }
+
+// ---------- background ----------
+
+#[tauri::command]
+pub fn get_launch_at_login(app: AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> CmdResult<()> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    if enabled {
+        manager.enable().map_err(err)?;
+    } else {
+        manager.disable().map_err(err)?;
+    }
+    crate::tray::sync_login_item(&app);
+    Ok(())
+}

@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/src-tauri/gen/schemas
+
+# JS
+node_modules/
+dist/
+dist-ssr/
+.output/
+.wxt/
+stats.html
+web-ext.config.ts
+*.local
+*.tsbuildinfo
+
+# Logs
+*.log
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Local binaries fetched for development (ffmpeg sidecar etc.)
+apps/desktop/src-tauri/binaries/
+
+# Secrets
+.env
+.env.*

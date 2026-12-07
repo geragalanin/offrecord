@@ -1,0 +1,23 @@
+{
+  "name": "offrecord",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run --cwd apps/desktop tauri dev",
+    "dev:extension": "bun run --cwd apps/extension dev",
+    "build:extension": "bun run --cwd apps/extension build",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun run --filter '*' test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

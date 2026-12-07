@@ -1,0 +1,64 @@
+# Offrecord
+
+Local-first meeting recorder. Record Google Meet calls from Chrome, keep every
+file on your own disk, transcribe with your own API keys, and let your AI agents
+read your meetings through MCP.
+
+> Status: early development (pre-v1). Not ready for everyday use yet.
+
+## Why
+
+- **Your files, your folder.** Recordings, transcripts and notes live in a folder
+  you choose, as plain video, audio, JSON and Markdown files.
+- **Your keys, your models.** Bring an API key for speech-to-text (xAI, OpenAI,
+  more coming) and for notes (Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama).
+- **Bot-free.** A Chrome extension records the Meet tab: no bot joins your call.
+- **Speaker-aware.** Diarization plus your own microphone track and Meet's active
+  speaker hints tell who said what.
+- **Agent-ready.** A built-in MCP server lets Claude, Cursor, Codex and other
+  agents list, search and read your meetings.
+
+## How it works
+
+```
+Chrome (Meet tab) ──tabCapture──▶ Offrecord extension
+        │ native messaging (chunks)
+        ▼
+offrecord-host ──▶ staging folder ──▶ Offrecord app: finalize ▶ transcribe ▶ summarize ▶ index
+                                              │
+                                   your library folder (video, transcript.md, summary.md)
+                                              │
+                                   offrecord-mcp ◀── your AI agents
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details and
+[docs/ROADMAP.md](docs/ROADMAP.md) for what is planned.
+
+## Repository layout
+
+| Path | What |
+| --- | --- |
+| `apps/desktop` | Tauri v2 desktop app (Rust shell + React UI) |
+| `apps/extension` | Chrome MV3 extension (WXT) |
+| `crates/offrecord-core` | Shared library: paths, config, library layout, pipeline, providers |
+| `crates/offrecord-host` | Chrome native messaging host that writes recordings to disk |
+| `crates/offrecord-mcp` | MCP server (stdio) exposing your recordings to agents |
+| `crates/offrecord-cli` | Developer CLI for processing recordings without the UI |
+| `packages/protocol` | Message types shared by the extension and the host |
+
+## Development
+
+Requirements: Rust (stable), [Bun](https://bun.sh), ffmpeg on `PATH`, and on
+macOS the Xcode command line tools.
+
+```bash
+bun install
+bun run dev              # desktop app
+bun run dev:extension    # extension in watch mode
+cargo test --workspace
+bun run lint && bun run typecheck
+```
+
+## License
+
+[MIT](LICENSE)

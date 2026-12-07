@@ -1,9 +1,14 @@
-//! Catalog of AI providers and automatic selection from the keys the user set.
+//! Catalog of AI providers, automatic selection, and failover order.
+//!
+//! - **Auto** (no provider configured): the best provider the user has a key
+//!   for, then the others as fallbacks.
+//! - **Explicit** provider (and optionally model): that provider first; the
+//!   other providers with keys follow as fallbacks unless the user turned
+//!   fallback off.
 //!
 //! Every provider works on its own: with only an OpenAI key, OpenAI does both
-//! transcription and notes; with only an xAI key, Grok does both. Providers
-//! without speech-to-text (Anthropic, Gemini via OpenAI-compatible API,
-//! OpenRouter, local models) can only write notes.
+//! transcription and notes; with only an xAI key, Grok does both. Anthropic,
+//! Gemini, OpenRouter and local models only write notes.
 
 use crate::config::Config;
 
@@ -19,16 +24,28 @@ pub enum LlmApi {
 pub struct ProviderSpec {
     pub id: &'static str,
     pub name: &'static str,
-    /// Default speech-to-text model, if the provider transcribes audio.
-    pub stt_model: Option<&'static str>,
+    /// Speech-to-text models; the first is the default.
+    pub stt_models: &'static [&'static str],
     /// Approximate speech-to-text price per hour of audio (USD), for estimates.
     pub stt_usd_per_hour: Option<f64>,
-    /// Default model for notes, if the provider offers a language model.
-    pub llm_model: Option<&'static str>,
+    /// Models for notes; the first is the default.
+    pub llm_models: &'static [&'static str],
     pub llm_api: Option<LlmApi>,
     pub base_url: &'static str,
     /// Local servers need no key.
     pub needs_key: bool,
+    /// Where to get a key.
+    pub key_url: &'static str,
+}
+
+impl ProviderSpec {
+    pub fn stt_default(&self) -> Option<&'static str> {
+        self.stt_models.first().copied()
+    }
+
+    pub fn llm_default(&self) -> Option<&'static str> {
+        self.llm_models.first().copied()
+    }
 }
 
 impl PartialEq for ProviderSpec {
@@ -43,79 +60,95 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec {
         id: "xai",
         name: "xAI (Grok)",
-        stt_model: Some("grok-voice-transcribe-2.0"),
+        stt_models: &["grok-voice-transcribe-2.0"],
         stt_usd_per_hour: Some(0.10),
-        llm_model: Some("grok-4.7"),
+        llm_models: &["grok-4.7"],
         llm_api: Some(LlmApi::OpenAiCompatible),
         base_url: "https://api.x.ai/v1",
         needs_key: true,
+        key_url: "https://console.x.ai/team/default/api-keys",
     },
     ProviderSpec {
         id: "openai",
         name: "OpenAI",
-        stt_model: Some("gpt-4o-transcribe-diarize"),
+        stt_models: &["gpt-4o-transcribe-diarize", "whisper-1"],
         stt_usd_per_hour: Some(0.36),
-        llm_model: Some("gpt-6.2-sol"),
+        llm_models: &["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"],
         llm_api: Some(LlmApi::OpenAiCompatible),
         base_url: "https://api.openai.com/v1",
         needs_key: true,
+        key_url: "https://platform.openai.com/api-keys",
     },
     ProviderSpec {
         id: "anthropic",
         name: "Anthropic (Claude)",
-        stt_model: None,
+        stt_models: &[],
         stt_usd_per_hour: None,
-        llm_model: Some("claude-sonnet-5-5"),
+        llm_models: &[
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+        ],
         llm_api: Some(LlmApi::Anthropic),
         base_url: "https://api.anthropic.com/v1",
         needs_key: true,
+        key_url: "https://platform.claude.com/settings/keys",
     },
     ProviderSpec {
         id: "gemini",
         name: "Google Gemini",
-        stt_model: None,
+        stt_models: &[],
         stt_usd_per_hour: None,
-        llm_model: Some("gemini-3.8-flash"),
+        llm_models: &[
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+        ],
         llm_api: Some(LlmApi::OpenAiCompatible),
         base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
         needs_key: true,
+        key_url: "https://aistudio.google.com/apikey",
     },
     ProviderSpec {
         id: "openrouter",
         name: "OpenRouter",
-        stt_model: None,
+        stt_models: &[],
         stt_usd_per_hour: None,
-        llm_model: Some("anthropic/claude-sonnet-5.5"),
+        llm_models: &["openrouter/auto"],
         llm_api: Some(LlmApi::OpenAiCompatible),
         base_url: "https://openrouter.ai/api/v1",
         needs_key: true,
+        key_url: "https://openrouter.ai/settings/keys",
     },
     ProviderSpec {
         id: "ollama",
         name: "Ollama (local)",
-        stt_model: None,
+        stt_models: &[],
         stt_usd_per_hour: None,
-        llm_model: Some("llama3.3"),
+        llm_models: &["llama3.3"],
         llm_api: Some(LlmApi::OpenAiCompatible),
         base_url: "http://127.0.0.1:11434/v1",
         needs_key: false,
+        key_url: "",
     },
     ProviderSpec {
         id: "lmstudio",
         name: "LM Studio (local)",
-        stt_model: None,
+        stt_models: &[],
         stt_usd_per_hour: None,
-        llm_model: None,
+        llm_models: &[],
         llm_api: Some(LlmApi::OpenAiCompatible),
         base_url: "http://127.0.0.1:1234/v1",
         needs_key: false,
+        key_url: "",
     },
 ];
 
-/// Automatic order for transcription.
-const STT_ORDER: &[&str] = &["xai", "openai"];
-/// Automatic order for notes when the transcription provider has no LLM key.
-const LLM_ORDER: &[&str] = &["anthropic", "openai", "xai", "gemini", "openrouter"];
+/// Auto order for transcription (best first).
+pub const STT_ORDER: &[&str] = &["xai", "openai"];
+/// Auto order for notes (best first). Local servers are used only when chosen.
+pub const LLM_ORDER: &[&str] = &["anthropic", "openai", "xai", "gemini", "openrouter"];
 
 pub fn spec(id: &str) -> Option<&'static ProviderSpec> {
     PROVIDERS.iter().find(|p| p.id == id)
@@ -131,6 +164,8 @@ pub enum ResolveError {
     NoLlm(String),
     #[error("no API key for {0}")]
     MissingKey(String),
+    #[error("choose a model for {0}")]
+    NoModel(String),
     #[error("add an OpenAI or xAI API key to transcribe meetings")]
     NoSttProvider,
     #[error(
@@ -139,6 +174,7 @@ pub enum ResolveError {
     NoLlmProvider,
 }
 
+/// A provider + model to try.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub provider: &'static ProviderSpec,
@@ -146,79 +182,118 @@ pub struct Resolved {
     pub base_url: String,
 }
 
-/// Picks the transcription provider: the configured one, else the first with a key.
-pub fn resolve_stt(cfg: &Config, has_key: &dyn Fn(&str) -> bool) -> Result<Resolved, ResolveError> {
-    let pick = |p: &'static ProviderSpec| Resolved {
-        provider: p,
-        model: cfg
-            .transcription
-            .model
-            .clone()
-            .unwrap_or_else(|| p.stt_model.unwrap_or_default().to_string()),
-        base_url: cfg
-            .transcription
-            .base_url
-            .clone()
-            .filter(|_| cfg.transcription.provider.as_deref() == Some(p.id))
-            .unwrap_or_else(|| p.base_url.to_string()),
-    };
-    if let Some(id) = &cfg.transcription.provider {
-        let p = spec(id).ok_or_else(|| ResolveError::Unknown(id.clone()))?;
-        if p.stt_model.is_none() {
-            return Err(ResolveError::NoStt(p.name.into()));
-        }
-        if p.needs_key && !has_key(p.id) {
-            return Err(ResolveError::MissingKey(p.name.into()));
-        }
-        return Ok(pick(p));
-    }
-    STT_ORDER
-        .iter()
-        .filter_map(|id| spec(id))
-        .find(|p| has_key(p.id))
-        .map(pick)
-        .ok_or(ResolveError::NoSttProvider)
+/// Base URL for a provider: the user's custom endpoint or the default.
+fn endpoint(cfg: &Config, p: &ProviderSpec) -> String {
+    cfg.endpoints
+        .get(p.id)
+        .cloned()
+        .unwrap_or_else(|| p.base_url.to_string())
 }
 
-/// Picks the notes provider: the configured one; else the transcription
-/// provider if it has a language model; else the first provider with a key.
-pub fn resolve_llm(cfg: &Config, has_key: &dyn Fn(&str) -> bool) -> Result<Resolved, ResolveError> {
-    let pick = |p: &'static ProviderSpec, use_config_model: bool| Resolved {
-        provider: p,
-        model: cfg
-            .summary
-            .model
-            .clone()
-            .filter(|_| use_config_model)
-            .unwrap_or_else(|| p.llm_model.unwrap_or_default().to_string()),
-        base_url: cfg
-            .summary
-            .base_url
-            .clone()
-            .filter(|_| use_config_model)
-            .unwrap_or_else(|| p.base_url.to_string()),
-    };
-    if let Some(id) = &cfg.summary.provider {
+fn usable(p: &ProviderSpec, has_key: &dyn Fn(&str) -> bool) -> bool {
+    !p.needs_key || has_key(p.id)
+}
+
+/// Transcription providers to try, in order.
+pub fn stt_candidates(
+    cfg: &Config,
+    has_key: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Resolved>, ResolveError> {
+    let t = &cfg.transcription;
+    let mut out = Vec::new();
+    if let Some(id) = &t.provider {
+        let p = spec(id).ok_or_else(|| ResolveError::Unknown(id.clone()))?;
+        if p.stt_models.is_empty() {
+            return Err(ResolveError::NoStt(p.name.into()));
+        }
+        if !usable(p, has_key) {
+            return Err(ResolveError::MissingKey(p.name.into()));
+        }
+        out.push(Resolved {
+            provider: p,
+            model: t
+                .model
+                .clone()
+                .unwrap_or_else(|| p.stt_default().unwrap_or_default().to_string()),
+            base_url: t.base_url.clone().unwrap_or_else(|| endpoint(cfg, p)),
+        });
+        if !t.fallback {
+            return Ok(out);
+        }
+    }
+    for p in STT_ORDER.iter().filter_map(|id| spec(id)) {
+        if usable(p, has_key) && !out.iter().any(|r| r.provider == p) {
+            out.push(Resolved {
+                provider: p,
+                model: p.stt_default().unwrap_or_default().to_string(),
+                base_url: endpoint(cfg, p),
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err(ResolveError::NoSttProvider);
+    }
+    Ok(out)
+}
+
+/// Notes providers to try, in order.
+pub fn llm_candidates(
+    cfg: &Config,
+    has_key: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Resolved>, ResolveError> {
+    let s = &cfg.summary;
+    let mut out = Vec::new();
+    if let Some(id) = &s.provider {
         let p = spec(id).ok_or_else(|| ResolveError::Unknown(id.clone()))?;
         if p.llm_api.is_none() {
             return Err(ResolveError::NoLlm(p.name.into()));
         }
-        if p.needs_key && !has_key(p.id) {
+        if !usable(p, has_key) {
             return Err(ResolveError::MissingKey(p.name.into()));
         }
-        return Ok(pick(p, true));
+        let model = s
+            .model
+            .clone()
+            .or_else(|| p.llm_default().map(String::from))
+            .ok_or_else(|| ResolveError::NoModel(p.name.into()))?;
+        out.push(Resolved {
+            provider: p,
+            model,
+            base_url: s.base_url.clone().unwrap_or_else(|| endpoint(cfg, p)),
+        });
+        if !s.fallback {
+            return Ok(out);
+        }
     }
-    if let Ok(stt) = resolve_stt(cfg, has_key)
-        && stt.provider.llm_api.is_some()
-    {
-        return Ok(pick(stt.provider, false));
+    for p in LLM_ORDER.iter().filter_map(|id| spec(id)) {
+        if usable(p, has_key) && !out.iter().any(|r| r.provider == p) {
+            out.push(Resolved {
+                provider: p,
+                model: p.llm_default().unwrap_or_default().to_string(),
+                base_url: endpoint(cfg, p),
+            });
+        }
     }
-    LLM_ORDER
-        .iter()
-        .filter_map(|id| spec(id))
-        .find(|p| has_key(p.id))
-        .map(|p| pick(p, false))
-        .ok_or(ResolveError::NoLlmProvider)
+    if out.is_empty() {
+        return Err(ResolveError::NoLlmProvider);
+    }
+    Ok(out)
+}
+
+/// The provider that will be tried first for transcription.
+pub fn resolve_stt(cfg: &Config, has_key: &dyn Fn(&str) -> bool) -> Result<Resolved, ResolveError> {
+    stt_candidates(cfg, has_key).map(|mut v| v.remove(0))
+}
+
+/// The provider that will be tried first for notes.
+pub fn resolve_llm(cfg: &Config, has_key: &dyn Fn(&str) -> bool) -> Result<Resolved, ResolveError> {
+    llm_candidates(cfg, has_key).map(|mut v| v.remove(0))
+}
+
+/// Whether an HTTP status means "try another provider": bad or missing key,
+/// no balance/quota, rate limits that outlived retries, outages.
+pub fn is_failover_status(status: u16) -> bool {
+    matches!(status, 401 | 402 | 403 | 404 | 408 | 429) || status >= 500
 }
 
 #[cfg(test)]
@@ -227,6 +302,10 @@ mod tests {
 
     fn keys(list: &'static [&'static str]) -> impl Fn(&str) -> bool {
         move |id| list.contains(&id)
+    }
+
+    fn ids(v: &[Resolved]) -> Vec<&str> {
+        v.iter().map(|r| r.provider.id).collect()
     }
 
     #[test]
@@ -252,24 +331,65 @@ mod tests {
         let cfg = Config::default();
         let has = keys(&["anthropic"]);
         assert_eq!(resolve_stt(&cfg, &has), Err(ResolveError::NoSttProvider));
-        assert_eq!(resolve_llm(&cfg, &has).unwrap().provider.id, "anthropic");
+        assert_eq!(resolve_llm(&cfg, &has).unwrap().model, "claude-opus-5-5");
     }
 
     #[test]
-    fn explicit_choices_are_respected_and_checked() {
+    fn auto_picks_the_best_and_keeps_the_rest_as_fallbacks() {
+        let cfg = Config::default();
+        let has = keys(&["openai", "xai", "anthropic"]);
+        assert_eq!(ids(&stt_candidates(&cfg, &has).unwrap()), ["xai", "openai"]);
+        assert_eq!(
+            ids(&llm_candidates(&cfg, &has).unwrap()),
+            ["anthropic", "openai", "xai"]
+        );
+    }
+
+    #[test]
+    fn explicit_choice_first_then_fallbacks_unless_disabled() {
         let mut cfg = Config::default();
         cfg.transcription.provider = Some("openai".into());
-        cfg.summary.provider = Some("anthropic".into());
+        cfg.summary.provider = Some("xai".into());
+        cfg.summary.model = Some("grok-custom".into());
         let has = keys(&["xai", "openai", "anthropic"]);
-        assert_eq!(resolve_stt(&cfg, &has).unwrap().provider.id, "openai");
-        assert_eq!(resolve_llm(&cfg, &has).unwrap().model, "claude-sonnet-5-5");
+        assert_eq!(ids(&stt_candidates(&cfg, &has).unwrap()), ["openai", "xai"]);
+        let llm = llm_candidates(&cfg, &has).unwrap();
+        assert_eq!(ids(&llm), ["xai", "anthropic", "openai"]);
+        assert_eq!(llm[0].model, "grok-custom");
+        assert_eq!(llm[1].model, "claude-opus-5-5");
 
+        cfg.summary.fallback = false;
+        assert_eq!(ids(&llm_candidates(&cfg, &has).unwrap()), ["xai"]);
+    }
+
+    #[test]
+    fn invalid_choices_are_reported() {
+        let mut cfg = Config::default();
+        let has = keys(&["xai"]);
         cfg.transcription.provider = Some("anthropic".into());
         assert!(matches!(
             resolve_stt(&cfg, &has),
             Err(ResolveError::NoStt(_))
         ));
-        cfg.summary.provider = Some("ollama".into());
-        assert_eq!(resolve_llm(&cfg, &keys(&[])).unwrap().provider.id, "ollama");
+        cfg.transcription.provider = Some("openai".into());
+        assert!(matches!(
+            resolve_stt(&cfg, &has),
+            Err(ResolveError::MissingKey(_))
+        ));
+        cfg.summary.provider = Some("lmstudio".into());
+        assert!(matches!(
+            resolve_llm(&cfg, &has),
+            Err(ResolveError::NoModel(_))
+        ));
+        cfg.summary.model = Some("qwen3".into());
+        assert_eq!(resolve_llm(&cfg, &has).unwrap().provider.id, "lmstudio");
+    }
+
+    #[test]
+    fn failover_statuses() {
+        for s in [401, 402, 403, 429, 500, 529] {
+            assert!(is_failover_status(s), "{s}");
+        }
+        assert!(!is_failover_status(400));
     }
 }

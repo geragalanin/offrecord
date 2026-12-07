@@ -30,6 +30,17 @@ pub enum SttError {
     Unsupported(String),
 }
 
+impl SttError {
+    /// Whether another provider might succeed where this one failed.
+    pub fn should_failover(&self) -> bool {
+        match self {
+            Self::Api { status, .. } => crate::providers::is_failover_status(*status),
+            Self::Http(_) | Self::Parse { .. } | Self::Unsupported(_) => true,
+            Self::Io(_) => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Capabilities {
     /// Returns speaker labels.

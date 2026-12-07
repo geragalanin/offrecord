@@ -143,6 +143,14 @@ pub struct ImportInfo {
     pub mode: String,
 }
 
+/// A provider that was tried and failed before another one succeeded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedAttempt {
+    pub provider: String,
+    pub model: String,
+    pub error: String,
+}
+
 /// Which provider/model produced a derived artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderInfo {
@@ -151,6 +159,9 @@ pub struct ProviderInfo {
     pub at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// Providers that failed first (fallback happened).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<FailedAttempt>,
 }
 
 /// Contents of `meeting.json`.

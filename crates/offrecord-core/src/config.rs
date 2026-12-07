@@ -1,6 +1,7 @@
 //! `config.json` in the app data directory. Never contains secrets: API keys
 //! live in the OS keychain.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ pub enum Theme {
     Dark,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TranscriptionConfig {
     /// Provider id (`xai`, `openai`); `None` picks the first one with a key.
@@ -29,6 +30,20 @@ pub struct TranscriptionConfig {
     pub language: Option<String>,
     /// Custom endpoint (e.g. a self-hosted OpenAI-compatible server).
     pub base_url: Option<String>,
+    /// Try other providers with keys when the chosen one fails.
+    pub fallback: bool,
+}
+
+impl Default for TranscriptionConfig {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            model: None,
+            language: None,
+            base_url: None,
+            fallback: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +59,8 @@ pub struct SummaryConfig {
     pub template: String,
     /// Output language; `None` = same as the meeting.
     pub language: Option<String>,
+    /// Try other providers with keys when the chosen one fails.
+    pub fallback: bool,
 }
 
 impl Default for SummaryConfig {
@@ -54,6 +71,7 @@ impl Default for SummaryConfig {
             base_url: None,
             template: "general-notes".into(),
             language: None,
+            fallback: true,
         }
     }
 }
@@ -69,6 +87,9 @@ pub struct Config {
     pub auto_summarize: bool,
     pub transcription: TranscriptionConfig,
     pub summary: SummaryConfig,
+    /// Custom API base URLs per provider id (proxies, self-hosted servers).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub endpoints: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -81,6 +102,7 @@ impl Default for Config {
             auto_summarize: true,
             transcription: TranscriptionConfig::default(),
             summary: SummaryConfig::default(),
+            endpoints: BTreeMap::new(),
         }
     }
 }
@@ -124,5 +146,6 @@ mod tests {
         assert_eq!(c.theme, Theme::Dark);
         assert!(c.auto_transcribe);
         assert_eq!(c.transcription.provider, None);
+        assert!(c.transcription.fallback && c.summary.fallback);
     }
 }

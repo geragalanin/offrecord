@@ -10,8 +10,8 @@ use crate::audio;
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
-use crate::meeting::{Meeting, ProviderInfo, StageStatus};
-use crate::providers::{ResolveError, resolve_stt};
+use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
+use crate::providers::{ResolveError, stt_candidates};
 use crate::secrets;
 use crate::stt::{SttError, SttRequest, Transcriber};
 use crate::transcript::{self, Segment, Transcript};
@@ -30,6 +30,8 @@ pub enum PipelineError {
     Secrets(String),
     #[error("meeting has no media file")]
     NoMedia,
+    #[error("every transcription provider failed: {0}")]
+    AllFailed(String),
 }
 
 /// How the audio is sent to the provider.
@@ -118,53 +120,40 @@ pub async fn transcribe_meeting(
     result
 }
 
-async fn run_transcription(
-    dir: &Path,
-    cfg: &Config,
+/// One provider's attempt: returns the merged segments, detected language,
+/// raw responses and the strategy used.
+async fn attempt(
     ff: &Ffmpeg,
-    meeting: &mut Meeting,
-) -> Result<(), PipelineError> {
-    let resolved = resolve_stt(cfg, &has_key)?;
-    let key = secrets::get_api_key(resolved.provider.id)
-        .map_err(|e| PipelineError::Secrets(e.to_string()))?
-        .unwrap_or_default();
-    let stt = Transcriber::new(
-        resolved.provider.id,
-        &resolved.model,
-        &resolved.base_url,
-        &key,
-    )?;
+    stt: &Transcriber,
+    media_path: &Path,
+    tracks: Option<&(PathBuf, PathBuf)>,
+    work: &Path,
+    language: Option<String>,
+) -> Result<
+    (
+        Vec<Segment>,
+        Option<String>,
+        Vec<serde_json::Value>,
+        Strategy,
+    ),
+    PipelineError,
+> {
     let caps = stt.capabilities();
-
-    let media = meeting.media.as_ref().ok_or(PipelineError::NoMedia)?;
-    let media_path = dir.join(&media.file);
-    let tracks: Option<(PathBuf, PathBuf)> = meeting
-        .tracks
-        .as_ref()
-        .map(|t| (dir.join(&t.mic), dir.join(&t.remote)))
-        .filter(|(m, r)| m.is_file() && r.is_file());
     let strategy = if tracks.is_some() && !caps.diarization {
         Strategy::Split
     } else {
         Strategy::Mixed
     };
-    let language = meeting
-        .language
-        .clone()
-        .or(cfg.transcription.language.clone());
     let req = SttRequest {
         language,
         diarize: caps.diarization,
     };
-    let work = dir.join(".work");
-    std::fs::create_dir_all(&work)?;
-
-    let (mut segments, detected, raws) = match (&strategy, &tracks) {
+    let (mut segments, detected, raws) = match (strategy, tracks) {
         (Strategy::Split, Some((mic, remote))) => {
             let (mut mine, lang_a, mut raw_a) =
-                transcribe_file(ff, &stt, mic, &work, "mic", &req).await?;
+                transcribe_file(ff, stt, mic, work, "mic", &req).await?;
             let (mut theirs, lang_b, raw_b) =
-                transcribe_file(ff, &stt, remote, &work, "remote", &req).await?;
+                transcribe_file(ff, stt, remote, work, "remote", &req).await?;
             for s in &mut mine {
                 s.speaker = Some(ME.into());
             }
@@ -175,9 +164,103 @@ async fn run_transcription(
             mine.extend(theirs);
             (mine, lang_a.or(lang_b), raw_a)
         }
-        _ => transcribe_file(ff, &stt, &media_path, &work, "mix", &req).await?,
+        _ => transcribe_file(ff, stt, media_path, work, "mix", &req).await?,
     };
     segments.sort_by_key(|s| (s.start_ms, s.end_ms));
+    Ok((segments, detected, raws, strategy))
+}
+
+impl PipelineError {
+    /// Errors where another provider may succeed (key, balance, outage,
+    /// unexpected answer). Local problems (files, ffmpeg) are not retried.
+    pub fn should_failover(&self) -> bool {
+        match self {
+            Self::Stt(e) => e.should_failover(),
+            Self::Secrets(_) => true,
+            _ => false,
+        }
+    }
+}
+
+async fn run_transcription(
+    dir: &Path,
+    cfg: &Config,
+    ff: &Ffmpeg,
+    meeting: &mut Meeting,
+) -> Result<(), PipelineError> {
+    let candidates = stt_candidates(cfg, &has_key)?;
+    let media = meeting.media.as_ref().ok_or(PipelineError::NoMedia)?;
+    let media_path = dir.join(&media.file);
+    let tracks: Option<(PathBuf, PathBuf)> = meeting
+        .tracks
+        .as_ref()
+        .map(|t| (dir.join(&t.mic), dir.join(&t.remote)))
+        .filter(|(m, r)| m.is_file() && r.is_file());
+    let language = meeting
+        .language
+        .clone()
+        .or(cfg.transcription.language.clone());
+    let work = dir.join(".work");
+
+    let mut failed: Vec<FailedAttempt> = Vec::new();
+    let mut outcome = None;
+    let last = candidates.len() - 1;
+    for (i, resolved) in candidates.into_iter().enumerate() {
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work)?;
+        let run = async {
+            let key = secrets::get_api_key(resolved.provider.id)
+                .map_err(|e| PipelineError::Secrets(e.to_string()))?
+                .unwrap_or_default();
+            let stt = Transcriber::new(
+                resolved.provider.id,
+                &resolved.model,
+                &resolved.base_url,
+                &key,
+            )?;
+            attempt(
+                ff,
+                &stt,
+                &media_path,
+                tracks.as_ref(),
+                &work,
+                language.clone(),
+            )
+            .await
+        };
+        match run.await {
+            Ok(result) => {
+                outcome = Some((resolved, result));
+                break;
+            }
+            Err(e) if i < last && e.should_failover() => {
+                tracing::warn!(
+                    provider = resolved.provider.id,
+                    "transcription failed, trying the next provider: {e}"
+                );
+                failed.push(FailedAttempt {
+                    provider: resolved.provider.id.to_string(),
+                    model: resolved.model.clone(),
+                    error: e.to_string(),
+                });
+            }
+            Err(e) => {
+                if failed.is_empty() {
+                    return Err(e);
+                }
+                let mut msg = String::new();
+                for f in &failed {
+                    msg.push_str(&format!("{}: {}; ", f.provider, f.error));
+                }
+                return Err(PipelineError::AllFailed(format!(
+                    "{msg}{}: {e}",
+                    resolved.provider.id
+                )));
+            }
+        }
+    }
+    let (resolved, (segments, detected, raws, strategy)) =
+        outcome.expect("loop returns on the last candidate");
 
     // Keep the provider's raw output so attribution can be redone for free.
     let raw_dir = dir.join("raw");
@@ -232,6 +315,7 @@ async fn run_transcription(
         model: resolved.model,
         at: Utc::now(),
         template: None,
+        failed,
     });
     latest.stages.transcribe.set(StageStatus::Done, None);
     latest.save(dir)?;

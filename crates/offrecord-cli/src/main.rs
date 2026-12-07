@@ -66,6 +66,18 @@ enum Command {
         #[arg(long)]
         pending: bool,
     },
+    /// Write AI notes for a meeting folder (or every transcribed meeting
+    /// without notes with --pending).
+    Summarize {
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        pending: bool,
+        /// Template id (see `templates`).
+        #[arg(long)]
+        template: Option<String>,
+    },
+    /// List note templates.
+    Templates,
     /// Rebuild the search index from the library folder.
     Reindex,
     /// List meetings in the index.
@@ -100,12 +112,18 @@ async fn main() -> Result<()> {
             println!("index:     {}", paths::index_db().display());
             println!("staging:   {}", paths::staging_dir().display());
             let has_key = |p: &str| secrets::get_api_key(p).ok().flatten().is_some();
-            match providers::resolve_stt(&config, &has_key) {
-                Ok(r) => println!("transcription: {} ({})", r.provider.name, r.model),
+            let chain = |c: Vec<providers::Resolved>| {
+                c.iter()
+                    .map(|r| format!("{} ({})", r.provider.name, r.model))
+                    .collect::<Vec<_>>()
+                    .join(" → ")
+            };
+            match providers::stt_candidates(&config, &has_key) {
+                Ok(c) => println!("transcription: {}", chain(c)),
                 Err(e) => println!("transcription: unavailable: {e}"),
             }
-            match providers::resolve_llm(&config, &has_key) {
-                Ok(r) => println!("notes:         {} ({})", r.provider.name, r.model),
+            match providers::llm_candidates(&config, &has_key) {
+                Ok(c) => println!("notes:         {}", chain(c)),
                 Err(e) => println!("notes:         unavailable: {e}"),
             }
             println!("{}", serde_json::to_string_pretty(&config)?);
@@ -233,6 +251,44 @@ async fn main() -> Result<()> {
                     }
                     Err(e) => println!("failed: {e}"),
                 }
+            }
+        }
+        Command::Summarize {
+            dir,
+            pending,
+            template,
+        } => {
+            let dirs: Vec<PathBuf> = match (dir, pending) {
+                (Some(d), _) => vec![d],
+                (None, true) => index::scan_library(&library(&config)?)
+                    .into_iter()
+                    .filter(|d| {
+                        Meeting::load(d).is_ok_and(|m| {
+                            use offrecord_core::meeting::StageStatus;
+                            m.stages.transcribe.status == StageStatus::Done
+                                && m.stages.summarize.status == StageStatus::Pending
+                        })
+                    })
+                    .collect(),
+                (None, false) => bail!("pass a meeting folder or --pending"),
+            };
+            for d in dirs {
+                print!("{} … ", d.display());
+                match offrecord_core::notes::summarize_meeting(&d, &config, template.as_deref())
+                    .await
+                {
+                    Ok(n) => {
+                        reindex_one(&d)?;
+                        println!("done: {}", n.title);
+                    }
+                    Err(e) => println!("failed: {e}"),
+                }
+            }
+        }
+        Command::Templates => {
+            for t in offrecord_core::templates::list() {
+                let kind = if t.builtin { "built-in" } else { "custom" };
+                println!("{:<20} {:<24} {kind:<9} {}", t.id, t.name, t.description);
             }
         }
         Command::Reindex => {

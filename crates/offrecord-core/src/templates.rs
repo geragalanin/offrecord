@@ -1,0 +1,144 @@
+//! Note templates: Markdown files with a small front matter block.
+//!
+//! ```text
+//! ---
+//! id: general-notes
+//! name: General notes
+//! description: Summary, key points, decisions and next steps
+//! ---
+//! Instructions for the model...
+//! ```
+//!
+//! Built-in templates ship with the app; user templates live in
+//! `<app data>/templates/*.md` and override built-ins with the same id.
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::paths;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Template {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub prompt: String,
+    pub builtin: bool,
+}
+
+const BUILTIN: &[&str] = &[
+    include_str!("../templates/general-notes.md"),
+    include_str!("../templates/key-takeaways.md"),
+    include_str!("../templates/action-items.md"),
+    include_str!("../templates/questions-answers.md"),
+];
+
+pub const DEFAULT_TEMPLATE: &str = "general-notes";
+
+/// Parses a template file; `None` if the front matter is missing an id.
+pub fn parse(text: &str, builtin: bool) -> Option<Template> {
+    let text = text.trim_start_matches('\u{feff}');
+    let rest = text.strip_prefix("---")?;
+    let end = rest.find("\n---")?;
+    let (header, body) = rest.split_at(end);
+    let body = body.trim_start_matches("\n---").trim();
+    let mut id = None;
+    let mut name = None;
+    let mut description = String::new();
+    for line in header.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let v = v.trim().to_string();
+        match k.trim() {
+            "id" => id = Some(v),
+            "name" => name = Some(v),
+            "description" => description = v,
+            _ => {}
+        }
+    }
+    let id = id.filter(|i| !i.is_empty())?;
+    Some(Template {
+        name: name.unwrap_or_else(|| id.clone()),
+        id,
+        description,
+        prompt: body.to_string(),
+        builtin,
+    })
+}
+
+/// Built-in templates followed by user templates (user ones replace built-ins).
+pub fn list() -> Vec<Template> {
+    list_with_user_dir(&paths::app_data_dir().join("templates"))
+}
+
+pub fn list_with_user_dir(dir: &Path) -> Vec<Template> {
+    let mut out: Vec<Template> = BUILTIN.iter().filter_map(|t| parse(t, true)).collect();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut files: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .collect();
+        files.sort();
+        for path in files {
+            let Some(t) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| parse(&s, false))
+            else {
+                tracing::warn!(file = %path.display(), "skipping invalid template");
+                continue;
+            };
+            if let Some(existing) = out.iter_mut().find(|e| e.id == t.id) {
+                *existing = t;
+            } else {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+pub fn get(id: &str) -> Option<Template> {
+    list().into_iter().find(|t| t.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtins_parse() {
+        let all = list_with_user_dir(Path::new("/nonexistent"));
+        assert_eq!(all.len(), 4);
+        assert!(all.iter().all(|t| t.builtin && !t.prompt.is_empty()));
+        assert_eq!(all[0].id, DEFAULT_TEMPLATE);
+        assert_eq!(all[0].name, "General notes");
+    }
+
+    #[test]
+    fn user_templates_override_and_extend() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("a.md"),
+            "---\nid: general-notes\nname: My notes\n---\nCustom.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("b.md"),
+            "---\nid: sales\nname: Sales call\ndescription: BANT\n---\nQualify.",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("broken.md"), "no front matter").unwrap();
+        let all = list_with_user_dir(dir.path());
+        assert_eq!(all.len(), 5);
+        let general = all.iter().find(|t| t.id == "general-notes").unwrap();
+        assert_eq!(general.prompt, "Custom.");
+        assert!(!general.builtin);
+        assert!(
+            all.iter()
+                .any(|t| t.id == "sales" && t.description == "BANT")
+        );
+    }
+}

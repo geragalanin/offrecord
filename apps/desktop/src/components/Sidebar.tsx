@@ -1,0 +1,107 @@
+import { Bot, FileUp, Library, Settings, Video } from "lucide-react";
+import type { ReactNode } from "react";
+import type { MeetingCard } from "../lib/api";
+import type { Router } from "../lib/route";
+import { clsx } from "./ui";
+
+function Item({
+  icon,
+  label,
+  count,
+  active,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  count?: number;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={clsx(
+        "flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] transition-colors",
+        active ? "bg-muted font-medium text-fg" : "text-fg-muted hover:bg-subtle hover:text-fg",
+      )}
+    >
+      <span className="flex h-4 w-4 items-center justify-center">{icon}</span>
+      <span className="flex-1 truncate text-left">{label}</span>
+      {count != null ? <span className="tabular text-[12px] text-fg-subtle">{count}</span> : null}
+    </button>
+  );
+}
+
+export function Sidebar({
+  router,
+  meetings,
+  recording,
+}: {
+  router: Router;
+  meetings: MeetingCard[];
+  recording: boolean;
+}) {
+  const { route, go } = router;
+  const filter = route.view === "library" ? route.filter : null;
+  const recorded = meetings.filter((m) => m.source === "recorded").length;
+  const imported = meetings.length - recorded;
+  const iconClass = "h-4 w-4";
+
+  return (
+    <aside className="flex w-56 shrink-0 flex-col border-r border-border bg-surface">
+      <div className="drag-region h-12 shrink-0" />
+      <div className="flex items-center gap-2 px-4 pb-4">
+        <span className="h-2.5 w-2.5 rounded-full bg-record" aria-hidden />
+        <span className="text-[15px] font-semibold tracking-tight">Offrecord</span>
+      </div>
+      <nav className="flex flex-col gap-0.5 px-2">
+        <Item
+          icon={<Library className={iconClass} />}
+          label="All recordings"
+          count={meetings.length}
+          active={filter === "all"}
+          onClick={() => go({ view: "library", filter: "all" })}
+        />
+        <Item
+          icon={<Video className={iconClass} />}
+          label="Recorded"
+          count={recorded}
+          active={filter === "recorded"}
+          onClick={() => go({ view: "library", filter: "recorded" })}
+        />
+        <Item
+          icon={<FileUp className={iconClass} />}
+          label="Imported"
+          count={imported}
+          active={filter === "imported"}
+          onClick={() => go({ view: "library", filter: "imported" })}
+        />
+      </nav>
+
+      <div className="flex-1" />
+
+      {recording ? (
+        <div className="mx-3 mb-3 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[12px]">
+          <span className="h-2 w-2 animate-pulse rounded-full bg-record" />
+          Recording in Chrome…
+        </div>
+      ) : null}
+
+      <nav className="flex flex-col gap-0.5 px-2 pb-3">
+        <Item
+          icon={<Bot className={iconClass} />}
+          label="Agents (MCP)"
+          active={route.view === "settings" && route.section === "agents"}
+          onClick={() => go({ view: "settings", section: "agents" })}
+        />
+        <Item
+          icon={<Settings className={iconClass} />}
+          label="Settings"
+          active={route.view === "settings" && route.section !== "agents"}
+          onClick={() => go({ view: "settings", section: "general" })}
+        />
+      </nav>
+    </aside>
+  );
+}

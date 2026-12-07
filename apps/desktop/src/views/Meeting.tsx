@@ -1,0 +1,845 @@
+import { save } from "@tauri-apps/plugin-dialog";
+import {
+  AlertCircle,
+  ArrowLeft,
+  AudioLines,
+  Download,
+  FolderOpen,
+  MoreHorizontal,
+  Pencil,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  Users,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  Badge,
+  Button,
+  clsx,
+  Dialog,
+  Input,
+  Menu,
+  Notice,
+  PillTabs,
+  Select,
+  Spinner,
+} from "../components/ui";
+import {
+  type AppInfo,
+  api,
+  errorText,
+  fileUrl,
+  type MeetingDetail,
+  type ProviderInfo,
+  type Segment,
+} from "../lib/api";
+import { useMeeting } from "../lib/data";
+import {
+  formatClock,
+  formatDateTime,
+  formatDuration,
+  formatTimestamp,
+  initials,
+  parseTimestamp,
+  speakerColor,
+} from "../lib/format";
+import type { Router } from "../lib/route";
+
+type Seek = (ms: number) => void;
+
+function providerName(info: AppInfo, id: string): string {
+  return info.providers.find((p) => p.id === id)?.name ?? id;
+}
+
+function ProducedBy({ info, p, what }: { info: AppInfo; p?: ProviderInfo; what: string }) {
+  if (!p) return null;
+  return (
+    <div className="text-[12px] text-fg-subtle">
+      {what} by {providerName(info, p.provider)} · {p.model}
+      {p.failed?.length ? (
+        <span title={p.failed.map((f) => `${f.provider}: ${f.error}`).join("\n")}>
+          {" "}
+          (after {p.failed.map((f) => providerName(info, f.provider)).join(", ")} failed)
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------- player ----------
+
+function Player({
+  detail,
+  mediaRef,
+  onTime,
+}: {
+  detail: MeetingDetail;
+  mediaRef: React.RefObject<HTMLMediaElement | null>;
+  onTime: (ms: number) => void;
+}) {
+  if (!detail.media_path) {
+    return (
+      <div className="flex aspect-video items-center justify-center rounded-xl border border-border bg-subtle text-[13px] text-fg-muted">
+        Media file not found
+      </div>
+    );
+  }
+  const src = fileUrl(detail.media_path);
+  const onTimeUpdate = (e: React.SyntheticEvent<HTMLMediaElement>) =>
+    onTime(e.currentTarget.currentTime * 1000);
+  if (detail.meeting.media?.kind === "audio") {
+    return (
+      <div className="rounded-xl border border-border bg-subtle p-4">
+        <div className="mb-3 flex items-center gap-2 text-[13px] text-fg-muted">
+          <AudioLines className="h-4 w-4" />
+          Audio recording
+        </div>
+        <audio
+          ref={mediaRef as React.RefObject<HTMLAudioElement>}
+          src={src}
+          controls
+          preload="metadata"
+          onTimeUpdate={onTimeUpdate}
+          className="w-full"
+        >
+          <track kind="captions" />
+        </audio>
+      </div>
+    );
+  }
+  return (
+    <video
+      ref={mediaRef as React.RefObject<HTMLVideoElement>}
+      src={src}
+      controls
+      preload="metadata"
+      onTimeUpdate={onTimeUpdate}
+      className="aspect-video w-full rounded-xl border border-border bg-black"
+    >
+      <track kind="captions" />
+    </video>
+  );
+}
+
+// ---------- speakers ----------
+
+interface SpeakerRow {
+  id: string;
+  name: string;
+  color: string;
+  talkMs: number;
+  segments: Segment[];
+}
+
+function useSpeakers(detail: MeetingDetail): SpeakerRow[] {
+  return useMemo(() => {
+    const segs = detail.transcript?.segments ?? [];
+    const rows = new Map<string, SpeakerRow>();
+    for (const s of segs) {
+      const id = s.speaker ?? "unknown";
+      let row = rows.get(id);
+      if (!row) {
+        row = {
+          id,
+          name: detail.meeting.speakers?.[id]?.name ?? (id === "unknown" ? "Unknown" : id),
+          color: speakerColor(rows.size),
+          talkMs: 0,
+          segments: [],
+        };
+        rows.set(id, row);
+      }
+      row.talkMs += Math.max(0, s.end_ms - s.start_ms);
+      row.segments.push(s);
+    }
+    return [...rows.values()];
+  }, [detail]);
+}
+
+function SpeakerTimeline({
+  speakers,
+  durationMs,
+  onSeek,
+  onRename,
+}: {
+  speakers: SpeakerRow[];
+  durationMs: number;
+  onSeek: Seek;
+  onRename: (row: SpeakerRow) => void;
+}) {
+  const total = speakers.reduce((a, s) => a + s.talkMs, 0) || 1;
+  const span = Math.max(durationMs, ...speakers.flatMap((s) => s.segments.map((x) => x.end_ms)), 1);
+  return (
+    <div className="flex flex-col gap-3">
+      {speakers.map((s) => (
+        <div key={s.id}>
+          <div className="mb-1.5 flex items-center gap-2 text-[13px]">
+            <span className="h-2 w-2 rounded-full" style={{ background: s.color }} />
+            <button
+              type="button"
+              onClick={() => onRename(s)}
+              className="group inline-flex items-center gap-1 font-medium hover:underline"
+              title="Rename speaker"
+            >
+              {s.name}
+              <Pencil className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60" />
+            </button>
+            <span className="flex-1" />
+            <span className="tabular text-[12px] text-fg-muted">
+              {Math.round((s.talkMs / total) * 100)}% · {formatDuration(s.talkMs)}
+            </span>
+          </div>
+          <div className="relative h-2 overflow-hidden rounded-full bg-subtle">
+            {s.segments.map((seg) => (
+              <button
+                key={`${seg.start_ms}-${seg.end_ms}`}
+                type="button"
+                aria-label={`Play from ${formatClock(seg.start_ms)}`}
+                onClick={() => onSeek(seg.start_ms)}
+                className="absolute top-0 h-full hover:opacity-70"
+                style={{
+                  left: `${(seg.start_ms / span) * 100}%`,
+                  width: `max(2px, ${((seg.end_ms - seg.start_ms) / span) * 100}%)`,
+                  background: s.color,
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RenameSpeaker({
+  row,
+  participants,
+  onClose,
+  onSave,
+}: {
+  row: SpeakerRow | null;
+  participants: string[];
+  onClose: () => void;
+  onSave: (name: string) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setName(row?.name ?? ""), [row]);
+  const submit = async (value: string) => {
+    if (!value.trim()) return;
+    setBusy(true);
+    await onSave(value.trim());
+    setBusy(false);
+  };
+  return (
+    <Dialog
+      open={row !== null}
+      onOpenChange={(o) => !o && onClose()}
+      title="Rename speaker"
+      description="Applies to the whole meeting. Give two speakers the same name to merge them."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" loading={busy} onClick={() => void submit(name)}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <Input
+        autoFocus
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && void submit(name)}
+      />
+      {participants.length ? (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {participants.map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => void submit(p)}
+              className="rounded-full border border-border px-2.5 py-1 text-[12px] hover:bg-subtle"
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </Dialog>
+  );
+}
+
+// ---------- notes ----------
+
+function NotesPanel({
+  detail,
+  info,
+  onSeek,
+}: {
+  detail: MeetingDetail;
+  info: AppInfo;
+  onSeek: Seek;
+}) {
+  const { meeting } = detail;
+  const stage = meeting.stages.summarize;
+  const [template, setTemplate] = useState(
+    meeting.summary?.template ?? info.config.summary.template,
+  );
+  const [error, setError] = useState<string | null>(null);
+  const running =
+    stage.status === "running" || (detail.busy && meeting.stages.transcribe.status === "done");
+  const hasTranscript = !!detail.transcript;
+
+  const write = async () => {
+    setError(null);
+    try {
+      await api.summarize(meeting.id, template);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const controls = (
+    <div className="flex items-center gap-2">
+      <Select
+        ariaLabel="Template"
+        value={template}
+        onChange={setTemplate}
+        options={info.templates.map((t) => ({ value: t.id, label: t.name, hint: t.description }))}
+        className="w-48"
+      />
+      <Button
+        variant={detail.summary_markdown ? "secondary" : "primary"}
+        onClick={() => void write()}
+        loading={running}
+        disabled={!hasTranscript || !!info.llm_error}
+      >
+        {!running ? <Sparkles className="h-3.5 w-3.5" /> : null}
+        {detail.summary_markdown ? "Regenerate" : "Write notes"}
+      </Button>
+    </div>
+  );
+
+  // Make "[12:05]" timestamps in notes clickable.
+  const components = useMemo(
+    () => ({
+      p: ({ children }: { children?: React.ReactNode }) => <p>{linkTimes(children, onSeek)}</p>,
+      li: ({ children }: { children?: React.ReactNode }) => <li>{linkTimes(children, onSeek)}</li>,
+    }),
+    [onSeek],
+  );
+
+  return (
+    <div className="flex flex-col gap-4">
+      {controls}
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      {!hasTranscript ? (
+        <Notice>Notes are written from the transcript. Transcribe the meeting first.</Notice>
+      ) : null}
+      {info.llm_error && hasTranscript ? <Notice tone="danger">{info.llm_error}</Notice> : null}
+      {stage.status === "failed" && stage.error ? (
+        <Notice tone="danger">
+          <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
+          {stage.error}
+        </Notice>
+      ) : null}
+      {running ? (
+        <div className="flex items-center gap-2 text-[13px] text-fg-muted">
+          <Spinner /> Writing notes…
+        </div>
+      ) : null}
+      {detail.summary_markdown ? (
+        <>
+          <article className="prose-notes selectable text-[14px]">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+              {detail.summary_markdown}
+            </ReactMarkdown>
+          </article>
+          <ProducedBy info={info} p={meeting.summary} what="Written" />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** Replaces `[mm:ss]` in text children with buttons that seek. */
+function linkTimes(children: React.ReactNode, onSeek: Seek): React.ReactNode {
+  const walk = (node: React.ReactNode): React.ReactNode => {
+    if (typeof node !== "string") return node;
+    const parts = node.split(/(\[\d{1,2}:\d{2}(?::\d{2})?\])/g);
+    if (parts.length === 1) return node;
+    return parts.map((p, i) => {
+      const ms = /^\[\d/.test(p) ? parseTimestamp(p) : null;
+      return ms == null ? (
+        p
+      ) : (
+        <button
+          // biome-ignore lint/suspicious/noArrayIndexKey: split of one string
+          key={i}
+          type="button"
+          onClick={() => onSeek(ms)}
+          className="tabular rounded px-1 text-[12px] text-fg-muted ring-1 ring-border hover:text-fg"
+        >
+          {p.slice(1, -1)}
+        </button>
+      );
+    });
+  };
+  return Array.isArray(children) ? children.map(walk) : walk(children);
+}
+
+// ---------- transcript ----------
+
+interface Block {
+  speaker: string;
+  segments: Segment[];
+}
+
+function TranscriptPanel({
+  detail,
+  info,
+  speakers,
+  currentMs,
+  onSeek,
+}: {
+  detail: MeetingDetail;
+  info: AppInfo;
+  speakers: SpeakerRow[];
+  currentMs: number;
+  onSeek: Seek;
+}) {
+  const { meeting, transcript } = detail;
+  const stage = meeting.stages.transcribe;
+  const [filter, setFilter] = useState("");
+  const [follow, setFollow] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const activeRef = useRef<HTMLSpanElement | null>(null);
+
+  const blocks = useMemo(() => {
+    const out: Block[] = [];
+    const q = filter.trim().toLowerCase();
+    for (const s of transcript?.segments ?? []) {
+      if (q && !s.text.toLowerCase().includes(q)) continue;
+      const speaker = s.speaker ?? "unknown";
+      const last = out[out.length - 1];
+      if (last && last.speaker === speaker && !q) last.segments.push(s);
+      else out.push({ speaker, segments: [s] });
+    }
+    return out;
+  }, [transcript, filter]);
+
+  const activeStart = useMemo(() => {
+    if (currentMs <= 0) return null;
+    const segs = transcript?.segments ?? [];
+    let found: number | null = null;
+    for (const s of segs) {
+      if (s.start_ms <= currentMs) found = s.start_ms;
+      else break;
+    }
+    return found;
+  }, [transcript, currentMs]);
+
+  useEffect(() => {
+    if (follow && activeStart != null && currentMs > 0) {
+      activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [activeStart, follow, currentMs]);
+
+  const transcribe = async () => {
+    setError(null);
+    try {
+      await api.transcribe(meeting.id);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const running = stage.status === "running" || (detail.busy && stage.status !== "done");
+
+  if (!transcript) {
+    return (
+      <div className="flex flex-col gap-3">
+        {stage.status === "failed" && stage.error ? (
+          <Notice tone="danger">
+            <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
+            {stage.error}
+          </Notice>
+        ) : null}
+        {error ? <Notice tone="danger">{error}</Notice> : null}
+        {info.stt_error ? <Notice tone="danger">{info.stt_error}</Notice> : null}
+        {running ? (
+          <div className="flex items-center gap-2 text-[13px] text-fg-muted">
+            <Spinner /> Transcribing with {detail.stt_provider ?? "your provider"}… Long meetings
+            can take a few minutes.
+          </div>
+        ) : (
+          <div className="flex items-center gap-3">
+            <Button variant="primary" onClick={() => void transcribe()} disabled={!!info.stt_error}>
+              {stage.status === "failed" ? "Try again" : "Transcribe"}
+            </Button>
+            {detail.stt_provider ? (
+              <span className="text-[12px] text-fg-muted">
+                with {detail.stt_provider}
+                {detail.estimated_cost_usd != null
+                  ? ` · about $${detail.estimated_cost_usd < 0.01 ? "0.01" : detail.estimated_cost_usd.toFixed(2)}`
+                  : ""}
+              </span>
+            ) : null}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const speakerOf = (id: string) => speakers.find((s) => s.id === id);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
+          <Input
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Find in transcript"
+            className="pl-8"
+          />
+        </div>
+        <Button
+          size="sm"
+          variant={follow ? "primary" : "secondary"}
+          onClick={() => setFollow((f) => !f)}
+          title="Scroll along with playback"
+        >
+          Follow
+        </Button>
+      </div>
+      <div className="selectable flex flex-col gap-5">
+        {blocks.map((b) => {
+          const sp = speakerOf(b.speaker);
+          const first = b.segments[0] as Segment;
+          return (
+            <div key={`${b.speaker}-${first.start_ms}`} className="flex gap-3">
+              <div
+                className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
+                style={{ background: sp?.color ?? "#888" }}
+              >
+                {initials(sp?.name ?? "?")}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="mb-0.5 flex items-center gap-2 text-[13px]">
+                  <span className="font-medium">{sp?.name ?? b.speaker}</span>
+                  <button
+                    type="button"
+                    onClick={() => onSeek(first.start_ms)}
+                    className="tabular text-[12px] text-fg-subtle hover:text-fg"
+                  >
+                    {formatTimestamp(first.start_ms)}
+                  </button>
+                </div>
+                <p className="text-[14px] leading-relaxed">
+                  {b.segments.map((s) => {
+                    const active = s.start_ms === activeStart;
+                    return (
+                      // biome-ignore lint/a11y/noStaticElementInteractions: double-click to seek is a shortcut; the timestamp button is the accessible control
+                      <span
+                        key={s.start_ms}
+                        ref={active ? activeRef : undefined}
+                        onDoubleClick={() => onSeek(s.start_ms)}
+                        className={clsx("rounded-sm transition-colors", active ? "bg-muted" : "")}
+                      >
+                        {s.text}{" "}
+                      </span>
+                    );
+                  })}
+                </p>
+              </div>
+            </div>
+          );
+        })}
+        {!blocks.length ? (
+          <div className="text-[13px] text-fg-muted">No lines match “{filter}”.</div>
+        ) : null}
+      </div>
+      <ProducedBy info={info} p={meeting.transcription} what="Transcribed" />
+    </div>
+  );
+}
+
+// ---------- page ----------
+
+export function MeetingView({
+  id,
+  at,
+  router,
+  info,
+}: {
+  id: string;
+  at?: number;
+  router: Router;
+  info: AppInfo;
+}) {
+  const { data: detail, error } = useMeeting(id);
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const [currentMs, setCurrentMs] = useState(0);
+  const [tab, setTab] = useState<"notes" | "transcript">(at != null ? "transcript" : "notes");
+  const [renaming, setRenaming] = useState<SpeakerRow | null>(null);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [title, setTitle] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const speakers = useSpeakers(
+    detail ?? ({ transcript: null, meeting: { speakers: {} } } as unknown as MeetingDetail),
+  );
+
+  const seek = useCallback<Seek>((ms) => {
+    const el = mediaRef.current;
+    if (!el) return;
+    el.currentTime = ms / 1000;
+    void el.play().catch(() => {});
+  }, []);
+
+  // Jump to a search hit once the media is ready (re-run when the media loads).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: media_path changes when the element mounts
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (at == null || !el) return;
+    const go = () => {
+      el.currentTime = at / 1000;
+      setCurrentMs(at);
+    };
+    if (el.readyState >= 1) go();
+    else el.addEventListener("loadedmetadata", go, { once: true });
+  }, [at, detail?.media_path]);
+
+  if (error) {
+    return (
+      <div className="p-8">
+        <Button variant="ghost" onClick={router.back}>
+          <ArrowLeft className="h-4 w-4" /> Back
+        </Button>
+        <Notice tone="danger" className="mt-4">
+          {errorText(error)}
+        </Notice>
+      </div>
+    );
+  }
+  if (!detail) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner />
+      </div>
+    );
+  }
+  const { meeting } = detail;
+  const participants = (meeting.participants ?? []).map((p) => p.name);
+
+  const exportAs = async (format: string, ext: string) => {
+    const path = await save({
+      defaultPath: `${meeting.title}.${ext}`,
+      filters: [{ name: format.toUpperCase(), extensions: [ext] }],
+    });
+    if (!path) return;
+    try {
+      await api.exportTranscript(meeting.id, format, path);
+    } catch (e) {
+      setActionError(errorText(e));
+    }
+  };
+
+  const saveTitle = async () => {
+    setEditingTitle(false);
+    if (title.trim() && title.trim() !== meeting.title) {
+      await api.renameMeeting(meeting.id, title).catch((e) => setActionError(errorText(e)));
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      <header className="drag-region flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
+        <Button variant="ghost" size="icon" onClick={router.back} aria-label="Back">
+          <ArrowLeft className="h-4 w-4" />
+        </Button>
+        <div className="flex-1" />
+        <Menu.Root>
+          <Menu.Trigger asChild>
+            <Button disabled={!detail.transcript}>
+              <Download className="h-3.5 w-3.5" />
+              Export
+            </Button>
+          </Menu.Trigger>
+          <Menu.Content>
+            <Menu.Item onSelect={() => void exportAs("md", "md")}>Markdown</Menu.Item>
+            <Menu.Item onSelect={() => void exportAs("txt", "txt")}>Plain text</Menu.Item>
+            <Menu.Item onSelect={() => void exportAs("srt", "srt")}>Subtitles (SRT)</Menu.Item>
+            <Menu.Item onSelect={() => void exportAs("vtt", "vtt")}>Subtitles (WebVTT)</Menu.Item>
+          </Menu.Content>
+        </Menu.Root>
+        <Button onClick={() => void api.revealMeeting(meeting.id)} title="Show in Finder">
+          <FolderOpen className="h-3.5 w-3.5" />
+          Show files
+        </Button>
+        <Menu.Root>
+          <Menu.Trigger asChild>
+            <Button size="icon" aria-label="More">
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          </Menu.Trigger>
+          <Menu.Content>
+            <Menu.Item
+              onSelect={() =>
+                void api.transcribe(meeting.id).catch((e) => setActionError(errorText(e)))
+              }
+              disabled={detail.busy || !!info.stt_error}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Transcribe again
+            </Menu.Item>
+            <Menu.Separator />
+            <Menu.Item danger onSelect={() => setConfirmDelete(true)}>
+              <Trash2 className="h-3.5 w-3.5" />
+              Move to Trash
+            </Menu.Item>
+          </Menu.Content>
+        </Menu.Root>
+      </header>
+
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-[1400px] px-6 py-6">
+          <div className="mb-5">
+            {editingTitle ? (
+              <Input
+                autoFocus
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                onBlur={() => void saveTitle()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void saveTitle();
+                  if (e.key === "Escape") setEditingTitle(false);
+                }}
+                className="h-9 max-w-2xl text-xl font-semibold"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTitle(meeting.title);
+                  setEditingTitle(true);
+                }}
+                className="group flex items-center gap-2 text-left text-xl font-semibold tracking-tight"
+                title="Rename"
+              >
+                {meeting.title}
+                <Pencil className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-50" />
+              </button>
+            )}
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-muted">
+              <span>{formatDateTime(meeting.started_at)}</span>
+              {meeting.duration_ms ? <span>{formatDuration(meeting.duration_ms)}</span> : null}
+              {participants.length ? (
+                <span className="inline-flex items-center gap-1" title={participants.join(", ")}>
+                  <Users className="h-3.5 w-3.5" />
+                  {participants.length}
+                </span>
+              ) : null}
+              <Badge>{meeting.source === "imported" ? "Imported" : "Google Meet"}</Badge>
+              {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
+              {meeting.recording && meeting.recording.mic_captured === false ? (
+                <Badge>Without your microphone</Badge>
+              ) : null}
+            </div>
+          </div>
+
+          {actionError ? (
+            <Notice tone="danger" className="mb-4">
+              {actionError}
+            </Notice>
+          ) : null}
+
+          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+            <div className="flex min-w-0 flex-col gap-6">
+              <Player detail={detail} mediaRef={mediaRef} onTime={setCurrentMs} />
+              {speakers.length ? (
+                <section>
+                  <h3 className="mb-3 text-[13px] font-semibold text-fg-muted">Speakers</h3>
+                  <SpeakerTimeline
+                    speakers={speakers}
+                    durationMs={meeting.duration_ms ?? 0}
+                    onSeek={seek}
+                    onRename={setRenaming}
+                  />
+                </section>
+              ) : null}
+            </div>
+            <div className="min-w-0">
+              <div className="mb-4">
+                <PillTabs
+                  value={tab}
+                  onChange={setTab}
+                  tabs={[
+                    { value: "notes", label: "Notes" },
+                    { value: "transcript", label: "Transcript" },
+                  ]}
+                />
+              </div>
+              {tab === "notes" ? (
+                <NotesPanel detail={detail} info={info} onSeek={seek} />
+              ) : (
+                <TranscriptPanel
+                  detail={detail}
+                  info={info}
+                  speakers={speakers}
+                  currentMs={currentMs}
+                  onSeek={seek}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <RenameSpeaker
+        row={renaming}
+        participants={participants}
+        onClose={() => setRenaming(null)}
+        onSave={async (name) => {
+          if (renaming) {
+            await api
+              .renameSpeaker(meeting.id, renaming.id, name)
+              .catch((e) => setActionError(errorText(e)));
+          }
+          setRenaming(null);
+        }}
+      />
+      <Dialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title="Move this meeting to the Trash?"
+        description="The whole meeting folder (recording, transcript and notes) goes to the Trash. You can restore it from there."
+        footer={
+          <>
+            <Button onClick={() => setConfirmDelete(false)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={async () => {
+                setConfirmDelete(false);
+                try {
+                  await api.deleteMeeting(meeting.id);
+                  router.back();
+                } catch (e) {
+                  setActionError(errorText(e));
+                }
+              }}
+            >
+              Move to Trash
+            </Button>
+          </>
+        }
+      />
+    </div>
+  );
+}

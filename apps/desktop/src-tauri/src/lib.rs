@@ -1,7 +1,131 @@
+mod commands;
+mod jobs;
+mod state;
+
+use std::path::PathBuf;
+
+use offrecord_core::native_host::{self, EXTENSION_ID};
+use offrecord_core::paths;
+use tauri::Manager;
+use tokio::sync::mpsc;
+
+use crate::state::AppState;
+
+fn init_logging() {
+    let dir = paths::logs_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("app.log"));
+    let filter = tracing_subscriber::EnvFilter::try_from_env("OFFRECORD_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false);
+    let _ = match file {
+        Ok(f) => builder.with_writer(std::sync::Mutex::new(f)).try_init(),
+        Err(_) => builder.try_init(),
+    };
+}
+
+/// Copies the native messaging host and MCP server shipped next to the app
+/// into a stable folder and registers the host with Chromium browsers. Runs
+/// on every launch so moving or updating the app never breaks them.
+fn install_helpers() {
+    // For trying the app against a throwaway OFFRECORD_HOME without touching
+    // the browsers' native messaging registrations.
+    if std::env::var_os("OFFRECORD_SKIP_HELPER_INSTALL").is_some() {
+        return;
+    }
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+    else {
+        return;
+    };
+    let exe = |name: &str| {
+        dir.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        })
+    };
+    let host = exe("offrecord-host");
+    if host.is_file() {
+        match native_host::install(&host, &[EXTENSION_ID], false) {
+            Ok(i) => tracing::info!(manifests = i.manifests.len(), "native host installed"),
+            Err(e) => tracing::error!("native host install failed: {e}"),
+        }
+        if cfg!(debug_assertions) {
+            let _ = native_host::install(&host, &[EXTENSION_ID], true);
+        }
+    } else {
+        tracing::warn!(path = %host.display(), "offrecord-host not found next to the app");
+    }
+    let mcp = exe("offrecord-mcp");
+    if mcp.is_file()
+        && let Err(e) = native_host::install_binary(&mcp, "offrecord-mcp")
+    {
+        tracing::error!("MCP server install failed: {e}");
+    }
+}
+
+/// The unpacked browser extension: bundled as a resource, or the build
+/// output in a source checkout.
+fn extension_dir(app: &tauri::App) -> Option<PathBuf> {
+    let bundled = app.path().resource_dir().ok().map(|d| d.join("extension"));
+    if let Some(d) = bundled.filter(|d| d.join("manifest.json").is_file()) {
+        return Some(d);
+    }
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension/.output/chrome-mv3");
+    dev.join("manifest.json")
+        .is_file()
+        .then(|| dev.canonicalize().unwrap_or(dev))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_logging();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let state = AppState::new(tx, extension_dir(app))?;
+            if let Some(lib) = state.library() {
+                app.asset_protocol_scope().allow_directory(&lib, true)?;
+            }
+            install_helpers();
+            state.rebuild_index();
+            app.manage(state);
+            jobs::spawn_worker(app.handle().clone(), rx);
+            jobs::resume_interrupted(&app.state::<AppState>());
+            jobs::spawn_staging_watcher(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_info,
+            commands::update_config,
+            commands::set_api_key,
+            commands::delete_api_key,
+            commands::set_library,
+            commands::list_meetings,
+            commands::get_meeting,
+            commands::rename_meeting,
+            commands::rename_speaker,
+            commands::delete_meeting,
+            commands::reveal_meeting,
+            commands::reveal_path,
+            commands::transcribe,
+            commands::summarize,
+            commands::import_files,
+            commands::search,
+            commands::export_transcript,
+            commands::retry_failed_recordings,
+            commands::save_template,
+            commands::delete_template,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Offrecord");
 }

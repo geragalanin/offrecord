@@ -1,0 +1,202 @@
+//! Background work: finalize recordings, transcribe, write notes. Jobs run
+//! one at a time; every finished step notifies the UI.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use offrecord_core::finalize::finalize_session;
+use offrecord_core::index;
+use offrecord_core::meeting::{Meeting, StageStatus};
+use offrecord_core::notes::summarize_meeting;
+use offrecord_core::paths;
+use offrecord_core::pipeline::transcribe_meeting;
+use offrecord_core::staging::{SessionState, StagedSession, list_sessions};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc;
+
+use crate::state::AppState;
+
+#[derive(Debug, Clone)]
+pub enum Job {
+    Finalize(PathBuf),
+    Transcribe {
+        id: String,
+        dir: PathBuf,
+    },
+    Summarize {
+        id: String,
+        dir: PathBuf,
+        template: Option<String>,
+    },
+}
+
+/// Payload of the `library-changed` event.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Changed {
+    pub id: Option<String>,
+}
+
+fn notify(app: &AppHandle, id: Option<String>) {
+    let _ = app.emit("library-changed", Changed { id });
+}
+
+/// Queues a job unless the meeting already has one.
+pub fn enqueue(state: &AppState, job: Job) -> bool {
+    if let Job::Transcribe { id, .. } | Job::Summarize { id, .. } = &job {
+        let mut busy = state.busy.lock().expect("busy lock");
+        if !busy.insert(id.clone()) {
+            return false;
+        }
+    }
+    state.jobs.send(job).is_ok()
+}
+
+pub fn spawn_worker(app: AppHandle, mut rx: mpsc::UnboundedReceiver<Job>) {
+    tauri::async_runtime::spawn(async move {
+        while let Some(job) = rx.recv().await {
+            run(&app, job).await;
+        }
+    });
+}
+
+async fn run(app: &AppHandle, job: Job) {
+    let state = app.state::<AppState>();
+    match job {
+        Job::Finalize(dir) => {
+            let id = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let result = (|| -> Result<PathBuf, String> {
+                let ff = state.ffmpeg()?;
+                let library = state
+                    .library()
+                    .ok_or("Choose a library folder to save recordings.")?;
+                let session = StagedSession::read(&dir).map_err(|e| e.to_string())?;
+                finalize_session(ff, &session, &library).map_err(|e| e.to_string())
+            })();
+            state.queued_sessions.lock().expect("lock").remove(&id);
+            match result {
+                Ok(meeting_dir) => {
+                    tracing::info!(dir = %meeting_dir.display(), "recording finalized");
+                    state.reindex(&meeting_dir);
+                    notify(app, Some(id.clone()));
+                    if state.config().auto_transcribe {
+                        enqueue(
+                            &state,
+                            Job::Transcribe {
+                                id,
+                                dir: meeting_dir,
+                            },
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(session = %id, "finalize failed: {e}");
+                    notify(app, None);
+                }
+            }
+        }
+        Job::Transcribe { id, dir } => {
+            let config = state.config();
+            let result = match state.ffmpeg() {
+                Ok(ff) => transcribe_meeting(&dir, &config, ff)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            state.busy.lock().expect("lock").remove(&id);
+            state.reindex(&dir);
+            notify(app, Some(id.clone()));
+            match result {
+                Ok(()) if config.auto_summarize => {
+                    enqueue(
+                        &state,
+                        Job::Summarize {
+                            id,
+                            dir,
+                            template: None,
+                        },
+                    );
+                }
+                Ok(()) => {}
+                Err(e) => tracing::warn!(meeting = %id, "transcription failed: {e}"),
+            }
+        }
+        Job::Summarize { id, dir, template } => {
+            let config = state.config();
+            if let Err(e) = summarize_meeting(&dir, &config, template.as_deref()).await {
+                tracing::warn!(meeting = %id, "notes failed: {e}");
+            }
+            state.busy.lock().expect("lock").remove(&id);
+            state.reindex(&dir);
+            notify(app, Some(id));
+        }
+    }
+}
+
+/// Watches the staging folder and queues finished or interrupted recordings.
+pub fn spawn_staging_watcher(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(3));
+        let mut last_recording = false;
+        loop {
+            tick.tick().await;
+            let state = app.state::<AppState>();
+            let Ok(sessions) = list_sessions(&paths::staging_dir()) else {
+                continue;
+            };
+            let recording = sessions.iter().any(|s| s.state == SessionState::Recording);
+            if recording != last_recording {
+                last_recording = recording;
+                notify(&app, None);
+            }
+            if state.library().is_none() {
+                continue;
+            }
+            for s in sessions {
+                if !matches!(s.state, SessionState::Completed | SessionState::Interrupted) {
+                    continue;
+                }
+                let fresh = state
+                    .queued_sessions
+                    .lock()
+                    .expect("lock")
+                    .insert(s.id.clone());
+                if fresh {
+                    let _ = state.jobs.send(Job::Finalize(s.dir));
+                }
+            }
+        }
+    });
+}
+
+/// After a crash, stages left "running" are queued again.
+pub fn resume_interrupted(state: &AppState) {
+    let Some(library) = state.library() else {
+        return;
+    };
+    for dir in index::scan_library(&library) {
+        let Ok(m) = Meeting::load(&dir) else {
+            continue;
+        };
+        if m.stages.transcribe.status == StageStatus::Running {
+            enqueue(
+                state,
+                Job::Transcribe {
+                    id: m.id.clone(),
+                    dir,
+                },
+            );
+        } else if m.stages.summarize.status == StageStatus::Running {
+            enqueue(
+                state,
+                Job::Summarize {
+                    id: m.id.clone(),
+                    dir,
+                    template: None,
+                },
+            );
+        }
+    }
+}

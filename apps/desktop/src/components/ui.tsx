@@ -1,0 +1,422 @@
+import clsx from "clsx";
+import { Check, ChevronDown, Loader2, X } from "lucide-react";
+import { Dialog as D, DropdownMenu as DM, Select as S, Switch as Sw } from "radix-ui";
+import {
+  type ButtonHTMLAttributes,
+  forwardRef,
+  type InputHTMLAttributes,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+export { clsx };
+
+type Variant = "primary" | "secondary" | "ghost" | "danger";
+type Size = "sm" | "md" | "icon";
+
+const variants: Record<Variant, string> = {
+  primary: "bg-primary text-primary-fg hover:opacity-90",
+  secondary: "border border-border bg-bg text-fg hover:bg-subtle",
+  ghost: "text-fg-muted hover:bg-subtle hover:text-fg",
+  danger: "border border-border bg-bg text-danger hover:bg-subtle",
+};
+const sizes: Record<Size, string> = {
+  sm: "h-7 px-2.5 text-[13px] gap-1.5",
+  md: "h-8 px-3 text-[13px] gap-2",
+  icon: "h-8 w-8 justify-center",
+};
+
+export const Button = forwardRef<
+  HTMLButtonElement,
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: Size; loading?: boolean }
+>(
+  (
+    { variant = "secondary", size = "md", loading, className, children, disabled, ...rest },
+    ref,
+  ) => (
+    <button
+      ref={ref}
+      type="button"
+      disabled={disabled || loading}
+      className={clsx(
+        "inline-flex shrink-0 items-center rounded-md font-medium transition-colors disabled:cursor-default disabled:opacity-50",
+        variants[variant],
+        sizes[size],
+        className,
+      )}
+      {...rest}
+    >
+      {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+      {children}
+    </button>
+  ),
+);
+Button.displayName = "Button";
+
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
+  ({ className, ...rest }, ref) => (
+    <input
+      ref={ref}
+      className={clsx(
+        "selectable h-8 w-full rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg outline-none placeholder:text-fg-subtle focus:border-border-strong",
+        className,
+      )}
+      {...rest}
+    />
+  ),
+);
+Input.displayName = "Input";
+
+export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const { className, ...rest } = props;
+  return (
+    <textarea
+      className={clsx(
+        "selectable w-full rounded-md border border-border bg-bg px-2.5 py-2 text-[13px] text-fg outline-none placeholder:text-fg-subtle focus:border-border-strong",
+        className,
+      )}
+      {...rest}
+    />
+  );
+}
+
+export function Spinner({ className }: { className?: string }) {
+  return <Loader2 className={clsx("h-3.5 w-3.5 animate-spin", className)} />;
+}
+
+export function Badge({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <span
+      className={clsx(
+        "inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] font-medium text-fg-muted",
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function Switch({
+  checked,
+  onChange,
+  disabled,
+  label,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  return (
+    <Sw.Root
+      checked={checked}
+      onCheckedChange={onChange}
+      disabled={disabled}
+      aria-label={label}
+      className="relative h-5 w-9 shrink-0 rounded-full bg-muted transition-colors data-[state=checked]:bg-primary disabled:opacity-50"
+    >
+      <Sw.Thumb className="block h-4 w-4 translate-x-0.5 rounded-full bg-bg transition-transform data-[state=checked]:translate-x-[18px]" />
+    </Sw.Root>
+  );
+}
+
+export interface Option {
+  value: string;
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+}
+
+/** Radix Select; the empty string stands for "no value" (Auto/Default). */
+export function Select({
+  value,
+  onChange,
+  options,
+  className,
+  ariaLabel,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: Option[];
+  className?: string;
+  ariaLabel?: string;
+}) {
+  const EMPTY = "__none__";
+  const current = options.find((o) => o.value === value);
+  return (
+    <S.Root
+      value={value === "" ? EMPTY : value}
+      onValueChange={(v) => onChange(v === EMPTY ? "" : v)}
+    >
+      <S.Trigger
+        aria-label={ariaLabel}
+        className={clsx(
+          "inline-flex h-8 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg outline-none hover:bg-subtle",
+          className,
+        )}
+      >
+        <span className="truncate">{current?.label ?? "Select…"}</span>
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
+      </S.Trigger>
+      <S.Portal>
+        <S.Content
+          position="popper"
+          sideOffset={4}
+          className="z-50 max-h-80 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-border bg-bg"
+        >
+          <S.Viewport className="p-1">
+            {options.map((o) => (
+              <S.Item
+                key={o.value || EMPTY}
+                value={o.value === "" ? EMPTY : o.value}
+                disabled={o.disabled}
+                className="relative flex cursor-default select-none flex-col rounded-md py-1.5 pr-7 pl-2.5 text-[13px] text-fg outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-subtle"
+              >
+                <S.ItemText>{o.label}</S.ItemText>
+                {o.hint ? <span className="text-[11px] text-fg-subtle">{o.hint}</span> : null}
+                <S.ItemIndicator className="absolute top-2 right-2">
+                  <Check className="h-3.5 w-3.5" />
+                </S.ItemIndicator>
+              </S.Item>
+            ))}
+          </S.Viewport>
+        </S.Content>
+      </S.Portal>
+    </S.Root>
+  );
+}
+
+export function Segmented<T extends string>({
+  value,
+  onChange,
+  options,
+}: {
+  value: T;
+  onChange: (v: T) => void;
+  options: { value: T; label: string }[];
+}) {
+  return (
+    <div className="inline-flex rounded-md bg-subtle p-0.5">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          onClick={() => onChange(o.value)}
+          className={clsx(
+            "h-7 rounded-[6px] px-3 text-[13px] font-medium transition-colors",
+            value === o.value ? "bg-bg text-fg ring-1 ring-border" : "text-fg-muted hover:text-fg",
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Pill tabs (like the reference designs). */
+export function PillTabs<T extends string>({
+  value,
+  onChange,
+  tabs,
+}: {
+  value: T;
+  onChange: (v: T) => void;
+  tabs: { value: T; label: string; count?: number }[];
+}) {
+  return (
+    <div className="flex gap-1.5" role="tablist">
+      {tabs.map((t) => (
+        <button
+          key={t.value}
+          type="button"
+          role="tab"
+          aria-selected={value === t.value}
+          onClick={() => onChange(t.value)}
+          className={clsx(
+            "h-7 rounded-full px-3 text-[13px] font-medium transition-colors",
+            value === t.value
+              ? "bg-primary text-primary-fg"
+              : "border border-border text-fg-muted hover:text-fg",
+          )}
+        >
+          {t.label}
+          {t.count != null ? <span className="ml-1.5 opacity-60">{t.count}</span> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Dialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  children,
+  footer,
+  width = "max-w-md",
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  title: string;
+  description?: ReactNode;
+  children?: ReactNode;
+  footer?: ReactNode;
+  width?: string;
+}) {
+  return (
+    <D.Root open={open} onOpenChange={onOpenChange}>
+      <D.Portal>
+        <D.Overlay className="fixed inset-0 z-40 bg-black/40" />
+        <D.Content
+          className={clsx(
+            "fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-bg p-5 outline-none",
+            width,
+          )}
+        >
+          <div className="mb-3 flex items-start justify-between gap-4">
+            <div>
+              <D.Title className="text-[15px] font-semibold">{title}</D.Title>
+              {description ? (
+                <D.Description className="mt-1 text-[13px] text-fg-muted">
+                  {description}
+                </D.Description>
+              ) : (
+                <D.Description className="sr-only">{title}</D.Description>
+              )}
+            </div>
+            <D.Close asChild>
+              <Button variant="ghost" size="icon" aria-label="Close" className="-mt-1 -mr-2">
+                <X className="h-4 w-4" />
+              </Button>
+            </D.Close>
+          </div>
+          {children}
+          {footer ? <div className="mt-5 flex justify-end gap-2">{footer}</div> : null}
+        </D.Content>
+      </D.Portal>
+    </D.Root>
+  );
+}
+
+export const Menu = {
+  Root: DM.Root,
+  Trigger: DM.Trigger,
+  Content({ children, align = "end" }: { children: ReactNode; align?: "start" | "end" }) {
+    return (
+      <DM.Portal>
+        <DM.Content
+          align={align}
+          sideOffset={4}
+          className="z-50 min-w-44 rounded-lg border border-border bg-bg p-1"
+        >
+          {children}
+        </DM.Content>
+      </DM.Portal>
+    );
+  },
+  Item({
+    children,
+    onSelect,
+    danger,
+    disabled,
+  }: {
+    children: ReactNode;
+    onSelect: () => void;
+    danger?: boolean;
+    disabled?: boolean;
+  }) {
+    return (
+      <DM.Item
+        onSelect={onSelect}
+        disabled={disabled}
+        className={clsx(
+          "flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-subtle",
+          danger ? "text-danger" : "text-fg",
+        )}
+      >
+        {children}
+      </DM.Item>
+    );
+  },
+  Separator() {
+    return <DM.Separator className="my-1 h-px bg-border" />;
+  },
+};
+
+export function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-8 border-b border-border py-4 last:border-b-0">
+      <div className="min-w-0">
+        <div className="text-[13px] font-medium">{label}</div>
+        {hint ? <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div> : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">{children}</div>
+    </div>
+  );
+}
+
+export function Notice({
+  children,
+  tone = "neutral",
+  className,
+}: {
+  children: ReactNode;
+  tone?: "neutral" | "danger";
+  className?: string;
+}) {
+  return (
+    <div
+      className={clsx(
+        "selectable rounded-lg border border-border bg-subtle px-3 py-2 text-[13px]",
+        tone === "danger" ? "text-danger" : "text-fg-muted",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Copies text with a short "Copied" confirmation. */
+export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+  const [done, setDone] = useStateTimeout();
+  return (
+    <Button
+      size="sm"
+      onClick={() => {
+        void navigator.clipboard.writeText(text);
+        setDone();
+      }}
+    >
+      {done ? <Check className="h-3.5 w-3.5" /> : null}
+      {done ? "Copied" : label}
+    </Button>
+  );
+}
+
+function useStateTimeout(ms = 1500): [boolean, () => void] {
+  const [on, setOn] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return [
+    on,
+    () => {
+      setOn(true);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setOn(false), ms);
+    },
+  ];
+}

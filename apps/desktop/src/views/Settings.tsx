@@ -1,0 +1,855 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ArrowRight, Check, ExternalLink, FolderOpen, KeyRound, Plus, Trash2 } from "lucide-react";
+import { type ReactNode, useState } from "react";
+import {
+  Badge,
+  Button,
+  CopyButton,
+  clsx,
+  Dialog,
+  Field,
+  Input,
+  Notice,
+  type Option,
+  Segmented,
+  Select,
+  Switch,
+  Textarea,
+} from "../components/ui";
+import {
+  type AppInfo,
+  api,
+  type ChainItem,
+  type ConfigPatch,
+  errorText,
+  type ProviderView,
+  type Template,
+  type Theme,
+} from "../lib/api";
+import { keys } from "../lib/data";
+import { LANGUAGES } from "../lib/format";
+import type { Router, SettingsSection } from "../lib/route";
+
+const SECTIONS: { id: SettingsSection; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "keys", label: "API keys" },
+  { id: "transcription", label: "Transcription" },
+  { id: "notes", label: "AI notes" },
+  { id: "templates", label: "Templates" },
+  { id: "extension", label: "Chrome extension" },
+  { id: "agents", label: "Agents (MCP)" },
+  { id: "about", label: "About" },
+];
+
+const CUSTOM = "__custom__";
+
+function useRefresh() {
+  const client = useQueryClient();
+  return () => client.invalidateQueries({ queryKey: keys.app });
+}
+
+function Section({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="max-w-2xl">
+      <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+      {description ? <p className="mt-1 text-[13px] text-fg-muted">{description}</p> : null}
+      <div className="mt-6">{children}</div>
+    </div>
+  );
+}
+
+function Chain({ items, error }: { items: ChainItem[]; error: string | null }) {
+  if (error) return <Notice tone="danger">{error}</Notice>;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
+      <span className="text-fg-muted">Order:</span>
+      {items.map((c, i) => (
+        <span key={c.provider} className="inline-flex items-center gap-1.5">
+          {i > 0 ? <ArrowRight className="h-3 w-3 text-fg-subtle" /> : null}
+          <Badge className={i === 0 ? "border-border-strong text-fg" : undefined}>
+            {c.name} · {c.model}
+          </Badge>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+// ---------- general ----------
+
+function LibraryFolder({ info }: { info: AppInfo }) {
+  const refresh = useRefresh();
+  const [pending, setPending] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = info.config.library_dir;
+
+  const choose = async () => {
+    const picked = await open({ directory: true, title: "Choose the library folder" });
+    if (typeof picked === "string") setPending(picked);
+  };
+  const apply = async (change: "use" | "move") => {
+    if (!pending) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setLibrary(pending, change);
+      setPending(null);
+      await refresh();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const warnLocation =
+    pending &&
+    /\/(Documents|Desktop|Library\/Mobile Documents|Dropbox|Google Drive|OneDrive)(\/|$)/i.test(
+      pending,
+    );
+
+  return (
+    <>
+      <Field
+        label="Library folder"
+        hint={<span className="selectable break-all">{current ?? "Not set"}</span>}
+      >
+        {current ? (
+          <Button size="icon" onClick={() => void api.revealPath(current)} title="Show in Finder">
+            <FolderOpen className="h-3.5 w-3.5" />
+          </Button>
+        ) : null}
+        <Button onClick={() => void choose()} disabled={info.recording}>
+          Change…
+        </Button>
+      </Field>
+      {info.recording ? (
+        <Notice className="mb-2">
+          You can change the folder after the current recording ends.
+        </Notice>
+      ) : null}
+      <Dialog
+        open={pending !== null}
+        onOpenChange={(o) => !o && setPending(null)}
+        title="Change the library folder"
+        description={<span className="selectable break-all">{pending}</span>}
+        footer={
+          <>
+            <Button onClick={() => setPending(null)}>Cancel</Button>
+            {current ? (
+              <Button loading={busy} onClick={() => void apply("use")}>
+                Start a new library
+              </Button>
+            ) : null}
+            <Button
+              variant="primary"
+              loading={busy}
+              onClick={() => void apply(current ? "move" : "use")}
+            >
+              {current ? "Move my recordings" : "Use this folder"}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-2 text-[13px] text-fg-muted">
+          {current ? (
+            <>
+              <p>
+                <b className="text-fg">Move my recordings</b> moves every meeting from the current
+                folder into the new one.
+              </p>
+              <p>
+                <b className="text-fg">Start a new library</b> leaves the current folder as it is.
+                If the new folder already holds Offrecord meetings, they appear in the app.
+              </p>
+            </>
+          ) : null}
+          {warnLocation ? (
+            <Notice>
+              Folders in Documents, Desktop or cloud drives can be synced or protected by macOS.
+              Large video files sync slowly; a folder like ~/Offrecord avoids that.
+            </Notice>
+          ) : null}
+          {error ? <Notice tone="danger">{error}</Notice> : null}
+        </div>
+      </Dialog>
+    </>
+  );
+}
+
+function General({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void }) {
+  const c = info.config;
+  return (
+    <Section title="General">
+      <LibraryFolder info={info} />
+      <Field label="Appearance">
+        <Segmented<Theme>
+          value={c.theme}
+          onChange={(theme) => patch({ theme })}
+          options={[
+            { value: "system", label: "System" },
+            { value: "light", label: "Light" },
+            { value: "dark", label: "Dark" },
+          ]}
+        />
+      </Field>
+      <Field
+        label="Transcribe new recordings automatically"
+        hint="Uses your speech-to-text provider after each call or import."
+      >
+        <Switch
+          checked={c.auto_transcribe}
+          onChange={(v) => patch({ auto_transcribe: v })}
+          label="Auto-transcribe"
+        />
+      </Field>
+      <Field label="Write notes automatically" hint="After a meeting is transcribed.">
+        <Switch
+          checked={c.auto_summarize}
+          onChange={(v) => patch({ auto_summarize: v })}
+          label="Auto notes"
+        />
+      </Field>
+    </Section>
+  );
+}
+
+// ---------- keys ----------
+
+function KeyDialog({ provider, onClose }: { provider: ProviderView | null; onClose: () => void }) {
+  const refresh = useRefresh();
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const saveKey = async () => {
+    if (!provider) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setApiKey(provider.id, key);
+      setKey("");
+      await refresh();
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open={provider !== null}
+      onOpenChange={(o) => {
+        if (!o) {
+          setKey("");
+          onClose();
+        }
+      }}
+      title={`${provider?.name ?? ""} API key`}
+      description="Stored in your system keychain. It is only sent to this provider."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            loading={busy}
+            disabled={!key.trim()}
+            onClick={() => void saveKey()}
+          >
+            Save key
+          </Button>
+        </>
+      }
+    >
+      <Input
+        autoFocus
+        type="password"
+        value={key}
+        onChange={(e) => setKey(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && key.trim() && void saveKey()}
+        placeholder="Paste your key"
+      />
+      {provider?.key_url ? (
+        <button
+          type="button"
+          onClick={() => void openUrl(provider.key_url)}
+          className="mt-2 inline-flex items-center gap-1 text-[12px] text-fg-muted hover:text-fg"
+        >
+          Get a key <ExternalLink className="h-3 w-3" />
+        </button>
+      ) : null}
+      {error ? (
+        <Notice tone="danger" className="mt-3">
+          {error}
+        </Notice>
+      ) : null}
+    </Dialog>
+  );
+}
+
+export function ApiKeys({ info }: { info: AppInfo }) {
+  const refresh = useRefresh();
+  const [editing, setEditing] = useState<ProviderView | null>(null);
+  const keyed = info.providers.filter((p) => p.needs_key);
+  return (
+    <>
+      <div className="flex flex-col">
+        {keyed.map((p) => (
+          <Field
+            key={p.id}
+            label={p.name}
+            hint={
+              p.stt_models.length && p.llm_models.length
+                ? "Transcription and notes"
+                : p.stt_models.length
+                  ? "Transcription"
+                  : "Notes"
+            }
+          >
+            {p.has_key ? (
+              <>
+                <span className="inline-flex items-center gap-1 text-[12px] text-success">
+                  <Check className="h-3.5 w-3.5" /> Added
+                </span>
+                <Button size="sm" onClick={() => setEditing(p)}>
+                  Replace
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`Remove ${p.name} key`}
+                  onClick={async () => {
+                    await api.deleteApiKey(p.id);
+                    await refresh();
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" onClick={() => setEditing(p)}>
+                <KeyRound className="h-3.5 w-3.5" /> Add key
+              </Button>
+            )}
+          </Field>
+        ))}
+      </div>
+      <KeyDialog provider={editing} onClose={() => setEditing(null)} />
+    </>
+  );
+}
+
+// ---------- provider pickers ----------
+
+function ModelPicker({
+  models,
+  value,
+  onChange,
+}: {
+  models: string[];
+  value: string | null;
+  onChange: (v: string | null) => void;
+}) {
+  const custom = value != null && !models.includes(value);
+  const [draft, setDraft] = useState(custom ? (value ?? "") : "");
+  const [showCustom, setShowCustom] = useState(custom);
+  const options: Option[] = [
+    { value: "", label: models[0] ? `Default (${models[0]})` : "Default" },
+    ...models.slice(1).map((m) => ({ value: m, label: m })),
+    { value: CUSTOM, label: "Other model…" },
+  ];
+  return (
+    <div className="flex items-center gap-2">
+      <Select
+        ariaLabel="Model"
+        value={showCustom ? CUSTOM : (value ?? "")}
+        onChange={(v) => {
+          if (v === CUSTOM) setShowCustom(true);
+          else {
+            setShowCustom(false);
+            onChange(v || null);
+          }
+        }}
+        options={options}
+        className="w-56"
+      />
+      {showCustom ? (
+        <Input
+          value={draft}
+          placeholder="model id"
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => onChange(draft.trim() || null)}
+          onKeyDown={(e) => e.key === "Enter" && onChange(draft.trim() || null)}
+          className="w-44"
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function providerOptions(info: AppInfo, kind: "stt" | "llm"): Option[] {
+  const list = info.providers.filter(
+    (p) =>
+      (kind === "stt" ? p.stt_models.length : true) &&
+      (kind === "llm" ? p.llm_models.length || !p.needs_key : true),
+  );
+  return [
+    { value: "", label: "Auto", hint: "Best provider you have a key for" },
+    ...list.map((p) => ({
+      value: p.id,
+      label: p.name,
+      hint: p.has_key ? undefined : "Add a key first",
+      disabled: !p.has_key,
+    })),
+  ];
+}
+
+function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void }) {
+  const t = info.config.transcription;
+  const chosen = info.providers.find((p) => p.id === t.provider);
+  const usesOpenAi = info.stt_chain.some((c) => c.provider === "openai");
+  return (
+    <Section
+      title="Transcription"
+      description="Speech to text with speaker separation. Audio is sent only to the provider below, with your key."
+    >
+      <div className="mb-4">
+        <Chain items={info.stt_chain} error={info.stt_error} />
+      </div>
+      <Field label="Provider" hint="Auto picks xAI, then OpenAI, from the keys you added.">
+        <Select
+          ariaLabel="Transcription provider"
+          value={t.provider ?? ""}
+          onChange={(v) => patch({ transcription_provider: v || null })}
+          options={providerOptions(info, "stt")}
+          className="w-56"
+        />
+      </Field>
+      {chosen ? (
+        <Field label="Model">
+          <ModelPicker
+            key={chosen.id}
+            models={chosen.stt_models}
+            value={t.model}
+            onChange={(v) => patch({ transcription_model: v })}
+          />
+        </Field>
+      ) : null}
+      <Field label="Language" hint="Auto-detect handles meetings that switch languages.">
+        <Select
+          ariaLabel="Language"
+          value={t.language ?? ""}
+          onChange={(v) => patch({ transcription_language: v || null })}
+          options={[
+            { value: "", label: "Auto-detect" },
+            ...LANGUAGES.map(([value, label]) => ({ value, label })),
+          ]}
+          className="w-56"
+        />
+      </Field>
+      <Field
+        label="Use another provider if this one fails"
+        hint="For example when a key is out of balance or the service is down."
+      >
+        <Switch
+          checked={t.fallback}
+          onChange={(v) => patch({ transcription_fallback: v })}
+          label="Fallback"
+        />
+      </Field>
+      {usesOpenAi ? (
+        <Notice className="mt-4">
+          OpenAI plans to shut down its speaker-labeling transcription model on February 26, 2027.
+          Offrecord will switch to OpenAI's newer models before then.
+        </Notice>
+      ) : null}
+    </Section>
+  );
+}
+
+function Notes({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void }) {
+  const s = info.config.summary;
+  const chosen = info.providers.find((p) => p.id === s.provider);
+  const local = chosen && !chosen.needs_key;
+  const [baseUrl, setBaseUrl] = useState(s.base_url ?? "");
+  return (
+    <Section
+      title="AI notes"
+      description="Summaries, decisions and action items written from the transcript."
+    >
+      <div className="mb-4">
+        <Chain items={info.llm_chain} error={info.llm_error} />
+      </div>
+      <Field label="Provider" hint="Auto picks Claude, then OpenAI, Grok, Gemini, OpenRouter.">
+        <Select
+          ariaLabel="Notes provider"
+          value={s.provider ?? ""}
+          onChange={(v) => patch({ summary_provider: v || null })}
+          options={providerOptions(info, "llm")}
+          className="w-56"
+        />
+      </Field>
+      {chosen ? (
+        <Field label="Model">
+          <ModelPicker
+            key={chosen.id}
+            models={chosen.llm_models}
+            value={s.model}
+            onChange={(v) => patch({ summary_model: v })}
+          />
+        </Field>
+      ) : null}
+      {local ? (
+        <Field label="Server address" hint="OpenAI-compatible endpoint of your local model server.">
+          <Input
+            value={baseUrl}
+            placeholder={
+              chosen?.id === "ollama" ? "http://127.0.0.1:11434/v1" : "http://127.0.0.1:1234/v1"
+            }
+            onChange={(e) => setBaseUrl(e.target.value)}
+            onBlur={() => patch({ summary_base_url: baseUrl.trim() || null })}
+            className="w-64"
+          />
+        </Field>
+      ) : null}
+      <Field label="Default template">
+        <Select
+          ariaLabel="Default template"
+          value={s.template}
+          onChange={(v) => patch({ summary_template: v })}
+          options={info.templates.map((t) => ({ value: t.id, label: t.name }))}
+          className="w-56"
+        />
+      </Field>
+      <Field label="Notes language">
+        <Select
+          ariaLabel="Notes language"
+          value={s.language ?? ""}
+          onChange={(v) => patch({ summary_language: v || null })}
+          options={[
+            { value: "", label: "Same as the meeting" },
+            ...LANGUAGES.map(([value, label]) => ({ value, label })),
+          ]}
+          className="w-56"
+        />
+      </Field>
+      <Field label="Use another provider if this one fails">
+        <Switch
+          checked={s.fallback}
+          onChange={(v) => patch({ summary_fallback: v })}
+          label="Fallback"
+        />
+      </Field>
+    </Section>
+  );
+}
+
+// ---------- templates ----------
+
+function Templates({ info }: { info: AppInfo }) {
+  const refresh = useRefresh();
+  const [editing, setEditing] = useState<Partial<Template> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const saveTemplate = async () => {
+    if (!editing) return;
+    setError(null);
+    try {
+      await api.saveTemplate({
+        id: editing.id || editing.name || "",
+        name: editing.name ?? "",
+        description: editing.description ?? "",
+        prompt: editing.prompt ?? "",
+      });
+      setEditing(null);
+      await refresh();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  return (
+    <Section
+      title="Templates"
+      description="Instructions for the AI notes. Custom templates can replace built-in ones by using the same id."
+    >
+      <div className="mb-4">
+        <Button onClick={() => setEditing({ name: "", description: "", prompt: "" })}>
+          <Plus className="h-3.5 w-3.5" /> New template
+        </Button>
+      </div>
+      {info.templates.map((t) => (
+        <Field key={t.id} label={t.name} hint={t.description}>
+          {t.builtin ? <Badge>Built-in</Badge> : null}
+          <Button size="sm" onClick={() => setEditing({ ...t, id: t.id })}>
+            {t.builtin ? "Customize" : "Edit"}
+          </Button>
+          {!t.builtin ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`Delete ${t.name}`}
+              onClick={async () => {
+                await api.deleteTemplate(t.id);
+                await refresh();
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          ) : null}
+        </Field>
+      ))}
+      <Dialog
+        open={editing !== null}
+        onOpenChange={(o) => !o && setEditing(null)}
+        title={editing?.id ? "Edit template" : "New template"}
+        width="max-w-xl"
+        footer={
+          <>
+            <Button onClick={() => setEditing(null)}>Cancel</Button>
+            <Button variant="primary" onClick={() => void saveTemplate()}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <Input
+            placeholder="Name"
+            value={editing?.name ?? ""}
+            onChange={(e) => setEditing((t) => ({ ...t, name: e.target.value }))}
+          />
+          <Input
+            placeholder="Short description"
+            value={editing?.description ?? ""}
+            onChange={(e) => setEditing((t) => ({ ...t, description: e.target.value }))}
+          />
+          <Textarea
+            rows={10}
+            placeholder="What the notes should contain, which sections, what to focus on…"
+            value={editing?.prompt ?? ""}
+            onChange={(e) => setEditing((t) => ({ ...t, prompt: e.target.value }))}
+          />
+          {error ? <Notice tone="danger">{error}</Notice> : null}
+        </div>
+      </Dialog>
+    </Section>
+  );
+}
+
+// ---------- extension ----------
+
+function Step({ n, title, children }: { n: number; title: string; children?: ReactNode }) {
+  return (
+    <li className="flex gap-3 border-b border-border py-4 last:border-b-0">
+      <span className="tabular flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border text-[12px] font-medium">
+        {n}
+      </span>
+      <div className="min-w-0 flex-1 text-[13px]">
+        <div className="font-medium">{title}</div>
+        {children ? <div className="mt-1 text-fg-muted">{children}</div> : null}
+      </div>
+    </li>
+  );
+}
+
+export function ExtensionGuide({ info }: { info: AppInfo }) {
+  return (
+    <ol>
+      <Step n={1} title="Open Chrome's extensions page">
+        <div className="flex items-center gap-2">
+          Paste <code className="selectable rounded bg-subtle px-1">chrome://extensions</code> into
+          the address bar.
+          <CopyButton text="chrome://extensions" />
+        </div>
+      </Step>
+      <Step n={2} title="Turn on Developer mode">
+        The switch is in the top-right corner of that page.
+      </Step>
+      <Step n={3} title="Click “Load unpacked” and choose the Offrecord extension folder">
+        {info.extension_dir ? (
+          <Button
+            size="sm"
+            className="mt-1"
+            onClick={() => void api.revealPath(info.extension_dir as string)}
+          >
+            <FolderOpen className="h-3.5 w-3.5" /> Show extension folder
+          </Button>
+        ) : (
+          <span>The extension folder was not found in this build.</span>
+        )}
+      </Step>
+      <Step n={4} title="Pin Offrecord and allow the microphone">
+        Pin it from the puzzle icon in Chrome's toolbar. A setup page opens after installing; allow
+        the microphone there so your own voice is recorded.
+      </Step>
+      <Step n={5} title="Record a call">
+        In a Google Meet call, click the Offrecord icon (or press ⌥⇧R) and press Start recording.
+        After the first click, the Record button on the Meet page works too.
+      </Step>
+    </ol>
+  );
+}
+
+function Extension({ info }: { info: AppInfo }) {
+  return (
+    <Section
+      title="Chrome extension"
+      description="The extension records the Meet tab and your microphone and hands everything to this app. No bot joins your calls."
+    >
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <Badge className={clsx(info.host_installed && "text-success")}>
+          {info.host_installed ? "Connected to Chrome" : "Helper not installed"}
+        </Badge>
+        <span className="selectable text-[12px] text-fg-subtle">
+          Extension ID {info.extension_id}
+        </span>
+      </div>
+      <ExtensionGuide info={info} />
+    </Section>
+  );
+}
+
+// ---------- agents ----------
+
+function Snippet({ title, code }: { title: string; code: string }) {
+  return (
+    <div className="mb-4">
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="text-[13px] font-medium">{title}</span>
+        <CopyButton text={code} />
+      </div>
+      <pre className="selectable overflow-x-auto rounded-lg border border-border bg-subtle p-3 font-mono text-[12px] leading-relaxed">
+        {code}
+      </pre>
+    </div>
+  );
+}
+
+function Agents({ info }: { info: AppInfo }) {
+  const path = info.mcp_path ?? "~/Library/Application Support/Offrecord/bin/offrecord-mcp";
+  return (
+    <Section
+      title="Agents (MCP)"
+      description="Let Claude, Cursor, Codex and other AI agents search and read your meetings through the Model Context Protocol. The server runs on this computer, read-only, even when the app is closed."
+    >
+      {!info.mcp_path ? (
+        <Notice className="mb-4">
+          The MCP server is installed the first time the app runs from a full build.
+        </Notice>
+      ) : null}
+      <Snippet title="Claude Code" code={`claude mcp add offrecord -- "${path}"`} />
+      <Snippet
+        title="Claude Desktop and Cursor"
+        code={JSON.stringify({ mcpServers: { offrecord: { command: path } } }, null, 2)}
+      />
+      <Snippet
+        title="Codex (~/.codex/config.toml)"
+        code={`[mcp_servers.offrecord]\ncommand = "${path}"`}
+      />
+      <p className="text-[13px] text-fg-muted">
+        Tools: list_recordings, search_transcripts, get_recording, get_transcript,
+        get_recording_files.
+      </p>
+    </Section>
+  );
+}
+
+function About({ info }: { info: AppInfo }) {
+  return (
+    <Section title="About">
+      <Field label="Offrecord" hint="Local-first meeting recorder. MIT licensed.">
+        <span className="tabular text-[13px] text-fg-muted">v{info.version}</span>
+      </Field>
+      <Field
+        label="Privacy"
+        hint="Recordings, transcripts and notes stay in your library folder. Audio goes only to the transcription provider you chose, and transcripts only to your notes provider."
+      >
+        <span />
+      </Field>
+      <Field label="Source code">
+        <Button size="sm" onClick={() => void openUrl("https://github.com/geragalanin/offrecord")}>
+          GitHub <ExternalLink className="h-3 w-3" />
+        </Button>
+      </Field>
+    </Section>
+  );
+}
+
+export function SettingsView({
+  router,
+  info,
+  section,
+}: {
+  router: Router;
+  info: AppInfo;
+  section: SettingsSection;
+}) {
+  const refresh = useRefresh();
+  const [error, setError] = useState<string | null>(null);
+  const patch = (p: ConfigPatch) => {
+    setError(null);
+    api
+      .updateConfig(p)
+      .then(() => refresh())
+      .catch((e) => setError(errorText(e)));
+  };
+  const body = {
+    general: <General info={info} patch={patch} />,
+    keys: (
+      <Section
+        title="API keys"
+        description="Every provider works on its own. With several keys, Auto uses the best one and falls back to the others."
+      >
+        <ApiKeys info={info} />
+      </Section>
+    ),
+    transcription: <Transcription info={info} patch={patch} />,
+    notes: <Notes info={info} patch={patch} />,
+    templates: <Templates info={info} />,
+    extension: <Extension info={info} />,
+    agents: <Agents info={info} />,
+    about: <About info={info} />,
+  }[section];
+
+  return (
+    <div className="flex h-full flex-col">
+      <header className="drag-region h-12 shrink-0 border-b border-border" />
+      <div className="flex flex-1 overflow-hidden">
+        <nav className="w-48 shrink-0 overflow-y-auto border-r border-border p-2">
+          {SECTIONS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => router.replace({ view: "settings", section: s.id })}
+              className={clsx(
+                "flex h-8 w-full items-center rounded-md px-2.5 text-left text-[13px]",
+                section === s.id
+                  ? "bg-muted font-medium text-fg"
+                  : "text-fg-muted hover:bg-subtle hover:text-fg",
+              )}
+            >
+              {s.label}
+            </button>
+          ))}
+        </nav>
+        <div className="flex-1 overflow-y-auto px-8 py-6">
+          {error ? (
+            <Notice tone="danger" className="mb-4 max-w-2xl">
+              {error}
+            </Notice>
+          ) : null}
+          {body}
+        </div>
+      </div>
+    </div>
+  );
+}

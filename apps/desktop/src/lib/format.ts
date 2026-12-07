@@ -1,0 +1,108 @@
+/** `1:05`, `12:30`, `1:02:05` */
+export function formatClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+/** `00:12`, `01:02:05` - matches transcript timestamps. */
+export function formatTimestamp(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+/** `45 min`, `1 h 20 min`, `40 s` */
+export function formatDuration(ms: number | null | undefined): string {
+  if (ms == null) return "";
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1) return `${Math.max(1, Math.round(ms / 1000))} s`;
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+export function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export function formatTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+/** Group label for the library grid: Today, Yesterday, This week, or month. */
+export function dateGroup(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((startOfDay(now) - startOfDay(d)) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 7) return "This week";
+  return d.toLocaleDateString(undefined, {
+    month: "long",
+    year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  });
+}
+
+/** Parses `[mm:ss]` / `hh:mm:ss` into ms, or null. */
+export function parseTimestamp(s: string): number | null {
+  const parts = s.replace(/[[\]]/g, "").trim().split(":").map(Number);
+  if (!parts.length || parts.some((n) => Number.isNaN(n))) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0) * 1000;
+}
+
+export function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const first = words[0]?.[0] ?? "?";
+  const second = words.length > 1 ? (words[words.length - 1]?.[0] ?? "") : "";
+  return (first + second).toUpperCase();
+}
+
+/** Muted speaker colors that read well on light and dark backgrounds. */
+export const SPEAKER_COLORS = [
+  "#4f7df3",
+  "#e0913a",
+  "#2fa37a",
+  "#9b6cf0",
+  "#d1609a",
+  "#3aa8b8",
+  "#8a9a3a",
+  "#c47a5a",
+];
+
+export function speakerColor(index: number): string {
+  return SPEAKER_COLORS[index % SPEAKER_COLORS.length] ?? "#888";
+}
+
+export const LANGUAGES: [code: string, label: string][] = [
+  ["en", "English"],
+  ["ru", "Russian"],
+  ["uk", "Ukrainian"],
+  ["es", "Spanish"],
+  ["de", "German"],
+  ["fr", "French"],
+  ["pt", "Portuguese"],
+  ["it", "Italian"],
+  ["pl", "Polish"],
+  ["tr", "Turkish"],
+  ["nl", "Dutch"],
+  ["zh", "Chinese"],
+  ["ja", "Japanese"],
+  ["ko", "Korean"],
+  ["ar", "Arabic"],
+  ["hi", "Hindi"],
+];

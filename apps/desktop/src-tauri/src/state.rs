@@ -1,0 +1,86 @@
+//! Shared application state.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Mutex, RwLock};
+
+use offrecord_core::config::Config;
+use offrecord_core::ffmpeg::Ffmpeg;
+use offrecord_core::index::{self, Connection};
+use offrecord_core::paths;
+use tokio::sync::mpsc;
+
+use crate::jobs::Job;
+
+pub struct AppState {
+    pub config: RwLock<Config>,
+    pub ffmpeg: Option<Ffmpeg>,
+    pub index: Mutex<Connection>,
+    pub jobs: mpsc::UnboundedSender<Job>,
+    /// Staging sessions already handed to the job queue.
+    pub queued_sessions: Mutex<BTreeSet<String>>,
+    /// Meeting ids with a queued or running job (prevents double work).
+    pub busy: Mutex<BTreeSet<String>>,
+    /// Folder of the bundled browser extension, if found.
+    pub extension_dir: Option<PathBuf>,
+}
+
+impl AppState {
+    pub fn new(
+        jobs: mpsc::UnboundedSender<Job>,
+        extension_dir: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
+        let config = Config::load()?;
+        let ffmpeg = match Ffmpeg::locate() {
+            Ok(f) => Some(f),
+            Err(e) => {
+                tracing::error!("ffmpeg unavailable: {e}");
+                None
+            }
+        };
+        let index = index::open(&paths::index_db())?;
+        Ok(Self {
+            config: RwLock::new(config),
+            ffmpeg,
+            index: Mutex::new(index),
+            jobs,
+            queued_sessions: Mutex::new(BTreeSet::new()),
+            busy: Mutex::new(BTreeSet::new()),
+            extension_dir,
+        })
+    }
+
+    pub fn config(&self) -> Config {
+        self.config.read().expect("config lock").clone()
+    }
+
+    pub fn library(&self) -> Option<PathBuf> {
+        self.config().library_dir.filter(|d| d.is_dir())
+    }
+
+    pub fn ffmpeg(&self) -> Result<&Ffmpeg, String> {
+        self.ffmpeg.as_ref().ok_or_else(|| {
+            "ffmpeg was not found. Install ffmpeg and restart Offrecord.".to_string()
+        })
+    }
+
+    /// Re-indexes one meeting folder.
+    pub fn reindex(&self, dir: &std::path::Path) {
+        let mut conn = self.index.lock().expect("index lock");
+        if let Err(e) = index::index_meeting(&mut conn, dir) {
+            tracing::warn!(dir = %dir.display(), "index failed: {e}");
+        }
+    }
+
+    /// Rebuilds the whole index from the library folder.
+    pub fn rebuild_index(&self) {
+        let Some(lib) = self.library() else {
+            return;
+        };
+        let mut conn = self.index.lock().expect("index lock");
+        match index::rebuild(&mut conn, &lib) {
+            Ok(n) => tracing::info!(meetings = n, "index rebuilt"),
+            Err(e) => tracing::error!("index rebuild failed: {e}"),
+        }
+    }
+}

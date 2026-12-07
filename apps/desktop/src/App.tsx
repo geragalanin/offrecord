@@ -1,8 +1,105 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { Upload } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Sidebar } from "./components/Sidebar";
+import { Notice, Spinner } from "./components/ui";
+import { api, errorText } from "./lib/api";
+import { useAppInfo, useLibraryEvents, useMeetings } from "./lib/data";
+import { useRouter } from "./lib/route";
+import { useTheme } from "./lib/theme";
+import { LibraryView, MEDIA_EXTENSIONS } from "./views/Library";
+import { MeetingView } from "./views/Meeting";
+import { Onboarding } from "./views/Onboarding";
+import { SettingsView } from "./views/Settings";
+
+/** Files dropped onto the window are imported. */
+function useDropImport(enabled: boolean, onError: (e: string) => void) {
+  const [hovering, setHovering] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    const unlisten = getCurrentWebview().onDragDropEvent((event) => {
+      const p = event.payload;
+      if (p.type === "enter" || p.type === "over") setHovering(true);
+      else if (p.type === "leave") setHovering(false);
+      else if (p.type === "drop") {
+        setHovering(false);
+        const files = p.paths.filter((f) =>
+          MEDIA_EXTENSIONS.includes(f.split(".").pop()?.toLowerCase() ?? ""),
+        );
+        if (files.length) api.importFiles(files, false).catch((e) => onError(errorText(e)));
+        else onError("Only audio and video files can be imported.");
+      }
+    });
+    return () => {
+      void unlisten.then((f) => f());
+    };
+  }, [enabled, onError]);
+  return hovering;
+}
+
 export function App() {
+  useLibraryEvents();
+  const router = useRouter();
+  const { data: info, error } = useAppInfo();
+  const { data: meetings = [] } = useMeetings();
+  const [onboarding, setOnboarding] = useState<boolean | null>(null);
+  const [dropError, setDropError] = useState<string | null>(null);
+  useTheme(info?.config.theme);
+
+  useEffect(() => {
+    if (info && onboarding === null) setOnboarding(!info.library_ok);
+  }, [info, onboarding]);
+
+  const hovering = useDropImport(onboarding === false, setDropError);
+
+  if (error) {
+    return (
+      <div className="p-8">
+        <Notice tone="danger">Offrecord could not start: {errorText(error)}</Notice>
+      </div>
+    );
+  }
+  if (!info || onboarding === null) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner />
+      </div>
+    );
+  }
+  if (onboarding) return <Onboarding info={info} onDone={() => setOnboarding(false)} />;
+
+  const { route } = router;
   return (
-    <main style={{ fontFamily: "system-ui", padding: 32 }}>
-      <h1>Offrecord</h1>
-      <p>Local-first meeting recorder.</p>
-    </main>
+    <div className="flex h-full">
+      <Sidebar router={router} meetings={meetings} recording={info.recording} />
+      <main className="relative min-w-0 flex-1">
+        {route.view === "library" ? (
+          <LibraryView router={router} meetings={meetings} info={info} filter={route.filter} />
+        ) : null}
+        {route.view === "meeting" ? (
+          <MeetingView key={route.id} id={route.id} at={route.at} router={router} info={info} />
+        ) : null}
+        {route.view === "settings" ? (
+          <SettingsView router={router} info={info} section={route.section} />
+        ) : null}
+        {dropError ? (
+          <button
+            type="button"
+            onClick={() => setDropError(null)}
+            className="absolute right-4 bottom-4 max-w-sm text-left"
+          >
+            <Notice tone="danger">{dropError}</Notice>
+          </button>
+        ) : null}
+        {hovering ? (
+          <div className="pointer-events-none absolute inset-3 flex items-center justify-center rounded-xl border-2 border-dashed border-border-strong bg-bg/90">
+            <div className="flex flex-col items-center gap-2 text-[14px] text-fg-muted">
+              <Upload className="h-6 w-6" />
+              Drop audio or video files to import
+            </div>
+          </div>
+        ) : null}
+      </main>
+    </div>
   );
 }

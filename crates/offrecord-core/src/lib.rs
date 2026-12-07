@@ -4,6 +4,7 @@
 pub mod attribution;
 pub mod audio;
 pub mod config;
+pub mod export;
 pub mod ffmpeg;
 pub mod finalize;
 pub mod fsutil;

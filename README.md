@@ -31,7 +31,9 @@ offrecord-host ──▶ staging folder ──▶ Offrecord app: finalize ▶ tr
                                    offrecord-mcp ◀── your AI agents
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details and
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details,
+[docs/mcp.md](docs/mcp.md) to connect your AI agents,
+[docs/development.md](docs/development.md) to build and try it, and
 [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned.
 
 ## Repository layout

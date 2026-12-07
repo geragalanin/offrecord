@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+pub use rusqlite::Connection;
+use rusqlite::{OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::meeting::{MEETING_FILE, Meeting, StageStatus};

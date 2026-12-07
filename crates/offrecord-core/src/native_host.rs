@@ -81,6 +81,38 @@ pub fn host_binary_name(dev: bool) -> String {
     }
 }
 
+/// Copies a helper binary into `<app data>/bin/<name>` (atomically) and
+/// clears the macOS quarantine flag. Returns the installed path.
+pub fn install_binary(source: &Path, name: &str) -> io::Result<PathBuf> {
+    let bin_dir = paths::bin_dir();
+    fs::create_dir_all(&bin_dir)?;
+    let file = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    let dest = bin_dir.join(&file);
+    if source != dest {
+        let tmp = bin_dir.join(format!(".{file}.tmp"));
+        fs::copy(source, &tmp)?;
+        fs::rename(&tmp, &dest)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("xattr")
+            .args(["-d", "com.apple.quarantine"])
+            .arg(&dest)
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    Ok(dest)
+}
+
 /// Result of an installation.
 #[derive(Debug)]
 pub struct Installed {
@@ -91,30 +123,8 @@ pub struct Installed {
 /// Copies `source_binary` into `<app data>/bin` and writes host manifests for
 /// all installed browsers that allow `extension_ids`.
 pub fn install(source_binary: &Path, extension_ids: &[&str], dev: bool) -> io::Result<Installed> {
-    let bin_dir = paths::bin_dir();
-    fs::create_dir_all(&bin_dir)?;
-    let binary = bin_dir.join(host_binary_name(dev));
-    if source_binary != binary {
-        // Copy to a temp name and rename, so a running host is never truncated.
-        let tmp = bin_dir.join(format!(".{}.tmp", host_binary_name(dev)));
-        fs::copy(source_binary, &tmp)?;
-        fs::rename(&tmp, &binary)?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // A copied download keeps its quarantine flag; Chrome would be blocked
-        // from launching it.
-        let _ = std::process::Command::new("xattr")
-            .args(["-d", "com.apple.quarantine"])
-            .arg(&binary)
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
+    let file = host_binary_name(dev);
+    let binary = install_binary(source_binary, file.trim_end_matches(".exe"))?;
 
     let name = if dev { HOST_NAME_DEV } else { HOST_NAME };
     let manifest = HostManifest {

@@ -44,6 +44,12 @@ enum Command {
         #[arg(long = "extension-id")]
         extension_ids: Vec<String>,
     },
+    /// Install the MCP server binary and print how to connect agents to it.
+    InstallMcp {
+        /// Path to the offrecord-mcp binary (default: next to this CLI).
+        #[arg(long)]
+        binary: Option<PathBuf>,
+    },
     /// List recordings waiting in the staging folder.
     Staging,
     /// Finalize completed or interrupted recordings into the library.
@@ -179,6 +185,35 @@ async fn main() -> Result<()> {
             for m in installed.manifests {
                 println!("manifest:    {}", m.display());
             }
+        }
+        Command::InstallMcp { binary } => {
+            let binary = match binary {
+                Some(b) => b,
+                None => std::env::current_exe()?
+                    .parent()
+                    .context("no parent dir")?
+                    .join(if cfg!(windows) {
+                        "offrecord-mcp.exe"
+                    } else {
+                        "offrecord-mcp"
+                    }),
+            };
+            if !binary.is_file() {
+                bail!(
+                    "MCP binary not found at {} (run `cargo build -p offrecord-mcp` first)",
+                    binary.display()
+                );
+            }
+            let path = native_host::install_binary(&binary, "offrecord-mcp")?;
+            let p = path.display();
+            println!("installed: {p}\n");
+            println!("Claude Code:\n  claude mcp add offrecord -- \"{p}\"\n");
+            println!(
+                "Claude Desktop / Cursor (mcpServers in claude_desktop_config.json or ~/.cursor/mcp.json):\n  \"offrecord\": {{ \"command\": \"{p}\" }}\n"
+            );
+            println!(
+                "Codex (~/.codex/config.toml):\n  [mcp_servers.offrecord]\n  command = \"{p}\""
+            );
         }
         Command::Staging => {
             for s in list_sessions(&paths::staging_dir())? {

@@ -1,0 +1,287 @@
+//! `transcript.json` (canonical) and `transcript.md` (human-readable).
+//!
+//! Segments reference speakers by id (`s1`, `s2`, `me`...). Display names live
+//! in `meeting.json` (`speakers`), so renaming a speaker never rewrites the
+//! transcript itself; only `transcript.md` is re-rendered.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+
+use crate::fsutil;
+use crate::meeting::{Meeting, Speaker};
+
+pub const TRANSCRIPT_JSON: &str = "transcript.json";
+pub const TRANSCRIPT_MD: &str = "transcript.md";
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Word {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// Speaker id; see `Meeting::speakers` for display names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<Word>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transcript {
+    pub schema_version: u32,
+    /// Detected or requested language (BCP-47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub segments: Vec<Segment>,
+}
+
+impl Transcript {
+    pub fn load(dir: &Path) -> std::io::Result<Self> {
+        fsutil::read_json(&dir.join(TRANSCRIPT_JSON))
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        fsutil::write_json_atomic(&dir.join(TRANSCRIPT_JSON), self)
+    }
+
+    /// Speaker ids in order of first appearance.
+    pub fn speaker_ids(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for s in &self.segments {
+            if let Some(id) = &s.speaker
+                && !out.contains(id)
+            {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
+    /// Total speaking time per speaker id.
+    pub fn talk_time_ms(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for s in &self.segments {
+            if let Some(id) = &s.speaker {
+                *out.entry(id.clone()).or_insert(0) += s.end_ms.saturating_sub(s.start_ms);
+            }
+        }
+        out
+    }
+}
+
+/// A word with an optional speaker, as returned by word-level providers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeakerWord {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub speaker: Option<String>,
+}
+
+/// Groups words into readable segments: a new segment starts when the
+/// speaker changes, after a long pause, or when a sentence ends and the
+/// segment is already long.
+pub fn segments_from_words(words: &[SpeakerWord]) -> Vec<Segment> {
+    const PAUSE_MS: u64 = 1500;
+    const SOFT_MAX_MS: u64 = 25_000;
+    const HARD_MAX_MS: u64 = 60_000;
+
+    let mut out: Vec<Segment> = Vec::new();
+    for w in words {
+        let text = w.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let start_new = match out.last() {
+            None => true,
+            Some(cur) => {
+                let duration = w.end_ms.saturating_sub(cur.start_ms);
+                let ends_sentence = cur.text.ends_with(['.', '!', '?', '…', '。', '？', '！']);
+                cur.speaker != w.speaker
+                    || w.start_ms.saturating_sub(cur.end_ms) > PAUSE_MS
+                    || (duration > SOFT_MAX_MS && ends_sentence)
+                    || duration > HARD_MAX_MS
+            }
+        };
+        if start_new {
+            out.push(Segment {
+                start_ms: w.start_ms,
+                end_ms: w.end_ms,
+                speaker: w.speaker.clone(),
+                text: String::new(),
+                words: Vec::new(),
+            });
+        }
+        let cur = out.last_mut().expect("pushed above");
+        if !cur.text.is_empty() && !starts_with_punctuation(text) {
+            cur.text.push(' ');
+        }
+        cur.text.push_str(text);
+        cur.end_ms = cur.end_ms.max(w.end_ms);
+        cur.words.push(Word {
+            start_ms: w.start_ms,
+            end_ms: w.end_ms,
+            text: text.to_string(),
+        });
+    }
+    out
+}
+
+fn starts_with_punctuation(s: &str) -> bool {
+    s.starts_with([',', '.', '!', '?', ';', ':', '…', '、', '。'])
+}
+
+/// `hh:mm:ss` (or `mm:ss` under an hour).
+pub fn format_timestamp(ms: u64) -> String {
+    let total = ms / 1000;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+/// Display name of a speaker id.
+pub fn speaker_name(speakers: &BTreeMap<String, Speaker>, id: Option<&str>) -> String {
+    match id {
+        Some(id) => speakers
+            .get(id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| id.to_string()),
+        None => "Unknown".to_string(),
+    }
+}
+
+/// Renders `transcript.md`; consecutive segments of the same speaker merge
+/// into one paragraph block.
+pub fn render_markdown(meeting: &Meeting, transcript: &Transcript) -> String {
+    let mut md = String::new();
+    let _ = writeln!(md, "# {}", meeting.title);
+    let local = meeting.started_at.with_timezone(&Local);
+    let _ = write!(md, "\n{}", local.format("%Y-%m-%d %H:%M"));
+    if let Some(d) = meeting.duration_ms {
+        let _ = write!(md, " · {}", format_timestamp(d));
+    }
+    let _ = writeln!(md);
+
+    let mut last_speaker: Option<&str> = None;
+    for seg in &transcript.segments {
+        let speaker = seg.speaker.as_deref();
+        if last_speaker != Some(speaker.unwrap_or("")) || last_speaker.is_none() {
+            let _ = write!(
+                md,
+                "\n**{}** [{}]\n",
+                speaker_name(&meeting.speakers, speaker),
+                format_timestamp(seg.start_ms)
+            );
+            last_speaker = Some(speaker.unwrap_or(""));
+        }
+        let _ = writeln!(md, "{}", seg.text);
+    }
+    md
+}
+
+/// Writes `transcript.md` next to `transcript.json`.
+pub fn write_markdown(
+    dir: &Path,
+    meeting: &Meeting,
+    transcript: &Transcript,
+) -> std::io::Result<()> {
+    fsutil::write_atomic(
+        &dir.join(TRANSCRIPT_MD),
+        render_markdown(meeting, transcript).as_bytes(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meeting::Source;
+    use chrono::Utc;
+
+    fn w(start: u64, end: u64, text: &str, speaker: &str) -> SpeakerWord {
+        SpeakerWord {
+            start_ms: start,
+            end_ms: end,
+            text: text.into(),
+            speaker: Some(speaker.into()),
+        }
+    }
+
+    #[test]
+    fn groups_words_by_speaker_and_pause() {
+        let words = vec![
+            w(0, 300, "Hello", "s1"),
+            w(300, 600, "everyone", "s1"),
+            w(600, 700, ".", "s1"),
+            w(800, 1000, "Hi", "s2"),
+            w(5000, 5300, "Again", "s2"),
+        ];
+        let segs = segments_from_words(&words);
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0].text, "Hello everyone.");
+        assert_eq!(segs[0].end_ms, 700);
+        assert_eq!(segs[1].speaker.as_deref(), Some("s2"));
+        assert_eq!(segs[2].start_ms, 5000);
+    }
+
+    #[test]
+    fn markdown_uses_speaker_names_and_merges_blocks() {
+        let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+        m.speakers.insert(
+            "s1".into(),
+            Speaker {
+                name: "Anna".into(),
+                is_me: false,
+            },
+        );
+        let t = Transcript {
+            schema_version: SCHEMA_VERSION,
+            language: Some("en".into()),
+            provider: "test".into(),
+            model: "m".into(),
+            segments: vec![
+                Segment {
+                    start_ms: 0,
+                    end_ms: 1000,
+                    speaker: Some("s1".into()),
+                    text: "One.".into(),
+                    words: vec![],
+                },
+                Segment {
+                    start_ms: 1000,
+                    end_ms: 2000,
+                    speaker: Some("s1".into()),
+                    text: "Two.".into(),
+                    words: vec![],
+                },
+                Segment {
+                    start_ms: 65_000,
+                    end_ms: 66_000,
+                    speaker: Some("s2".into()),
+                    text: "Three.".into(),
+                    words: vec![],
+                },
+            ],
+        };
+        let md = render_markdown(&m, &t);
+        assert!(md.contains("**Anna** [00:00]\nOne.\nTwo.\n"));
+        assert!(md.contains("**s2** [01:05]\nThree."));
+        assert_eq!(t.talk_time_ms()["s1"], 2000);
+        assert_eq!(t.speaker_ids(), vec!["s1", "s2"]);
+    }
+}

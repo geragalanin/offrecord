@@ -1,14 +1,16 @@
 //! Developer CLI: run Offrecord's pipeline without the desktop UI.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::finalize::finalize_session;
+use offrecord_core::import::{ImportMode, import_file};
+use offrecord_core::meeting::Meeting;
 use offrecord_core::staging::{SessionState, list_sessions};
-use offrecord_core::{native_host, paths};
+use offrecord_core::{index, native_host, paths, pipeline, providers, secrets};
 
 #[derive(Parser)]
 #[command(name = "offrecord", version, about = "Offrecord developer CLI")]
@@ -19,10 +21,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print app data locations and the current config.
+    /// Print app data locations, the config and which providers are usable.
     Info,
     /// Set the library folder (normally chosen in the app's onboarding).
     SetLibrary { path: PathBuf },
+    /// Store an API key in the OS keychain (read from stdin or a prompt).
+    SetKey {
+        /// Provider id: xai, openai, anthropic, gemini, openrouter.
+        provider: String,
+    },
+    /// Remove an API key from the OS keychain.
+    DeleteKey { provider: String },
     /// Install the native messaging host for Chromium-based browsers.
     InstallHost {
         /// Register the development host name used by `bun run dev:extension`.
@@ -41,31 +50,88 @@ enum Command {
     Finalize {
         /// Only this session.
         session: Option<String>,
-        /// Override the library folder from the config.
-        #[arg(long)]
-        library: Option<PathBuf>,
     },
+    /// Import an audio/video file into the library.
+    Import {
+        file: PathBuf,
+        /// Move the file instead of copying it.
+        #[arg(long = "move")]
+        move_file: bool,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Transcribe a meeting folder (or every pending meeting with --pending).
+    Transcribe {
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        pending: bool,
+    },
+    /// Rebuild the search index from the library folder.
+    Reindex,
+    /// List meetings in the index.
+    List,
+    /// Search titles, notes and transcripts.
+    Search { query: Vec<String> },
 }
 
-fn main() -> Result<()> {
+fn library(config: &Config) -> Result<PathBuf> {
+    config
+        .library_dir
+        .clone()
+        .context("no library folder configured (run `set-library`)")
+}
+
+fn reindex_one(dir: &Path) -> Result<()> {
+    let mut conn = index::open(&paths::index_db())?;
+    index::index_meeting(&mut conn, dir)?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
+    let config = Config::load()?;
     match Cli::parse().command {
         Command::Info => {
             println!("app data:  {}", paths::app_data_dir().display());
             println!("config:    {}", paths::config_file().display());
+            println!("index:     {}", paths::index_db().display());
             println!("staging:   {}", paths::staging_dir().display());
-            let config = Config::load()?;
+            let has_key = |p: &str| secrets::get_api_key(p).ok().flatten().is_some();
+            match providers::resolve_stt(&config, &has_key) {
+                Ok(r) => println!("transcription: {} ({})", r.provider.name, r.model),
+                Err(e) => println!("transcription: unavailable: {e}"),
+            }
+            match providers::resolve_llm(&config, &has_key) {
+                Ok(r) => println!("notes:         {} ({})", r.provider.name, r.model),
+                Err(e) => println!("notes:         unavailable: {e}"),
+            }
             println!("{}", serde_json::to_string_pretty(&config)?);
         }
         Command::SetLibrary { path } => {
             std::fs::create_dir_all(&path)?;
             let path = path.canonicalize()?;
-            let mut config = Config::load()?;
+            let mut config = config;
             config.library_dir = Some(path.clone());
             config.save()?;
             println!("library: {}", path.display());
+        }
+        Command::SetKey { provider } => {
+            if providers::spec(&provider).is_none() {
+                bail!("unknown provider `{provider}`");
+            }
+            let key = rpassword::prompt_password(format!("{provider} API key: "))?;
+            if key.trim().is_empty() {
+                bail!("empty key");
+            }
+            secrets::set_api_key(&provider, &key)?;
+            println!("saved {provider} key to the keychain");
+        }
+        Command::DeleteKey { provider } => {
+            secrets::delete_api_key(&provider)?;
+            println!("removed {provider} key");
         }
         Command::InstallHost {
             dev,
@@ -107,13 +173,8 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Command::Finalize { session, library } => {
-            let library = match library {
-                Some(l) => l,
-                None => Config::load()?
-                    .library_dir
-                    .context("no library folder configured (run `set-library`)")?,
-            };
+        Command::Finalize { session } => {
+            let library = library(&config)?;
             let ff = Ffmpeg::locate()?;
             for s in list_sessions(&paths::staging_dir())? {
                 if session.as_deref().is_some_and(|id| id != s.id) {
@@ -124,9 +185,90 @@ fn main() -> Result<()> {
                     continue;
                 }
                 match finalize_session(&ff, &s, &library) {
-                    Ok(dir) => println!("{}: {}", s.id, dir.display()),
+                    Ok(dir) => {
+                        reindex_one(&dir)?;
+                        println!("{}: {}", s.id, dir.display());
+                    }
                     Err(e) => println!("{}: failed: {e}", s.id),
                 }
+            }
+        }
+        Command::Import {
+            file,
+            move_file,
+            title,
+        } => {
+            let library = library(&config)?;
+            let ff = Ffmpeg::locate()?;
+            let mode = if move_file {
+                ImportMode::Move
+            } else {
+                ImportMode::Copy
+            };
+            let dir = import_file(&ff, &library, &file, mode, title.as_deref())?;
+            reindex_one(&dir)?;
+            println!("{}", dir.display());
+        }
+        Command::Transcribe { dir, pending } => {
+            let ff = Ffmpeg::locate()?;
+            let dirs: Vec<PathBuf> = match (dir, pending) {
+                (Some(d), _) => vec![d],
+                (None, true) => index::scan_library(&library(&config)?)
+                    .into_iter()
+                    .filter(|d| {
+                        Meeting::load(d).is_ok_and(|m| {
+                            m.stages.transcribe.status
+                                == offrecord_core::meeting::StageStatus::Pending
+                        })
+                    })
+                    .collect(),
+                (None, false) => bail!("pass a meeting folder or --pending"),
+            };
+            for d in dirs {
+                print!("{} … ", d.display());
+                match pipeline::transcribe_meeting(&d, &config, &ff).await {
+                    Ok(()) => {
+                        reindex_one(&d)?;
+                        println!("done");
+                    }
+                    Err(e) => println!("failed: {e}"),
+                }
+            }
+        }
+        Command::Reindex => {
+            let mut conn = index::open(&paths::index_db())?;
+            let n = index::rebuild(&mut conn, &library(&config)?)?;
+            println!("indexed {n} meetings");
+        }
+        Command::List => {
+            let conn = index::open(&paths::index_db())?;
+            for m in index::list_meetings(&conn, &index::ListFilter::default())? {
+                let started = chrono::DateTime::from_timestamp_millis(m.started_at_ms)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "{started}  {:<9} transcript:{:<8} {}  [{}]",
+                    m.source, m.transcribe, m.title, m.id
+                );
+            }
+        }
+        Command::Search { query } => {
+            let conn = index::open(&paths::index_db())?;
+            for hit in index::search(&conn, &query.join(" "), 20)? {
+                let at = hit
+                    .start_ms
+                    .map(|ms| offrecord_core::transcript::format_timestamp(ms as u64))
+                    .unwrap_or_else(|| "notes".into());
+                println!(
+                    "{} [{at}] {}: {}",
+                    hit.title,
+                    hit.speaker.unwrap_or_default(),
+                    hit.snippet
+                );
             }
         }
     }

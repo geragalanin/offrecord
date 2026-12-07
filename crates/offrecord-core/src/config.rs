@@ -18,32 +18,25 @@ pub enum Theme {
     Dark,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TranscriptionConfig {
-    /// Provider id, e.g. `xai` or `openai`.
-    pub provider: String,
+    /// Provider id (`xai`, `openai`); `None` picks the first one with a key.
+    pub provider: Option<String>,
     /// Model override; `None` uses the provider default.
     pub model: Option<String>,
     /// Default language code; `None` = auto-detect.
     pub language: Option<String>,
-}
-
-impl Default for TranscriptionConfig {
-    fn default() -> Self {
-        Self {
-            provider: "xai".into(),
-            model: None,
-            language: None,
-        }
-    }
+    /// Custom endpoint (e.g. a self-hosted OpenAI-compatible server).
+    pub base_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SummaryConfig {
-    /// Provider id, e.g. `anthropic`, `openai`, `xai`, `gemini`, `openrouter`, `ollama`.
-    pub provider: String,
+    /// Provider id (`anthropic`, `openai`, `xai`, `gemini`, `openrouter`, `ollama`);
+    /// `None` picks one automatically from the keys that are set.
+    pub provider: Option<String>,
     pub model: Option<String>,
     /// Base URL for OpenAI-compatible providers (Ollama, LM Studio, custom).
     pub base_url: Option<String>,
@@ -56,7 +49,7 @@ pub struct SummaryConfig {
 impl Default for SummaryConfig {
     fn default() -> Self {
         Self {
-            provider: "anthropic".into(),
+            provider: None,
             model: None,
             base_url: None,
             template: "general-notes".into(),
@@ -130,6 +123,6 @@ mod tests {
         assert_eq!(c.library_dir.as_deref(), Some(Path::new("/tmp/lib")));
         assert_eq!(c.theme, Theme::Dark);
         assert!(c.auto_transcribe);
-        assert_eq!(c.transcription.provider, "xai");
+        assert_eq!(c.transcription.provider, None);
     }
 }

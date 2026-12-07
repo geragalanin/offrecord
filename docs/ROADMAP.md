@@ -15,6 +15,9 @@
 
 ## v1.1
 
+- OpenAI without the deprecated diarization model (before 2027-02-26):
+  transcribe our own voice-activity segments of the microphone and meeting
+  tracks with `gpt-transcribe`, which returns text without timestamps.
 - Chat with a single meeting.
 - Optional notice to participants in the Meet chat.
 - Chrome Web Store listing.

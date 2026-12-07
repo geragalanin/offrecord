@@ -1,0 +1,524 @@
+//! SQLite index of the library: meeting metadata plus full-text search over
+//! transcript segments, titles and notes. It is a cache: everything can be
+//! rebuilt from the meeting folders.
+//!
+//! Only the desktop app (or CLI) writes and migrates the index; the MCP server
+//! opens it read-only.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::meeting::{MEETING_FILE, Meeting, StageStatus};
+use crate::transcript::{Transcript, speaker_name};
+
+pub const SCHEMA_VERSION: i64 = 1;
+pub const SUMMARY_MD: &str = "summary.md";
+
+#[derive(Debug, thiserror::Error)]
+pub enum IndexError {
+    #[error(transparent)]
+    Sql(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(
+        "the search index has schema {found}, this build expects {expected}; open the Offrecord app to update it"
+    )]
+    Schema { found: i64, expected: i64 },
+}
+
+pub type Result<T> = std::result::Result<T, IndexError>;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS meetings (
+    id            TEXT PRIMARY KEY,
+    dir           TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    source        TEXT NOT NULL,
+    platform      TEXT,
+    started_at    INTEGER NOT NULL,
+    duration_ms   INTEGER,
+    media_kind    TEXT,
+    transcribe    TEXT NOT NULL,
+    summarize     TEXT NOT NULL,
+    has_transcript INTEGER NOT NULL DEFAULT 0,
+    has_summary   INTEGER NOT NULL DEFAULT 0,
+    summary       TEXT,
+    meeting_json  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS meetings_started ON meetings(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS segments (
+    id         INTEGER PRIMARY KEY,
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    idx        INTEGER NOT NULL,
+    start_ms   INTEGER NOT NULL,
+    end_ms     INTEGER NOT NULL,
+    speaker    TEXT,
+    text       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS segments_meeting ON segments(meeting_id, idx);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
+    text, speaker, content='segments', content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS segments_tri USING fts5(
+    text, content='segments', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS segments_ai AFTER INSERT ON segments BEGIN
+    INSERT INTO segments_fts(rowid, text, speaker) VALUES (new.id, new.text, new.speaker);
+    INSERT INTO segments_tri(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS segments_ad AFTER DELETE ON segments BEGIN
+    INSERT INTO segments_fts(segments_fts, rowid, text, speaker) VALUES ('delete', old.id, old.text, old.speaker);
+    INSERT INTO segments_tri(segments_tri, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(
+    meeting_id UNINDEXED, title, summary, tokenize='unicode61 remove_diacritics 2'
+);
+"#;
+
+fn configure(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
+
+/// Opens (creating and migrating if needed) the index for writing.
+pub fn open(path: &Path) -> Result<Connection> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    configure(&conn)?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version != SCHEMA_VERSION {
+        // The index is a cache: on any schema change, rebuild it from scratch.
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS segments_fts; DROP TABLE IF EXISTS segments_tri;
+             DROP TABLE IF EXISTS meetings_fts; DROP TABLE IF EXISTS segments;
+             DROP TABLE IF EXISTS meetings;",
+        )?;
+        conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    Ok(conn)
+}
+
+/// Opens the index read-only (MCP server). Fails with a clear error if it
+/// was created by a different version.
+pub fn open_read_only(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    configure(&conn)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version != SCHEMA_VERSION {
+        return Err(IndexError::Schema {
+            found: version,
+            expected: SCHEMA_VERSION,
+        });
+    }
+    Ok(conn)
+}
+
+fn stage_str(s: StageStatus) -> &'static str {
+    match s {
+        StageStatus::Pending => "pending",
+        StageStatus::Running => "running",
+        StageStatus::Done => "done",
+        StageStatus::Failed => "failed",
+        StageStatus::Skipped => "skipped",
+    }
+}
+
+/// Indexes (or re-indexes) one meeting folder.
+pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
+    let meeting = Meeting::load(dir)?;
+    let transcript = Transcript::load(dir).ok();
+    let summary = std::fs::read_to_string(dir.join(SUMMARY_MD)).ok();
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM meetings WHERE id = ?1", params![meeting.id])?;
+    tx.execute(
+        "DELETE FROM meetings_fts WHERE meeting_id = ?1",
+        params![meeting.id],
+    )?;
+    tx.execute(
+        "INSERT INTO meetings (id, dir, title, source, platform, started_at, duration_ms,
+            media_kind, transcribe, summarize, has_transcript, has_summary, summary, meeting_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            meeting.id,
+            dir.display().to_string(),
+            meeting.title,
+            serde_json::to_value(meeting.source)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from)),
+            meeting.platform,
+            meeting.started_at.timestamp_millis(),
+            meeting.duration_ms.map(|d| d as i64),
+            meeting.media.as_ref().map(|m| {
+                serde_json::to_value(m.kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(String::from))
+            }),
+            stage_str(meeting.stages.transcribe.status),
+            stage_str(meeting.stages.summarize.status),
+            transcript.is_some(),
+            summary.is_some(),
+            summary,
+            serde_json::to_string(&meeting).unwrap_or_default(),
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO meetings_fts (meeting_id, title, summary) VALUES (?1, ?2, ?3)",
+        params![meeting.id, meeting.title, summary.unwrap_or_default()],
+    )?;
+    if let Some(t) = &transcript {
+        let mut stmt = tx.prepare(
+            "INSERT INTO segments (meeting_id, idx, start_ms, end_ms, speaker, text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for (i, s) in t.segments.iter().enumerate() {
+            stmt.execute(params![
+                meeting.id,
+                i as i64,
+                s.start_ms as i64,
+                s.end_ms as i64,
+                speaker_name(&meeting.speakers, s.speaker.as_deref()),
+                s.text,
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(meeting)
+}
+
+/// Meeting folders in a library: `<library>/<year>/<meeting>/meeting.json`.
+pub fn scan_library(library: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(years) = std::fs::read_dir(library) else {
+        return out;
+    };
+    for year in years.flatten() {
+        let name = year.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || !year.path().is_dir() {
+            continue;
+        }
+        let Ok(meetings) = std::fs::read_dir(year.path()) else {
+            continue;
+        };
+        for m in meetings.flatten() {
+            let p = m.path();
+            if p.join(MEETING_FILE).is_file() {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Rebuilds the whole index from the library folder.
+pub fn rebuild(conn: &mut Connection, library: &Path) -> Result<usize> {
+    conn.execute_batch("DELETE FROM segments; DELETE FROM meetings; DELETE FROM meetings_fts;")?;
+    let mut n = 0;
+    for dir in scan_library(library) {
+        match index_meeting(conn, &dir) {
+            Ok(_) => n += 1,
+            Err(e) => tracing::warn!(dir = %dir.display(), "skipping: {e}"),
+        }
+    }
+    Ok(n)
+}
+
+/// Removes a meeting from the index (its folder was deleted).
+pub fn remove_meeting(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
+    conn.execute(
+        "DELETE FROM meetings_fts WHERE meeting_id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MeetingRow {
+    pub id: String,
+    pub dir: String,
+    pub title: String,
+    pub source: String,
+    pub platform: Option<String>,
+    pub started_at_ms: i64,
+    pub duration_ms: Option<i64>,
+    pub media_kind: Option<String>,
+    pub transcribe: String,
+    pub summarize: String,
+    pub has_transcript: bool,
+    pub has_summary: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListFilter {
+    pub source: Option<String>,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+    pub limit: Option<usize>,
+}
+
+fn row_to_meeting(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingRow> {
+    Ok(MeetingRow {
+        id: r.get(0)?,
+        dir: r.get(1)?,
+        title: r.get(2)?,
+        source: r.get(3)?,
+        platform: r.get(4)?,
+        started_at_ms: r.get(5)?,
+        duration_ms: r.get(6)?,
+        media_kind: r.get(7)?,
+        transcribe: r.get(8)?,
+        summarize: r.get(9)?,
+        has_transcript: r.get(10)?,
+        has_summary: r.get(11)?,
+    })
+}
+
+const MEETING_COLUMNS: &str =
+    "id, dir, title, source, platform, started_at, duration_ms, media_kind,
+    transcribe, summarize, has_transcript, has_summary";
+
+/// Meetings, newest first.
+pub fn list_meetings(conn: &Connection, filter: &ListFilter) -> Result<Vec<MeetingRow>> {
+    let sql = format!(
+        "SELECT {MEETING_COLUMNS} FROM meetings
+         WHERE (?1 IS NULL OR source = ?1)
+           AND (?2 IS NULL OR started_at >= ?2)
+           AND (?3 IS NULL OR started_at < ?3)
+         ORDER BY started_at DESC LIMIT ?4"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(
+            params![
+                filter.source,
+                filter.from_ms,
+                filter.to_ms,
+                filter.limit.unwrap_or(10_000) as i64
+            ],
+            row_to_meeting,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn get_meeting(conn: &Connection, id: &str) -> Result<Option<MeetingRow>> {
+    let sql = format!("SELECT {MEETING_COLUMNS} FROM meetings WHERE id = ?1");
+    Ok(conn
+        .query_row(&sql, params![id], row_to_meeting)
+        .optional()?)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchHit {
+    pub meeting_id: String,
+    pub title: String,
+    pub started_at_ms: i64,
+    /// `None` when the hit is in the title or notes.
+    pub start_ms: Option<i64>,
+    pub speaker: Option<String>,
+    pub snippet: String,
+}
+
+/// Quotes user input for FTS5 MATCH: every term becomes a prefix match.
+fn fts_query(query: &str) -> Option<String> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("\"{}\"*", t.replace('"', "\"\"")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// Full-text search over titles, notes and transcripts.
+pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    let mut hits = Vec::new();
+    let Some(q) = fts_query(query) else {
+        return Ok(hits);
+    };
+
+    let mut stmt = conn.prepare(
+        "SELECT m.id, m.title, m.started_at, snippet(meetings_fts, 2, '«', '»', '…', 16)
+         FROM meetings_fts JOIN meetings m ON m.id = meetings_fts.meeting_id
+         WHERE meetings_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+    )?;
+    for row in stmt.query_map(params![q, limit as i64], |r| {
+        Ok(SearchHit {
+            meeting_id: r.get(0)?,
+            title: r.get(1)?,
+            started_at_ms: r.get(2)?,
+            start_ms: None,
+            speaker: None,
+            snippet: r.get(3)?,
+        })
+    })? {
+        hits.push(row?);
+    }
+
+    let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut push_segments = |sql: &str, q: &str, hits: &mut Vec<SearchHit>| -> Result<()> {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(params![q, limit as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                SearchHit {
+                    meeting_id: r.get(1)?,
+                    title: r.get(2)?,
+                    started_at_ms: r.get(3)?,
+                    start_ms: Some(r.get(4)?),
+                    speaker: r.get(5)?,
+                    snippet: r.get(6)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (id, hit) = row?;
+            if seen.insert(id) {
+                hits.push(hit);
+            }
+        }
+        Ok(())
+    };
+    push_segments(
+        "SELECT s.id, m.id, m.title, m.started_at, s.start_ms, s.speaker,
+                snippet(segments_fts, 0, '«', '»', '…', 16)
+         FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
+         JOIN meetings m ON m.id = s.meeting_id
+         WHERE segments_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+        &q,
+        &mut hits,
+    )?;
+    // Substring matches (inflected words, CJK) via the trigram index.
+    let trimmed = query.trim();
+    if trimmed.chars().count() >= 3 && hits.len() < limit {
+        let tri = format!("\"{}\"", trimmed.replace('"', "\"\""));
+        push_segments(
+            "SELECT s.id, m.id, m.title, m.started_at, s.start_ms, s.speaker,
+                    snippet(segments_tri, 0, '«', '»', '…', 16)
+             FROM segments_tri JOIN segments s ON s.id = segments_tri.rowid
+             JOIN meetings m ON m.id = s.meeting_id
+             WHERE segments_tri MATCH ?1 ORDER BY rank LIMIT ?2",
+            &tri,
+            &mut hits,
+        )?;
+    }
+    hits.truncate(limit);
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meeting::{Source, Speaker};
+    use crate::transcript::{SCHEMA_VERSION as T_SCHEMA, Segment};
+    use chrono::Utc;
+
+    fn make_meeting(library: &Path, title: &str, texts: &[&str]) -> PathBuf {
+        let mut m = Meeting::new(title, Source::Recorded, Utc::now());
+        m.speakers.insert(
+            "s1".into(),
+            Speaker {
+                name: "Anna".into(),
+                is_me: false,
+            },
+        );
+        let dir = library.join("2026").join(&m.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        m.save(&dir).unwrap();
+        let t = Transcript {
+            schema_version: T_SCHEMA,
+            language: None,
+            provider: "x".into(),
+            model: "m".into(),
+            segments: texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Segment {
+                    start_ms: i as u64 * 1000,
+                    end_ms: i as u64 * 1000 + 900,
+                    speaker: Some("s1".into()),
+                    text: t.to_string(),
+                    words: vec![],
+                })
+                .collect(),
+        };
+        t.save(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn builds_and_searches_in_several_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        make_meeting(
+            &lib,
+            "Budget review",
+            &["We approved the marketing budget.", "Next steps"],
+        );
+        make_meeting(
+            &lib,
+            "Планёрка",
+            &["Обсудили бюджеты на маркетинг", "会議の議事録を共有します"],
+        );
+        std::fs::write(lib.join("2026").join("stray.txt"), "x").unwrap();
+
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        assert_eq!(rebuild(&mut conn, &lib).unwrap(), 2);
+        assert_eq!(
+            list_meetings(&conn, &ListFilter::default()).unwrap().len(),
+            2
+        );
+
+        let hits = search(&conn, "budget", 10).unwrap();
+        assert!(
+            hits.iter()
+                .any(|h| h.title == "Budget review" && h.start_ms.is_none())
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.start_ms == Some(0) && h.speaker.as_deref() == Some("Anna"))
+        );
+
+        // Prefix match on Cyrillic, substring match on Japanese.
+        assert!(!search(&conn, "бюджет", 10).unwrap().is_empty());
+        assert!(!search(&conn, "議事録", 10).unwrap().is_empty());
+        assert!(search(&conn, "\"*()", 10).unwrap().is_empty());
+
+        // The read-only connection sees the same data.
+        let ro = open_read_only(&tmp.path().join("index.db")).unwrap();
+        assert_eq!(list_meetings(&ro, &ListFilter::default()).unwrap().len(), 2);
+        assert!(ro.execute("DELETE FROM meetings", []).is_err());
+    }
+
+    #[test]
+    fn reindexing_replaces_segments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let dir = make_meeting(&lib, "A", &["first"]);
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        index_meeting(&mut conn, &dir).unwrap();
+        index_meeting(&mut conn, &dir).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM segments", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(search(&conn, "first", 10).unwrap().len(), 1);
+    }
+}

@@ -1,0 +1,160 @@
+//! Speech-to-text providers behind one interface.
+
+mod openai;
+mod xai;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use crate::transcript::Segment;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SttError {
+    #[error("{provider} returned HTTP {status}: {message}")]
+    Api {
+        provider: &'static str,
+        status: u16,
+        message: String,
+    },
+    #[error("network error: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("could not read audio: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("unexpected response from {provider}: {message}")]
+    Parse {
+        provider: &'static str,
+        message: String,
+    },
+    #[error("{0} is not a speech-to-text provider")]
+    Unsupported(String),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Capabilities {
+    /// Returns speaker labels.
+    pub diarization: bool,
+    /// Largest file accepted in one request.
+    pub max_upload_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SttRequest {
+    /// Language hint (`None` = auto-detect).
+    pub language: Option<String>,
+    /// Ask for speaker labels when the provider supports them.
+    pub diarize: bool,
+}
+
+/// Normalized provider output. Speaker ids are `s1`, `s2`... in order of
+/// first appearance.
+#[derive(Debug, Clone)]
+pub struct SttResult {
+    pub language: Option<String>,
+    pub segments: Vec<Segment>,
+    /// The provider's JSON response, kept for re-processing.
+    pub raw: serde_json::Value,
+}
+
+pub enum Transcriber {
+    Xai(xai::Client),
+    OpenAi(openai::Client),
+}
+
+impl Transcriber {
+    pub fn new(
+        provider: &str,
+        model: &str,
+        base_url: &str,
+        api_key: &str,
+    ) -> Result<Self, SttError> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30 * 60))
+            .connect_timeout(Duration::from_secs(20))
+            .build()?;
+        match provider {
+            "xai" => Ok(Self::Xai(xai::Client::new(http, base_url, api_key, model))),
+            "openai" => Ok(Self::OpenAi(openai::Client::new(
+                http, base_url, api_key, model,
+            ))),
+            other => Err(SttError::Unsupported(other.to_string())),
+        }
+    }
+
+    pub fn capabilities(&self) -> Capabilities {
+        match self {
+            Self::Xai(_) => Capabilities {
+                diarization: true,
+                max_upload_bytes: 480 * 1024 * 1024,
+            },
+            Self::OpenAi(c) => Capabilities {
+                diarization: c.diarizes(),
+                max_upload_bytes: 24 * 1024 * 1024,
+            },
+        }
+    }
+
+    pub async fn transcribe(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
+        match self {
+            Self::Xai(c) => c.transcribe(audio, req).await,
+            Self::OpenAi(c) => c.transcribe(audio, req).await,
+        }
+    }
+}
+
+/// Maps raw provider speaker labels to `s1`, `s2`... in order of appearance.
+pub(crate) struct SpeakerIds(HashMap<String, String>);
+
+impl SpeakerIds {
+    pub fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    pub fn get(&mut self, raw: &str) -> String {
+        let next = self.0.len() + 1;
+        self.0
+            .entry(raw.to_string())
+            .or_insert_with(|| format!("s{next}"))
+            .clone()
+    }
+}
+
+pub(crate) fn secs_to_ms(s: f64) -> u64 {
+    if s.is_finite() && s > 0.0 {
+        (s * 1000.0).round() as u64
+    } else {
+        0
+    }
+}
+
+pub(crate) async fn audio_part(path: &Path) -> Result<reqwest::multipart::Part, SttError> {
+    let bytes = tokio::fs::read(path).await?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "audio.ogg".into());
+    let mime = match path.extension().and_then(|e| e.to_str()) {
+        Some("ogg" | "opus") => "audio/ogg",
+        Some("mp3") => "audio/mpeg",
+        Some("m4a" | "mp4") => "audio/mp4",
+        Some("wav") => "audio/wav",
+        Some("webm") => "audio/webm",
+        _ => "application/octet-stream",
+    };
+    Ok(reqwest::multipart::Part::bytes(bytes)
+        .file_name(name)
+        .mime_str(mime)?)
+}
+
+/// Extracts a readable error message from a provider error body.
+pub(crate) fn error_message(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.get("error"))
+                .or_else(|| v.get("message"))
+                .and_then(|m| m.as_str().map(String::from))
+        })
+        .unwrap_or_else(|| body.chars().take(500).collect())
+}

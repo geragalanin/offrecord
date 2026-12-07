@@ -1,13 +1,22 @@
 //! Core library shared by the Offrecord desktop app, native messaging host,
 //! MCP server and CLI: paths, configuration, library layout and processing.
 
+pub mod attribution;
+pub mod audio;
 pub mod config;
 pub mod ffmpeg;
 pub mod finalize;
 pub mod fsutil;
+pub mod import;
+pub mod index;
 pub mod library;
 pub mod meeting;
 pub mod native_host;
 pub mod paths;
+pub mod pipeline;
 pub mod protocol;
+pub mod providers;
+pub mod secrets;
 pub mod staging;
+pub mod stt;
+pub mod transcript;

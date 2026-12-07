@@ -50,6 +50,24 @@ Until the desktop app does this automatically, use the CLI.
    cargo run -p offrecord-cli -- finalize
    ```
 
+## Transcribing and searching without the UI
+
+Every provider works on its own: with only an xAI or only an OpenAI key,
+that provider transcribes and writes notes. Anthropic and other language-model
+providers write notes but cannot transcribe.
+
+```bash
+cargo run -p offrecord-cli -- set-key xai          # or openai, anthropic, ...
+cargo run -p offrecord-cli -- info                 # shows which providers will be used
+cargo run -p offrecord-cli -- import ~/Downloads/call.mp4
+cargo run -p offrecord-cli -- transcribe --pending
+cargo run -p offrecord-cli -- search budget
+```
+
+For development the CLI also reads `XAI_API_KEY`, `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY` (or `OFFRECORD_<PROVIDER>_API_KEY`) when the keychain has
+no key.
+
 Logs of the native host: `~/Library/Application Support/Offrecord/logs/host.log`.
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder while testing.
 

@@ -105,6 +105,58 @@ export interface ProviderInfo {
   failed?: FailedAttempt[];
 }
 
+export interface UsageRecord {
+  at: string;
+  kind: "transcription" | "notes";
+  provider: string;
+  model: string;
+  meeting_id?: string;
+  meeting_title?: string;
+  audio_ms?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  cost_usd: number | null;
+  cost_reported?: boolean;
+}
+
+export type UsagePeriod = "last7_days" | "last30_days" | "this_month" | "this_year" | "all";
+
+export interface UsageSummary {
+  total_usd: number;
+  transcription_usd: number;
+  notes_usd: number;
+  audio_ms: number;
+  tokens: number;
+  meetings: number;
+  unpriced_requests: number;
+  by_provider: {
+    provider: string;
+    transcription_usd: number;
+    notes_usd: number;
+    audio_ms: number;
+    tokens: number;
+    requests: number;
+  }[];
+  by_meeting: {
+    meeting_id: string;
+    title: string;
+    last_at: string | null;
+    transcription_usd: number;
+    notes_usd: number;
+  }[];
+  by_day: { date: string; usd: number }[];
+  this_month_usd: number;
+}
+
+export interface UsageView {
+  summary: UsageSummary;
+  budget_usd: number | null;
+  pause_when_over_budget: boolean;
+  prices_as_of: string;
+}
+
 export interface Speaker {
   name: string;
   is_me?: boolean;
@@ -131,6 +183,7 @@ export interface Meeting {
   import?: { original_path: string; imported_at: string; mode: string };
   transcription?: ProviderInfo;
   summary?: ProviderInfo;
+  usage?: UsageRecord[];
 }
 
 export interface Segment {
@@ -228,6 +281,9 @@ export const api = {
   deleteTemplate: (id: string) => invoke<void>("delete_template", { id }),
   getLaunchAtLogin: () => invoke<boolean>("get_launch_at_login"),
   setLaunchAtLogin: (enabled: boolean) => invoke<void>("set_launch_at_login", { enabled }),
+  usageSummary: (period: UsagePeriod) => invoke<UsageView>("usage_summary", { period }),
+  setBudget: (budgetUsd: number | null, pause: boolean) =>
+    invoke<void>("set_budget", { budgetUsd, pause }),
 };
 
 /** URL the webview can load for a local file inside the library. */

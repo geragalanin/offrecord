@@ -591,7 +591,10 @@ pub async fn import_files(
             Err(e) => errors.push(format!("{p}: {e}")),
         }
     }
-    let auto = state.config().auto_transcribe;
+    let auto = {
+        let c = state.config();
+        c.auto_transcribe && jobs::within_budget(&c)
+    };
     for dir in &imported {
         state.reindex(dir);
         if auto && let Ok(m) = Meeting::load(dir) {
@@ -701,4 +704,42 @@ pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> CmdResult<()> {
     }
     crate::tray::sync_login_item(&app);
     Ok(())
+}
+
+// ---------- usage ----------
+
+#[derive(Serialize)]
+pub struct UsageView {
+    summary: offrecord_core::usage::Summary,
+    budget_usd: Option<f64>,
+    pause_when_over_budget: bool,
+    prices_as_of: &'static str,
+}
+
+#[tauri::command]
+pub fn usage_summary(
+    state: State<'_, AppState>,
+    period: offrecord_core::usage::Period,
+) -> UsageView {
+    use offrecord_core::usage;
+    let now = chrono::Local::now();
+    let config = state.config();
+    UsageView {
+        summary: usage::summarize(&usage::read(), period.start(now), now),
+        budget_usd: config.monthly_budget_usd,
+        pause_when_over_budget: config.pause_when_over_budget,
+        prices_as_of: offrecord_core::pricing::PRICES_AS_OF,
+    }
+}
+
+#[tauri::command]
+pub fn set_budget(
+    state: State<'_, AppState>,
+    budget_usd: Option<f64>,
+    pause: bool,
+) -> CmdResult<()> {
+    let mut config = state.config.write().expect("config lock");
+    config.monthly_budget_usd = budget_usd.filter(|b| b.is_finite() && *b > 0.0);
+    config.pause_when_over_budget = pause;
+    config.save().map_err(err)
 }

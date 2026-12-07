@@ -1,4 +1,4 @@
-import { Bot, FileUp, Library, Settings, Video } from "lucide-react";
+import { Bot, ChartColumn, FileUp, Library, Settings, Video } from "lucide-react";
 import type { ReactNode } from "react";
 import type { MeetingCard } from "../lib/api";
 import type { Router } from "../lib/route";
@@ -89,6 +89,12 @@ export function Sidebar({
       ) : null}
 
       <nav className="flex flex-col gap-0.5 px-2 pb-3">
+        <Item
+          icon={<ChartColumn className={iconClass} />}
+          label="Usage and costs"
+          active={route.view === "usage"}
+          onClick={() => go({ view: "usage" })}
+        />
         <Item
           icon={<Bot className={iconClass} />}
           label="Agents (MCP)"

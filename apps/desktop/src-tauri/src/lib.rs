@@ -148,6 +148,8 @@ pub fn run() {
             commands::delete_template,
             commands::get_launch_at_login,
             commands::set_launch_at_login,
+            commands::usage_summary,
+            commands::set_budget,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Offrecord");

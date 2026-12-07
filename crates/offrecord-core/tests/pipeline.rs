@@ -104,9 +104,12 @@ async fn transcribes_and_attributes_a_recorded_meeting() {
     cfg.transcription.provider = Some("xai".into());
     cfg.transcription.base_url = Some(server.uri());
 
-    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    let usage = transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    assert_eq!(usage.provider, "xai");
+    assert!(usage.cost_usd.unwrap() > 0.0);
 
     let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.usage.len(), 1);
     assert_eq!(m.stages.transcribe.status, StageStatus::Done);
     assert_eq!(m.language.as_deref(), Some("en"));
     assert_eq!(m.speakers["s1"].name, "Georgy");

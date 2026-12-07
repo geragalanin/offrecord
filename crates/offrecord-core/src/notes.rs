@@ -11,9 +11,11 @@ use crate::config::Config;
 use crate::index::SUMMARY_MD;
 use crate::llm::{JsonRequest, LlmClient, LlmError};
 use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
+use crate::pricing;
 use crate::providers::{ResolveError, llm_candidates};
 use crate::templates::{self, DEFAULT_TEMPLATE, Template};
 use crate::transcript::{Transcript, format_timestamp, speaker_name};
+use crate::usage::{UsageKind, UsageRecord};
 use crate::{fsutil, secrets};
 
 /// Also stored as JSON next to `summary.md` for apps and agents.
@@ -207,17 +209,18 @@ pub async fn summarize_meeting(
     dir: &Path,
     cfg: &Config,
     template_id: Option<&str>,
-) -> Result<Notes, NotesError> {
+) -> Result<(Notes, UsageRecord), NotesError> {
     let mut meeting = Meeting::load(dir)?;
     meeting.stages.summarize.set(StageStatus::Running, None);
     meeting.save(dir)?;
     let result = run(dir, cfg, template_id, &meeting).await;
     let mut latest = Meeting::load(dir).unwrap_or(meeting);
     match &result {
-        Ok((notes, info)) => {
+        Ok((notes, info, record)) => {
             if !latest.title_is_custom && !notes.title.trim().is_empty() {
                 latest.title = notes.title.trim().to_string();
             }
+            latest.usage.push(record.clone());
             latest.summary = Some(info.clone());
             latest.stages.summarize.set(StageStatus::Done, None);
         }
@@ -227,7 +230,7 @@ pub async fn summarize_meeting(
             .set(StageStatus::Failed, Some(e.to_string())),
     }
     latest.save(dir)?;
-    result.map(|(notes, _)| notes)
+    result.map(|(notes, _, record)| (notes, record))
 }
 
 async fn run(
@@ -235,7 +238,7 @@ async fn run(
     cfg: &Config,
     template_id: Option<&str>,
     meeting: &Meeting,
-) -> Result<(Notes, ProviderInfo), NotesError> {
+) -> Result<(Notes, ProviderInfo, UsageRecord), NotesError> {
     let transcript = Transcript::load(dir).map_err(|_| NotesError::NoTranscript)?;
     if transcript.segments.is_empty() {
         return Err(NotesError::NoTranscript);
@@ -269,7 +272,7 @@ async fn run(
             let resp = client.complete_json(&req).await?;
             let notes: Notes =
                 serde_json::from_value(resp.value).map_err(|e| NotesError::Shape(e.to_string()))?;
-            Ok::<_, NotesError>((notes, resp.model))
+            Ok::<_, NotesError>((notes, resp.model, resp.usage))
         };
         match run.await {
             Ok(r) => {
@@ -302,7 +305,8 @@ async fn run(
             }
         }
     }
-    let (resolved, (notes, served_by)) = outcome.expect("loop returns on the last candidate");
+    let (resolved, (notes, served_by, tokens)) =
+        outcome.expect("loop returns on the last candidate");
 
     fsutil::write_json_atomic(&dir.join(NOTES_JSON), &notes)?;
     fsutil::write_atomic(&dir.join(SUMMARY_MD), render_markdown(&notes).as_bytes())?;
@@ -317,7 +321,22 @@ async fn run(
         template: Some(template.id),
         failed,
     };
-    Ok((notes, info))
+    let record = UsageRecord {
+        at: Utc::now(),
+        kind: UsageKind::Notes,
+        provider: info.provider.clone(),
+        model: info.model.clone(),
+        meeting_id: Some(meeting.id.clone()),
+        meeting_title: Some(notes.title.clone()),
+        audio_ms: None,
+        input_tokens: Some(tokens.input),
+        output_tokens: Some(tokens.output),
+        cache_read_tokens: Some(tokens.cache_read),
+        cache_write_tokens: Some(tokens.cache_write),
+        cost_usd: pricing::llm_cost(&info.provider, &info.model, &tokens),
+        cost_reported: tokens.reported_cost_usd.is_some(),
+    };
+    Ok((notes, info, record))
 }
 
 #[cfg(test)]

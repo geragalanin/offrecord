@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use offrecord_core::config::Config;
 use offrecord_core::finalize::finalize_session;
 use offrecord_core::index;
 use offrecord_core::meeting::{Meeting, StageStatus};
@@ -11,6 +12,7 @@ use offrecord_core::notes::summarize_meeting;
 use offrecord_core::paths;
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::staging::{SessionState, StagedSession, list_sessions};
+use offrecord_core::usage;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
@@ -81,7 +83,8 @@ async fn run(app: &AppHandle, job: Job) {
                     tracing::info!(dir = %meeting_dir.display(), "recording finalized");
                     state.reindex(&meeting_dir);
                     notify(app, Some(id.clone()));
-                    if state.config().auto_transcribe {
+                    let config = state.config();
+                    if config.auto_transcribe && within_budget(&config) {
                         enqueue(
                             &state,
                             Job::Transcribe {
@@ -108,8 +111,13 @@ async fn run(app: &AppHandle, job: Job) {
             state.busy.lock().expect("lock").remove(&id);
             state.reindex(&dir);
             notify(app, Some(id.clone()));
+            let result = result.map(|record| {
+                if let Err(e) = usage::append(&[record]) {
+                    tracing::warn!("usage log: {e}");
+                }
+            });
             match result {
-                Ok(()) if config.auto_summarize => {
+                Ok(()) if config.auto_summarize && within_budget(&config) => {
                     enqueue(
                         &state,
                         Job::Summarize {
@@ -125,8 +133,13 @@ async fn run(app: &AppHandle, job: Job) {
         }
         Job::Summarize { id, dir, template } => {
             let config = state.config();
-            if let Err(e) = summarize_meeting(&dir, &config, template.as_deref()).await {
-                tracing::warn!(meeting = %id, "notes failed: {e}");
+            match summarize_meeting(&dir, &config, template.as_deref()).await {
+                Ok((_, record)) => {
+                    if let Err(e) = usage::append(&[record]) {
+                        tracing::warn!("usage log: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!(meeting = %id, "notes failed: {e}"),
             }
             state.busy.lock().expect("lock").remove(&id);
             state.reindex(&dir);
@@ -200,4 +213,27 @@ pub fn resume_interrupted(state: &AppState) {
             );
         }
     }
+}
+
+/// Automatic processing pauses once this month's spend reaches the budget
+/// (when the user set one); manual runs still work.
+pub fn within_budget(config: &Config) -> bool {
+    let Some(budget) = config.monthly_budget_usd.filter(|b| *b > 0.0) else {
+        return true;
+    };
+    if !config.pause_when_over_budget {
+        return true;
+    }
+    let now = chrono::Local::now();
+    let spent =
+        usage::summarize(&usage::read(), usage::Period::ThisMonth.start(now), now).this_month_usd;
+    let ok = spent < budget;
+    if !ok {
+        tracing::info!(
+            spent,
+            budget,
+            "monthly budget reached; automatic processing paused"
+        );
+    }
+    ok
 }

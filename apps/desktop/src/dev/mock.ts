@@ -259,6 +259,25 @@ const detail: MeetingDetail = {
       summarize: { status: "done" },
     },
     recording: { mic_captured: true },
+    usage: [
+      {
+        at: iso(H),
+        kind: "transcription",
+        provider: "xai",
+        model: "grok-voice-transcribe-2.0",
+        audio_ms: 46 * 60_000,
+        cost_usd: 0.077,
+      },
+      {
+        at: iso(H),
+        kind: "notes",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        input_tokens: 21_000,
+        output_tokens: 1_400,
+        cost_usd: 0.112,
+      },
+    ],
     transcription: { provider: "xai", model: "grok-voice-transcribe-2.0", at: iso(H) },
     summary: {
       provider: "anthropic",
@@ -287,6 +306,67 @@ const detail: MeetingDetail = {
   estimated_cost_usd: 0.08,
   stt_provider: "xAI (Grok)",
 };
+
+function usageView() {
+  const day = (n: number) => {
+    const d = new Date(now - n * 24 * H);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const by_day = [0, 1, 3, 4, 6, 9, 12, 13, 17, 20, 24, 27].map((n, i) => ({
+    date: day(n),
+    usd: [0.18, 0.06, 0.31, 0.12, 0.09, 0.22, 0.05, 0.4, 0.11, 0.08, 0.26, 0.14][i] ?? 0,
+  }));
+  const total = by_day.reduce((a, d) => a + d.usd, 0);
+  return {
+    summary: {
+      total_usd: total,
+      transcription_usd: total * 0.62,
+      notes_usd: total * 0.38,
+      audio_ms: 14.5 * H,
+      tokens: 412_000,
+      meetings: 17,
+      unpriced_requests: 0,
+      by_provider: [
+        {
+          provider: "xai",
+          transcription_usd: total * 0.5,
+          notes_usd: 0,
+          audio_ms: 12 * H,
+          tokens: 0,
+          requests: 14,
+        },
+        {
+          provider: "anthropic",
+          transcription_usd: 0,
+          notes_usd: total * 0.33,
+          audio_ms: 0,
+          tokens: 380_000,
+          requests: 15,
+        },
+        {
+          provider: "openai",
+          transcription_usd: total * 0.12,
+          notes_usd: total * 0.05,
+          audio_ms: 2.5 * H,
+          tokens: 32_000,
+          requests: 4,
+        },
+      ],
+      by_meeting: cards.map((c, i) => ({
+        meeting_id: c.id,
+        title: c.title,
+        last_at: c.started_at,
+        transcription_usd: [0.08, 0.1, 0.05, 0.04, 0.09][i] ?? 0,
+        notes_usd: [0.04, 0.05, 0, 0.03, 0][i] ?? 0,
+      })),
+      by_day,
+      this_month_usd: total * 0.8,
+    },
+    budget_usd: 5,
+    pause_when_over_budget: true,
+    prices_as_of: "2026-12",
+  };
+}
 
 export function install() {
   mockWindows("main");
@@ -333,6 +413,10 @@ export function install() {
             snippet: "Only the «analytics» events for the new signup flow…",
           },
         ];
+      case "usage_summary":
+        return usageView();
+      case "get_launch_at_login":
+        return true;
       case "plugin:event|listen":
         return 1;
       default:

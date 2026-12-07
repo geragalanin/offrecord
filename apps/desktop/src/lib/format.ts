@@ -106,3 +106,24 @@ export const LANGUAGES: [code: string, label: string][] = [
   ["ar", "Arabic"],
   ["hi", "Hindi"],
 ];
+
+/** `$0.42`, `$12.30`, `<$0.01`, `$0` */
+export function formatUsd(usd: number): string {
+  if (usd === 0) return "$0";
+  if (usd < 0.01) return "<$0.01";
+  return `$${usd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** `1.2 h`, `45 min` of audio. */
+export function formatHours(ms: number): string {
+  const minutes = ms / 60_000;
+  if (minutes < 60) return `${Math.round(minutes)} min`;
+  return `${(minutes / 60).toFixed(minutes < 600 ? 1 : 0)} h`;
+}
+
+/** `950`, `12.4K`, `1.3M` */
+export function formatCount(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}

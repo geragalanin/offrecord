@@ -206,6 +206,9 @@ pub struct Meeting {
     pub transcription: Option<ProviderInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<ProviderInfo>,
+    /// What processing this meeting cost (one record per billed request).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<crate::usage::UsageRecord>,
 }
 
 impl Meeting {
@@ -233,6 +236,7 @@ impl Meeting {
             import: None,
             transcription: None,
             summary: None,
+            usage: Vec::new(),
         }
     }
 

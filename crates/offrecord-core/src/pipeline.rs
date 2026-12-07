@@ -11,10 +11,12 @@ use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
 use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
+use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
 use crate::secrets;
 use crate::stt::{SttError, SttRequest, Transcriber};
 use crate::transcript::{self, Segment, Transcript};
+use crate::usage::{UsageKind, UsageRecord};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PipelineError {
@@ -101,7 +103,7 @@ pub async fn transcribe_meeting(
     dir: &Path,
     cfg: &Config,
     ff: &Ffmpeg,
-) -> Result<(), PipelineError> {
+) -> Result<UsageRecord, PipelineError> {
     let mut meeting = Meeting::load(dir)?;
     meeting.stages.transcribe.set(StageStatus::Running, None);
     meeting.save(dir)?;
@@ -187,7 +189,7 @@ async fn run_transcription(
     cfg: &Config,
     ff: &Ffmpeg,
     meeting: &mut Meeting,
-) -> Result<(), PipelineError> {
+) -> Result<UsageRecord, PipelineError> {
     let candidates = stt_candidates(cfg, &has_key)?;
     let media = meeting.media.as_ref().ok_or(PipelineError::NoMedia)?;
     let media_path = dir.join(&media.file);
@@ -310,6 +312,28 @@ async fn run_transcription(
     if latest.language.is_none() {
         latest.language = detected;
     }
+    // What this cost: the audio actually sent (both tracks in split mode).
+    let duration = |p: &Path| ff.probe(p).ok().and_then(|i| i.duration_ms).unwrap_or(0);
+    let audio_ms = match (&strategy, &tracks) {
+        (Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
+        _ => duration(&media_path),
+    };
+    let record = UsageRecord {
+        at: Utc::now(),
+        kind: UsageKind::Transcription,
+        provider: resolved.provider.id.to_string(),
+        model: resolved.model.clone(),
+        meeting_id: Some(latest.id.clone()),
+        meeting_title: Some(latest.title.clone()),
+        audio_ms: Some(audio_ms),
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        cost_usd: pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms),
+        cost_reported: false,
+    };
+    latest.usage.push(record.clone());
     latest.transcription = Some(ProviderInfo {
         provider: resolved.provider.id.to_string(),
         model: resolved.model,
@@ -321,7 +345,7 @@ async fn run_transcription(
     latest.save(dir)?;
     transcript::write_markdown(dir, &latest, &transcript)?;
     *meeting = latest;
-    Ok(())
+    Ok(record)
 }
 
 /// Re-renders `transcript.md` after speakers were renamed.

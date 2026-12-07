@@ -36,6 +36,7 @@ import {
   type MeetingDetail,
   type ProviderInfo,
   type Segment,
+  type UsageRecord,
 } from "../lib/api";
 import { useMeeting } from "../lib/data";
 import {
@@ -43,6 +44,7 @@ import {
   formatDateTime,
   formatDuration,
   formatTimestamp,
+  formatUsd,
   initials,
   parseTimestamp,
   speakerColor,
@@ -570,6 +572,23 @@ function TranscriptPanel({
   );
 }
 
+/** What processing this meeting cost so far. */
+function CostBadge({ usage }: { usage?: UsageRecord[] }) {
+  if (!usage?.length) return null;
+  const sum = (kind: UsageRecord["kind"]) =>
+    usage.filter((u) => u.kind === kind).reduce((a, u) => a + (u.cost_usd ?? 0), 0);
+  const stt = sum("transcription");
+  const notes = sum("notes");
+  return (
+    <span
+      className="tabular"
+      title={`Transcription ${formatUsd(stt)} · Notes ${formatUsd(notes)} (estimate)`}
+    >
+      {formatUsd(stt + notes)} spent
+    </span>
+  );
+}
+
 // ---------- page ----------
 
 export function MeetingView({
@@ -748,6 +767,7 @@ export function MeetingView({
               ) : null}
               <Badge>{meeting.source === "imported" ? "Imported" : "Google Meet"}</Badge>
               {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
+              <CostBadge usage={meeting.usage} />
               {meeting.recording && meeting.recording.mic_captured === false ? (
                 <Badge>Without your microphone</Badge>
               ) : null}

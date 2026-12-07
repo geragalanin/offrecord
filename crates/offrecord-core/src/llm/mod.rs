@@ -57,6 +57,7 @@ pub struct JsonResponse {
     pub value: serde_json::Value,
     /// The model that actually answered (may differ after a fallback).
     pub model: String,
+    pub usage: crate::pricing::TokenUsage,
 }
 
 pub enum LlmClient {

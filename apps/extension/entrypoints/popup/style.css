@@ -1,0 +1,175 @@
+@import "../../assets/theme.css";
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 320px;
+  font-family: var(--or-font);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--or-fg);
+  background: var(--or-bg);
+}
+
+main {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+button,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--or-fg-muted);
+  font-size: 12px;
+}
+
+.status .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--or-fg-muted);
+}
+
+.status.ok .dot {
+  background: #12a150;
+}
+
+.status.bad .dot {
+  background: var(--or-record);
+}
+
+.card {
+  padding: 12px;
+  border: 1px solid var(--or-border);
+  border-radius: var(--or-radius);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.muted {
+  color: var(--or-fg-muted);
+  font-size: 12px;
+}
+
+.segments {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--or-surface);
+}
+
+.segment {
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--or-fg-muted);
+  cursor: pointer;
+}
+
+.segment.active {
+  background: var(--or-primary);
+  color: var(--or-primary-fg);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+select {
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--or-border);
+  background: var(--or-surface);
+}
+
+.primary,
+.secondary {
+  height: 34px;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primary {
+  border: 0;
+  background: var(--or-primary);
+  color: var(--or-primary-fg);
+}
+
+.secondary {
+  border: 1px solid var(--or-border);
+  background: transparent;
+}
+
+.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.notice {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--or-surface);
+  font-size: 12px;
+}
+
+.notice.error {
+  color: var(--or-danger-text);
+}
+
+.recording {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--or-record);
+}
+
+.timer {
+  font-variant-numeric: tabular-nums;
+}
+
+a {
+  color: inherit;
+}

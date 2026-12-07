@@ -1,0 +1,166 @@
+import { type HostMessage, PROTOCOL_VERSION, type SequencedMessage } from "@offrecord/protocol";
+
+type Unsequenced = SequencedMessage extends infer M
+  ? M extends SequencedMessage
+    ? Omit<M, "seq">
+    : never
+  : never;
+
+/** Minimal port surface, so tests can provide a fake. */
+export interface PortLike {
+  postMessage(message: unknown): void;
+  disconnect(): void;
+  onMessage: { addListener(cb: (message: HostMessage) => void): void };
+  onDisconnect: { addListener(cb: () => void): void };
+}
+
+export interface NativeLinkOptions {
+  sessionId: string;
+  connect: () => PortLike;
+  /** Called for errors the recording cannot survive. */
+  onFatal: (message: string) => void;
+  /** Called when the connection state changes (for diagnostics/UI). */
+  onConnectionChange?: (connected: boolean) => void;
+  /** Bytes of unacknowledged data allowed in memory before giving up. */
+  maxQueuedBytes?: number;
+  retryDelaysMs?: number[];
+}
+
+interface Queued {
+  message: SequencedMessage;
+  bytes: number;
+}
+
+/**
+ * Reliable, ordered delivery of sequenced messages to the native host.
+ *
+ * Every message gets a `seq` and stays queued until the host acknowledges it.
+ * After a reconnect the host reports `next_seq`; everything from there on is
+ * resent in order.
+ */
+export class NativeLink {
+  private port: PortLike | null = null;
+  private ready = false;
+  private closed = false;
+  private nextSeq = 1;
+  private queue: Queued[] = [];
+  private queuedBytes = 0;
+  private attempt = 0;
+  private drainWaiters: (() => void)[] = [];
+  private readonly maxQueuedBytes: number;
+  private readonly retryDelaysMs: number[];
+
+  constructor(private readonly opts: NativeLinkOptions) {
+    this.maxQueuedBytes = opts.maxQueuedBytes ?? 300 * 1024 * 1024;
+    this.retryDelaysMs = opts.retryDelaysMs ?? [500, 1000, 2000, 5000];
+  }
+
+  get pending(): number {
+    return this.queue.length;
+  }
+
+  connect(): void {
+    if (this.closed) return;
+    this.ready = false;
+    let port: PortLike;
+    try {
+      port = this.opts.connect();
+    } catch (e) {
+      this.scheduleReconnect(String(e));
+      return;
+    }
+    this.port = port;
+    port.onMessage.addListener((msg) => this.onMessage(port, msg));
+    port.onDisconnect.addListener(() => {
+      if (this.port !== port) return;
+      this.port = null;
+      this.ready = false;
+      this.opts.onConnectionChange?.(false);
+      if (!this.closed) this.scheduleReconnect("disconnected");
+    });
+    port.postMessage({
+      type: "hello",
+      protocol: PROTOCOL_VERSION,
+      session_id: this.opts.sessionId,
+    });
+  }
+
+  /** Assigns the next `seq` and queues the message for delivery. */
+  send(message: Unsequenced): void {
+    const full = { ...message, seq: this.nextSeq++ } as SequencedMessage;
+    const bytes = full.type === "chunk" ? full.data.length : 256;
+    this.queue.push({ message: full, bytes });
+    this.queuedBytes += bytes;
+    if (this.queuedBytes > this.maxQueuedBytes) {
+      this.opts.onFatal("The Offrecord app is not receiving the recording.");
+      return;
+    }
+    if (this.ready) this.port?.postMessage(full);
+  }
+
+  /** Resolves when every queued message is acknowledged, or after `timeoutMs`. */
+  drain(timeoutMs: number): Promise<boolean> {
+    if (this.queue.length === 0) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(this.queue.length === 0), timeoutMs);
+      this.drainWaiters.push(() => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+  }
+
+  close(): void {
+    this.closed = true;
+    this.port?.disconnect();
+    this.port = null;
+  }
+
+  private onMessage(port: PortLike, msg: HostMessage): void {
+    if (port !== this.port) return;
+    switch (msg.type) {
+      case "ready": {
+        this.attempt = 0;
+        this.dropThrough(msg.next_seq - 1);
+        this.ready = true;
+        this.opts.onConnectionChange?.(true);
+        for (const q of this.queue) port.postMessage(q.message);
+        break;
+      }
+      case "ack":
+        this.dropThrough(msg.seq);
+        break;
+      case "error":
+        if (msg.fatal) {
+          this.opts.onFatal(msg.message);
+        } else if (msg.code === "sequence_gap" || msg.code === "no_session") {
+          // Re-sync: a fresh hello makes the host report its next_seq again.
+          port.disconnect();
+          this.port = null;
+          this.scheduleReconnect(msg.message);
+        }
+        break;
+      case "status":
+        break;
+    }
+  }
+
+  private dropThrough(seq: number): void {
+    while (this.queue.length > 0 && (this.queue[0]?.message.seq ?? Infinity) <= seq) {
+      const q = this.queue.shift();
+      if (q) this.queuedBytes -= q.bytes;
+    }
+    if (this.queue.length === 0) {
+      const waiters = this.drainWaiters;
+      this.drainWaiters = [];
+      for (const w of waiters) w();
+    }
+  }
+
+  private scheduleReconnect(reason: string): void {
+    const delay = this.retryDelaysMs[Math.min(this.attempt, this.retryDelaysMs.length - 1)] ?? 1000;
+    this.attempt++;
+    console.warn(`Offrecord: native host connection lost (${reason}); retrying in ${delay} ms`);
+    setTimeout(() => this.connect(), delay);
+  }
+}

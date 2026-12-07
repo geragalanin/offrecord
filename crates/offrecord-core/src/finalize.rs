@@ -1,0 +1,391 @@
+//! Turns a staged recording into a meeting folder in the library.
+//!
+//! The extension records tab video plus stereo audio where the left channel is
+//! the user's microphone (after the mute gate) and the right channel is the
+//! meeting tab. Finalization joins the recorded segments, writes a playable
+//! file with a mono mix, splits the two channels into separate tracks, creates
+//! a thumbnail, and moves the result into the library with one rename.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, TimeZone, Utc};
+
+use crate::ffmpeg::{Ffmpeg, FfmpegError};
+use crate::library::{incoming_dir, meeting_folder_path};
+use crate::meeting::{Media, MediaKind, Meeting, RecordingInfo, Source, Stage, Tracks};
+use crate::protocol::RecordingMode;
+use crate::staging::{FINALIZE_ERROR_FILE, HINTS_FILE, SessionState, StagedSession, TIMELINE_FILE};
+
+#[derive(Debug, thiserror::Error)]
+pub enum FinalizeError {
+    #[error("session {0} has no start information")]
+    NotStarted(String),
+    #[error("session {0} has no recorded media")]
+    Empty(String),
+    #[error("session {0} is still recording")]
+    StillRecording(String),
+    #[error(transparent)]
+    Ffmpeg(#[from] FfmpegError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// Title used when the meeting page did not provide a meaningful one.
+pub const DEFAULT_MEET_TITLE: &str = "Google Meet call";
+
+/// Picks a folder/meeting title from what the page reported.
+pub fn title_from_page(title: Option<&str>, meeting_code: Option<&str>) -> String {
+    let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) else {
+        return DEFAULT_MEET_TITLE.to_string();
+    };
+    let stripped = t
+        .trim_start_matches("Meet")
+        .trim_start_matches([' ', '-', '–', '—', ':'])
+        .trim();
+    let looks_like_code = |s: &str| {
+        let parts: Vec<&str> = s.split('-').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| p.chars().all(|c| c.is_ascii_lowercase()))
+            && [3, 4, 3] == [parts[0].len(), parts[1].len(), parts[2].len()]
+    };
+    if stripped.is_empty()
+        || looks_like_code(stripped)
+        || meeting_code.is_some_and(|c| c == stripped)
+        || t.eq_ignore_ascii_case("Google Meet")
+    {
+        DEFAULT_MEET_TITLE.to_string()
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
+    Utc.timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_else(Utc::now)
+}
+
+/// Finalizes one staged session into `library`. On success the staging
+/// directory is removed and the new meeting folder is returned. On failure a
+/// `finalize-error.txt` is written into the staging directory.
+pub fn finalize_session(
+    ff: &Ffmpeg,
+    session: &StagedSession,
+    library: &Path,
+) -> Result<PathBuf, FinalizeError> {
+    if session.state == SessionState::Recording {
+        return Err(FinalizeError::StillRecording(session.id.clone()));
+    }
+    let _lock = session.lock()?;
+    let work = incoming_dir(library, &session.id);
+    let result = build(ff, session, library, &work);
+    match &result {
+        Ok(_) => {
+            fs::remove_dir_all(&session.dir)?;
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&work);
+            let _ = fs::write(session.dir.join(FINALIZE_ERROR_FILE), e.to_string());
+        }
+    }
+    result
+}
+
+fn build(
+    ff: &Ffmpeg,
+    session: &StagedSession,
+    library: &Path,
+    work: &Path,
+) -> Result<PathBuf, FinalizeError> {
+    let file = session
+        .session
+        .as_ref()
+        .ok_or_else(|| FinalizeError::NotStarted(session.id.clone()))?;
+    let info = &file.info;
+    let segments = session.segment_paths();
+    if segments.is_empty() {
+        return Err(FinalizeError::Empty(session.id.clone()));
+    }
+
+    if work.exists() {
+        fs::remove_dir_all(work)?;
+    }
+    fs::create_dir_all(work)?;
+    let tmp = work.join(".work");
+    fs::create_dir_all(&tmp)?;
+
+    // 1. Remux every segment into Matroska (fixes missing durations/cues), then join.
+    let mut parts = Vec::new();
+    for (i, seg) in segments.iter().enumerate() {
+        let part = tmp.join(format!("part-{i:03}.mkv"));
+        ff.run([
+            "-fflags".as_ref(),
+            "+genpts".as_ref(),
+            "-i".as_ref(),
+            seg.as_os_str(),
+            "-map".as_ref(),
+            "0".as_ref(),
+            "-c".as_ref(),
+            "copy".as_ref(),
+            part.as_os_str(),
+        ])?;
+        parts.push(part);
+    }
+    let joined = if parts.len() == 1 {
+        parts.remove(0)
+    } else {
+        let list = tmp.join("parts.txt");
+        let body: String = parts
+            .iter()
+            .map(|p| {
+                format!(
+                    "file '{}'\n",
+                    p.display().to_string().replace('\'', r"'\''")
+                )
+            })
+            .collect();
+        fs::write(&list, body)?;
+        let joined = tmp.join("joined.mkv");
+        ff.run([
+            "-f".as_ref(),
+            "concat".as_ref(),
+            "-safe".as_ref(),
+            "0".as_ref(),
+            "-i".as_ref(),
+            list.as_os_str(),
+            "-c".as_ref(),
+            "copy".as_ref(),
+            joined.as_os_str(),
+        ])?;
+        joined
+    };
+    let probe = ff.probe(&joined)?;
+    let stereo = probe.audio.as_ref().is_some_and(|a| a.channels >= 2);
+
+    // Mono mix for playback: both channels, or only the meeting side if the
+    // microphone was not captured.
+    let mix_filter = match (stereo, info.mic_captured) {
+        (true, true) => Some("pan=mono|c0=0.7*c0+0.7*c1"),
+        (true, false) => Some("pan=mono|c0=c1"),
+        (false, _) => None,
+    };
+
+    // 2. Primary media file.
+    let want_video = info.mode == RecordingMode::Video && probe.video.is_some();
+    let (media_file, media_kind) = if want_video {
+        let video = probe.video.as_ref().expect("checked");
+        let mut args: Vec<String> = vec![
+            "-i".into(),
+            joined.display().to_string(),
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "0:a:0?".into(),
+        ];
+        let name = if video.codec == "h264" {
+            args.extend(["-c:v".into(), "copy".into()]);
+            "video.mp4"
+        } else if let Some(enc) = ff.h264_encoder() {
+            args.extend([
+                "-c:v".into(),
+                enc.into(),
+                "-b:v".into(),
+                "1500k".into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+            ]);
+            "video.mp4"
+        } else {
+            args.extend(["-c:v".into(), "copy".into()]);
+            "video.webm"
+        };
+        if let Some(f) = mix_filter {
+            args.extend(["-af".into(), f.into()]);
+        }
+        if name.ends_with(".mp4") {
+            args.extend([
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                "96k".into(),
+                "-movflags".into(),
+                "+faststart".into(),
+            ]);
+        } else {
+            args.extend(["-c:a".into(), "libopus".into(), "-b:a".into(), "64k".into()]);
+        }
+        args.push(work.join(name).display().to_string());
+        ff.run(&args)?;
+        (name, MediaKind::Video)
+    } else {
+        let mut args: Vec<String> = vec![
+            "-i".into(),
+            joined.display().to_string(),
+            "-map".into(),
+            "0:a:0".into(),
+            "-vn".into(),
+        ];
+        if let Some(f) = mix_filter {
+            args.extend(["-af".into(), f.into()]);
+        }
+        args.extend([
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "96k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+        ]);
+        args.push(work.join("audio.m4a").display().to_string());
+        ff.run(&args)?;
+        ("audio.m4a", MediaKind::Audio)
+    };
+    let media_path = work.join(media_file);
+    let final_probe = ff.probe(&media_path)?;
+
+    // 3. Separate tracks: left = microphone, right = meeting tab.
+    let tracks = if stereo {
+        let tracks_dir = work.join("tracks");
+        fs::create_dir_all(&tracks_dir)?;
+        let (ext, codec, bitrate) = if ff.has_encoder("libopus") {
+            ("opus", "libopus", "32k")
+        } else {
+            ("m4a", "aac", "48k")
+        };
+        let split = |channel: &str, name: &str| -> Result<String, FinalizeError> {
+            let rel = format!("tracks/{name}.{ext}");
+            ff.run([
+                "-i".to_string(),
+                joined.display().to_string(),
+                "-map".into(),
+                "0:a:0".into(),
+                "-vn".into(),
+                "-af".into(),
+                format!("pan=mono|c0={channel}"),
+                "-c:a".into(),
+                codec.into(),
+                "-b:a".into(),
+                bitrate.into(),
+                work.join(&rel).display().to_string(),
+            ])?;
+            Ok(rel)
+        };
+        let remote = split("c1", "remote")?;
+        let mic = if info.mic_captured {
+            Some(split("c0", "mic")?)
+        } else {
+            None
+        };
+        mic.map(|mic| Tracks { mic, remote })
+    } else {
+        None
+    };
+
+    // 4. Thumbnail.
+    let thumbnail = if media_kind == MediaKind::Video {
+        let at = final_probe
+            .duration_ms
+            .map(|d| (d / 10).min(20_000))
+            .unwrap_or(0);
+        let thumb = work.join("thumbnail.jpg");
+        let ok = ff
+            .run([
+                "-ss".to_string(),
+                format!("{:.3}", at as f64 / 1000.0),
+                "-i".into(),
+                media_path.display().to_string(),
+                "-frames:v".into(),
+                "1".into(),
+                "-vf".into(),
+                "scale=640:-2".into(),
+                "-q:v".into(),
+                "4".into(),
+                thumb.display().to_string(),
+            ])
+            .is_ok();
+        ok.then(|| "thumbnail.jpg".to_string())
+    } else {
+        None
+    };
+
+    // 5. Side files.
+    for name in [TIMELINE_FILE, HINTS_FILE] {
+        let src = session.dir.join(name);
+        if src.exists() {
+            fs::copy(&src, work.join(name))?;
+        }
+    }
+    fs::remove_dir_all(&tmp)?;
+
+    // 6. meeting.json.
+    let started_at = ms_to_datetime(info.started_at_ms);
+    let title = title_from_page(info.title.as_deref(), info.meeting_code.as_deref());
+    let mut meeting = Meeting::new(title.clone(), Source::Recorded, started_at);
+    meeting.id = session.id.clone();
+    meeting.platform = Some(info.platform.clone());
+    meeting.meeting_url = info.meeting_url.clone();
+    meeting.language = info.language.clone().filter(|l| l != "auto");
+    meeting.duration_ms = final_probe.duration_ms;
+    meeting.ended_at = Some(
+        session
+            .progress
+            .stop
+            .as_ref()
+            .map(|s| ms_to_datetime(s.ended_at_ms))
+            .unwrap_or_else(|| {
+                started_at
+                    + chrono::Duration::milliseconds(final_probe.duration_ms.unwrap_or(0) as i64)
+            }),
+    );
+    meeting.media = Some(Media {
+        kind: media_kind,
+        file: media_file.to_string(),
+        width: final_probe.video.as_ref().map(|v| v.width),
+        height: final_probe.video.as_ref().map(|v| v.height),
+    });
+    meeting.tracks = tracks;
+    meeting.thumbnail = thumbnail;
+    meeting.recording = Some(RecordingInfo {
+        client: info.client.clone(),
+        mime_type: Some(info.mime_type.clone()),
+        interrupted: session.state == SessionState::Interrupted,
+        stop_reason: session.progress.stop.as_ref().map(|s| s.reason.clone()),
+        mic_captured: info.mic_captured,
+    });
+    meeting.stages.finalize = Stage::done();
+    meeting.save(work)?;
+
+    // 7. Move into place.
+    let dest = meeting_folder_path(library, started_at, &title);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(work, &dest)?;
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_titles() {
+        assert_eq!(title_from_page(None, None), DEFAULT_MEET_TITLE);
+        assert_eq!(
+            title_from_page(Some("Meet - abc-defg-hij"), None),
+            DEFAULT_MEET_TITLE
+        );
+        assert_eq!(
+            title_from_page(Some("abc-defg-hij"), Some("abc-defg-hij")),
+            DEFAULT_MEET_TITLE
+        );
+        assert_eq!(
+            title_from_page(Some("Meet – Weekly sync"), None),
+            "Weekly sync"
+        );
+        assert_eq!(title_from_page(Some("Планёрка"), None), "Планёрка");
+    }
+}

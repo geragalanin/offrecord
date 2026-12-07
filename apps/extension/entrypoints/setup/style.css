@@ -1,0 +1,76 @@
+@import "../../assets/theme.css";
+
+body {
+  margin: 0;
+  font-family: var(--or-font);
+  color: var(--or-fg);
+  background: var(--or-bg);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+main {
+  max-width: 560px;
+  margin: 64px auto;
+  padding: 0 24px;
+}
+
+h1 {
+  font-size: 28px;
+  margin: 0 0 8px;
+}
+
+.lead {
+  color: var(--or-fg-muted);
+  margin: 0 0 32px;
+}
+
+ol {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+li {
+  padding: 16px;
+  border: 1px solid var(--or-border);
+  border-radius: var(--or-radius);
+}
+
+li strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+li p {
+  margin: 0;
+  color: var(--or-fg-muted);
+  font-size: 14px;
+}
+
+button {
+  margin-top: 12px;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--or-primary);
+  color: var(--or-primary-fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ok {
+  margin-top: 12px;
+  color: #12a150;
+  font-weight: 600;
+}
+
+.error {
+  margin-top: 12px;
+  color: var(--or-danger-text);
+}

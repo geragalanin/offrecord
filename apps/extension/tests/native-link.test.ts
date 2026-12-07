@@ -1,0 +1,89 @@
+import type { HostMessage } from "@offrecord/protocol";
+import { describe, expect, it, vi } from "vitest";
+import { NativeLink, type PortLike } from "@/lib/native-link";
+
+class FakePort implements PortLike {
+  sent: { type: string; seq?: number }[] = [];
+  private messageListeners: ((m: HostMessage) => void)[] = [];
+  private disconnectListeners: (() => void)[] = [];
+  onMessage = { addListener: (cb: (m: HostMessage) => void) => this.messageListeners.push(cb) };
+  onDisconnect = { addListener: (cb: () => void) => this.disconnectListeners.push(cb) };
+  postMessage(message: unknown) {
+    this.sent.push(message as { type: string; seq?: number });
+  }
+  disconnect() {}
+  receive(m: HostMessage) {
+    for (const l of this.messageListeners) l(m);
+  }
+  drop() {
+    for (const l of this.disconnectListeners) l();
+  }
+}
+
+const ready = (next_seq: number): HostMessage => ({
+  type: "ready",
+  protocol: 1,
+  session_id: "s",
+  next_seq,
+  resumed: next_seq > 1,
+  completed: false,
+});
+
+describe("NativeLink", () => {
+  it("queues until ready, then delivers in order and drains on acks", async () => {
+    const port = new FakePort();
+    const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal: vi.fn() });
+    link.connect();
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    link.send({ type: "chunk", segment: 0, data: "BB" });
+    expect(port.sent.map((m) => m.type)).toEqual(["hello"]);
+
+    port.receive(ready(1));
+    expect(port.sent.slice(1).map((m) => m.seq)).toEqual([1, 2]);
+
+    const drained = link.drain(1000);
+    port.receive({ type: "ack", seq: 1 });
+    expect(link.pending).toBe(1);
+    port.receive({ type: "ack", seq: 2 });
+    await expect(drained).resolves.toBe(true);
+  });
+
+  it("resends the unacknowledged tail after a reconnect", () => {
+    vi.useFakeTimers();
+    const ports: FakePort[] = [];
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => {
+        const p = new FakePort();
+        ports.push(p);
+        return p;
+      },
+      onFatal: vi.fn(),
+      retryDelaysMs: [10],
+    });
+    link.connect();
+    ports[0]?.receive(ready(1));
+    link.send({ type: "chunk", segment: 0, data: "A" });
+    link.send({ type: "chunk", segment: 0, data: "B" });
+    link.send({ type: "chunk", segment: 0, data: "C" });
+    ports[0]?.receive({ type: "ack", seq: 1 });
+    ports[0]?.drop();
+    vi.advanceTimersByTime(20);
+
+    // The host had already stored seq 2 before the connection dropped.
+    ports[1]?.receive(ready(3));
+    const resent = ports[1]?.sent.filter((m) => m.type === "chunk").map((m) => m.seq);
+    expect(resent).toEqual([3]);
+    expect(link.pending).toBe(1);
+    vi.useRealTimers();
+  });
+
+  it("reports fatal host errors", () => {
+    const port = new FakePort();
+    const onFatal = vi.fn();
+    const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
+    link.connect();
+    port.receive({ type: "error", code: "low_disk_space", message: "full", fatal: true });
+    expect(onFatal).toHaveBeenCalledWith("full");
+  });
+});

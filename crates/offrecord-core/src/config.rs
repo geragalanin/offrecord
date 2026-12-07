@@ -1,0 +1,135 @@
+//! `config.json` in the app data directory. Never contains secrets: API keys
+//! live in the OS keychain.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{fsutil, paths};
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranscriptionConfig {
+    /// Provider id, e.g. `xai` or `openai`.
+    pub provider: String,
+    /// Model override; `None` uses the provider default.
+    pub model: Option<String>,
+    /// Default language code; `None` = auto-detect.
+    pub language: Option<String>,
+}
+
+impl Default for TranscriptionConfig {
+    fn default() -> Self {
+        Self {
+            provider: "xai".into(),
+            model: None,
+            language: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SummaryConfig {
+    /// Provider id, e.g. `anthropic`, `openai`, `xai`, `gemini`, `openrouter`, `ollama`.
+    pub provider: String,
+    pub model: Option<String>,
+    /// Base URL for OpenAI-compatible providers (Ollama, LM Studio, custom).
+    pub base_url: Option<String>,
+    /// Default template id.
+    pub template: String,
+    /// Output language; `None` = same as the meeting.
+    pub language: Option<String>,
+}
+
+impl Default for SummaryConfig {
+    fn default() -> Self {
+        Self {
+            provider: "anthropic".into(),
+            model: None,
+            base_url: None,
+            template: "general-notes".into(),
+            language: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub schema_version: u32,
+    /// Library folder chosen by the user; `None` until onboarding is done.
+    pub library_dir: Option<PathBuf>,
+    pub theme: Theme,
+    pub auto_transcribe: bool,
+    pub auto_summarize: bool,
+    pub transcription: TranscriptionConfig,
+    pub summary: SummaryConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            library_dir: None,
+            theme: Theme::default(),
+            auto_transcribe: true,
+            auto_summarize: true,
+            transcription: TranscriptionConfig::default(),
+            summary: SummaryConfig::default(),
+        }
+    }
+}
+
+impl Config {
+    /// Loads the config, returning defaults if the file does not exist yet.
+    pub fn load_from(path: &Path) -> std::io::Result<Self> {
+        match fsutil::read_json(path) {
+            Ok(c) => Ok(c),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn load() -> std::io::Result<Self> {
+        Self::load_from(&paths::config_file())
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        fsutil::write_json_atomic(path, self)
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        self.save_to(&paths::config_file())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults_and_partial_file_fills_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        assert_eq!(Config::load_from(&p).unwrap(), Config::default());
+
+        std::fs::write(&p, r#"{"library_dir": "/tmp/lib", "theme": "dark"}"#).unwrap();
+        let c = Config::load_from(&p).unwrap();
+        assert_eq!(c.library_dir.as_deref(), Some(Path::new("/tmp/lib")));
+        assert_eq!(c.theme, Theme::Dark);
+        assert!(c.auto_transcribe);
+        assert_eq!(c.transcription.provider, "xai");
+    }
+}

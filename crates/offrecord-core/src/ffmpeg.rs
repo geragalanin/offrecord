@@ -1,0 +1,300 @@
+//! Thin wrapper around the `ffmpeg` / `ffprobe` command-line tools.
+//!
+//! Release builds ship an LGPL ffmpeg next to the app; development uses the
+//! one on `PATH`. GUI apps on macOS do not inherit the shell `PATH`, so common
+//! Homebrew locations are searched too.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::Deserialize;
+
+use crate::paths;
+
+#[derive(Debug, thiserror::Error)]
+pub enum FfmpegError {
+    #[error("ffmpeg was not found (set OFFRECORD_FFMPEG or install ffmpeg)")]
+    NotFound,
+    #[error("failed to run {program}: {source}")]
+    Spawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("{program} failed: {stderr}")]
+    Failed { program: String, stderr: String },
+    #[error("could not parse ffprobe output: {0}")]
+    Parse(String),
+}
+
+pub type Result<T> = std::result::Result<T, FfmpegError>;
+
+#[derive(Debug, Clone)]
+pub struct Ffmpeg {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    encoders: HashSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoStream {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioStream {
+    pub codec: String,
+    pub channels: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProbeInfo {
+    pub duration_ms: Option<u64>,
+    pub video: Option<VideoStream>,
+    pub audio: Option<AudioStream>,
+}
+
+fn candidates(name: &str, env_var: &str) -> Vec<PathBuf> {
+    let exe = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    let mut out = Vec::new();
+    if let Some(p) = std::env::var_os(env_var) {
+        out.push(PathBuf::from(p));
+    }
+    out.push(paths::bin_dir().join(&exe));
+    if let Ok(current) = std::env::current_exe()
+        && let Some(dir) = current.parent()
+    {
+        out.push(dir.join(&exe));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        out.extend(std::env::split_paths(&path).map(|d| d.join(&exe)));
+    }
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        out.push(Path::new(dir).join(&exe));
+    }
+    out
+}
+
+fn find(name: &str, env_var: &str) -> Option<PathBuf> {
+    candidates(name, env_var).into_iter().find(|p| p.is_file())
+}
+
+impl Ffmpeg {
+    /// Finds `ffmpeg` and `ffprobe` and reads the list of available encoders.
+    pub fn locate() -> Result<Self> {
+        let ffmpeg = find("ffmpeg", "OFFRECORD_FFMPEG").ok_or(FfmpegError::NotFound)?;
+        let ffprobe = find("ffprobe", "OFFRECORD_FFPROBE").ok_or(FfmpegError::NotFound)?;
+        let mut me = Self {
+            ffmpeg,
+            ffprobe,
+            encoders: HashSet::new(),
+        };
+        let out = me.capture(&me.ffmpeg.clone(), ["-hide_banner", "-encoders"])?;
+        me.encoders = parse_encoders(&out);
+        Ok(me)
+    }
+
+    pub fn has_encoder(&self, name: &str) -> bool {
+        self.encoders.contains(name)
+    }
+
+    /// Best available H.264 encoder (hardware first), if any.
+    pub fn h264_encoder(&self) -> Option<&'static str> {
+        ["h264_videotoolbox", "libx264", "libopenh264", "h264_mf"]
+            .into_iter()
+            .find(|e| self.has_encoder(e))
+    }
+
+    /// Runs ffmpeg with the given arguments (`-hide_banner -loglevel error -y` prepended).
+    pub fn run<I, S>(&self, args: I) -> Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let output = cmd.output().map_err(|source| FfmpegError::Spawn {
+            program: "ffmpeg".into(),
+            source,
+        })?;
+        if !output.status.success() {
+            return Err(FfmpegError::Failed {
+                program: "ffmpeg".into(),
+                stderr: tail(&String::from_utf8_lossy(&output.stderr), 2000),
+            });
+        }
+        Ok(())
+    }
+
+    fn capture<I, S>(&self, program: &Path, args: I) -> Result<String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let name = program
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let output = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|source| FfmpegError::Spawn {
+                program: name.clone(),
+                source,
+            })?;
+        if !output.status.success() {
+            return Err(FfmpegError::Failed {
+                program: name,
+                stderr: tail(&String::from_utf8_lossy(&output.stderr), 2000),
+            });
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Reads duration and the first video/audio stream of a media file.
+    pub fn probe(&self, file: &Path) -> Result<ProbeInfo> {
+        let out = self.capture(
+            &self.ffprobe,
+            [
+                OsStr::new("-v"),
+                OsStr::new("error"),
+                OsStr::new("-print_format"),
+                OsStr::new("json"),
+                OsStr::new("-show_format"),
+                OsStr::new("-show_streams"),
+                file.as_os_str(),
+            ],
+        )?;
+        parse_probe(&out)
+    }
+}
+
+fn tail(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut start = s.len() - max;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &s[start..])
+}
+
+fn parse_encoders(out: &str) -> HashSet<String> {
+    // Lines look like: " V....D libx264   libx264 H.264 / AVC ..."
+    out.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let flags = parts.next()?;
+            let name = parts.next()?;
+            let flags_ok =
+                flags.len() == 6 && flags.chars().all(|c| c.is_ascii_alphabetic() || c == '.');
+            let name_ok = name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            (flags_ok && name_ok).then(|| name.to_string())
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct RawProbe {
+    #[serde(default)]
+    streams: Vec<RawStream>,
+    format: Option<RawFormat>,
+}
+
+#[derive(Deserialize)]
+struct RawStream {
+    codec_type: Option<String>,
+    codec_name: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    channels: Option<u32>,
+    duration: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawFormat {
+    duration: Option<String>,
+}
+
+fn secs_to_ms(s: &str) -> Option<u64> {
+    let v: f64 = s.parse().ok()?;
+    (v.is_finite() && v >= 0.0).then(|| (v * 1000.0).round() as u64)
+}
+
+fn parse_probe(json: &str) -> Result<ProbeInfo> {
+    let raw: RawProbe =
+        serde_json::from_str(json).map_err(|e| FfmpegError::Parse(e.to_string()))?;
+    let mut info = ProbeInfo {
+        duration_ms: raw
+            .format
+            .and_then(|f| f.duration)
+            .as_deref()
+            .and_then(secs_to_ms),
+        ..Default::default()
+    };
+    for s in raw.streams {
+        match s.codec_type.as_deref() {
+            Some("video") if info.video.is_none() => {
+                info.video = Some(VideoStream {
+                    codec: s.codec_name.unwrap_or_default(),
+                    width: s.width.unwrap_or(0),
+                    height: s.height.unwrap_or(0),
+                });
+            }
+            Some("audio") if info.audio.is_none() => {
+                if info.duration_ms.is_none() {
+                    info.duration_ms = s.duration.as_deref().and_then(secs_to_ms);
+                }
+                info.audio = Some(AudioStream {
+                    codec: s.codec_name.unwrap_or_default(),
+                    channels: s.channels.unwrap_or(0),
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_encoder_list() {
+        let out = "Encoders:\n V..... = Video\n ------\n V....D libx264              libx264 H.264\n A....D aac                  AAC (Advanced Audio Coding)\n A....D libopus              libopus Opus\n";
+        let enc = parse_encoders(out);
+        assert!(enc.contains("libx264"));
+        assert!(enc.contains("aac"));
+        assert!(enc.contains("libopus"));
+        assert!(!enc.contains("="));
+    }
+
+    #[test]
+    fn parses_probe_json() {
+        let json = r#"{"streams":[
+            {"codec_type":"video","codec_name":"h264","width":1280,"height":720},
+            {"codec_type":"audio","codec_name":"aac","channels":2,"duration":"61.5"}],
+            "format":{"duration":"61.523"}}"#;
+        let p = parse_probe(json).unwrap();
+        assert_eq!(p.duration_ms, Some(61_523));
+        assert_eq!(p.video.unwrap().width, 1280);
+        assert_eq!(p.audio.unwrap().channels, 2);
+    }
+}

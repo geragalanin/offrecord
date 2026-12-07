@@ -1,3 +1,323 @@
+import { HOST_NAME, HOST_NAME_DEV, type HostMessage, type StopReason } from "@offrecord/protocol";
+import { newSessionId } from "@/lib/ids";
+import {
+  type BackgroundRequest,
+  DEFAULT_OPTIONS,
+  type HostStatus,
+  type MeetState,
+  type OffscreenCommand,
+  type OffscreenEvent,
+  type RecorderState,
+  type RecordOptions,
+  type StartResult,
+} from "@/lib/messages";
+
+const HOST = import.meta.env.MODE === "development" ? HOST_NAME_DEV : HOST_NAME;
+const STATE_KEY = "recorder";
+const OPTIONS_KEY = "options";
+const MEET_PREFIX = "meet:";
+const MIN_FREE_BYTES = 1024 * 1024 * 1024;
+
 export default defineBackground(() => {
-  console.info("Offrecord background started", { id: browser.runtime.id });
+  const client = `offrecord-extension/${browser.runtime.getManifest().version}`;
+  // Tracks whether the recorded tab was seen inside a call, so leaving the
+  // call can stop the recording.
+  let sawInCall = false;
+
+  async function getState(): Promise<RecorderState> {
+    const stored = await browser.storage.session.get(STATE_KEY);
+    return (stored[STATE_KEY] as RecorderState | undefined) ?? { status: "idle" };
+  }
+
+  async function setState(state: RecorderState): Promise<void> {
+    await browser.storage.session.set({ [STATE_KEY]: state });
+    const message = { type: "state", state };
+    browser.runtime.sendMessage(message).catch(() => {});
+    const tabs = await browser.tabs.query({ url: "https://meet.google.com/*" });
+    for (const tab of tabs) {
+      if (tab.id !== undefined) browser.tabs.sendMessage(tab.id, message).catch(() => {});
+    }
+  }
+
+  async function getOptions(): Promise<RecordOptions> {
+    const stored = await browser.storage.local.get(OPTIONS_KEY);
+    return { ...DEFAULT_OPTIONS, ...(stored[OPTIONS_KEY] as Partial<RecordOptions> | undefined) };
+  }
+
+  function hostStatus(): Promise<HostStatus> {
+    return new Promise((resolve) => {
+      let port: Browser.runtime.Port;
+      try {
+        port = browser.runtime.connectNative(HOST);
+      } catch (e) {
+        resolve({ ok: false, error: String(e) });
+        return;
+      }
+      const timer = setTimeout(() => {
+        port.disconnect();
+        resolve({ ok: false, error: "The Offrecord helper did not respond." });
+      }, 3000);
+      port.onMessage.addListener((msg: HostMessage) => {
+        if (msg.type !== "status") return;
+        clearTimeout(timer);
+        port.disconnect();
+        const free = [msg.staging_free_bytes, msg.library_free_bytes].filter(
+          (b): b is number => typeof b === "number",
+        );
+        resolve({
+          ok: true,
+          libraryConfigured: msg.library_configured,
+          freeBytes: free.length ? Math.min(...free) : null,
+          hostVersion: msg.host_version,
+        });
+      });
+      port.onDisconnect.addListener(() => {
+        clearTimeout(timer);
+        resolve({
+          ok: false,
+          error:
+            browser.runtime.lastError?.message ??
+            "The Offrecord helper is not installed. Open the Offrecord app once.",
+        });
+      });
+      port.postMessage({ type: "status" });
+    });
+  }
+
+  async function hasOffscreen(): Promise<boolean> {
+    const contexts = await browser.runtime.getContexts({
+      contextTypes: [browser.runtime.ContextType.OFFSCREEN_DOCUMENT],
+    });
+    return contexts.length > 0;
+  }
+
+  async function ensureOffscreen(): Promise<void> {
+    if (await hasOffscreen()) return;
+    await browser.offscreen.createDocument({
+      url: "offscreen.html",
+      reasons: [browser.offscreen.Reason.USER_MEDIA],
+      justification: "Record the meeting tab and the microphone.",
+    });
+  }
+
+  async function closeOffscreen(): Promise<void> {
+    if (await hasOffscreen()) await browser.offscreen.closeDocument();
+  }
+
+  function toOffscreen<T = unknown>(command: OffscreenCommand): Promise<T> {
+    return browser.runtime.sendMessage(command) as Promise<T>;
+  }
+
+  async function start(tabId: number, options: RecordOptions): Promise<StartResult> {
+    const current = await getState();
+    if (current.status !== "idle") {
+      return { ok: false, code: "busy", message: "Offrecord is already recording." };
+    }
+    const host = await hostStatus();
+    if (!host.ok) {
+      return {
+        ok: false,
+        code: "host",
+        message: "Can't reach the Offrecord app. Install it and open it once, then try again.",
+      };
+    }
+    if (!host.libraryConfigured) {
+      return {
+        ok: false,
+        code: "host",
+        message: "Choose a library folder in the Offrecord app first.",
+      };
+    }
+    if (typeof host.freeBytes === "number" && host.freeBytes < MIN_FREE_BYTES) {
+      return { ok: false, code: "host", message: "Less than 1 GB of disk space is free." };
+    }
+
+    let streamId: string;
+    try {
+      streamId = await browser.tabCapture.getMediaStreamId({ targetTabId: tabId });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/invoked|activeTab|permission/i.test(message)) {
+        return {
+          ok: false,
+          code: "needs-invocation",
+          message:
+            "Chrome needs one click on the Offrecord icon in the toolbar before it can record this tab.",
+        };
+      }
+      return { ok: false, code: "error", message };
+    }
+
+    const tab = await browser.tabs.get(tabId);
+    const stored = await browser.storage.session.get(`${MEET_PREFIX}${tabId}`);
+    const isMeet = tab.url?.startsWith("https://meet.google.com/") ?? false;
+    const meeting: MeetState = (stored[`${MEET_PREFIX}${tabId}`] as MeetState | undefined) ?? {
+      inCall: true,
+      muted: null,
+      title: tab.title ?? null,
+      code: null,
+      url: tab.url ?? "",
+    };
+    const sessionId = newSessionId();
+    sawInCall = meeting.inCall;
+    await setState({ status: "starting", tabId, sessionId, mode: options.mode });
+    await browser.storage.local.set({ [OPTIONS_KEY]: options });
+
+    try {
+      await ensureOffscreen();
+      const reply = await toOffscreen<
+        { ok: true; startedAt: number; micCaptured: boolean } | { ok: false; error: string }
+      >({
+        target: "offscreen",
+        type: "start",
+        sessionId,
+        streamId,
+        options,
+        meeting,
+        platform: isMeet ? "google-meet" : "browser-tab",
+        hostName: HOST,
+        client,
+      });
+      if (!reply?.ok) throw new Error(reply?.error ?? "The recorder did not start.");
+      await setState({
+        status: "recording",
+        tabId,
+        sessionId,
+        mode: options.mode,
+        startedAt: reply.startedAt,
+        micCaptured: reply.micCaptured,
+      });
+      return { ok: true };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      await closeOffscreen();
+      await setState({ status: "idle", error: message });
+      return { ok: false, code: "error", message };
+    }
+  }
+
+  async function stop(reason: StopReason): Promise<void> {
+    const state = await getState();
+    if (state.status !== "recording" && state.status !== "starting") return;
+    if (!(await hasOffscreen())) {
+      await setState({ status: "idle", error: "The recording was interrupted." });
+      return;
+    }
+    await setState({ ...state, status: "stopping" });
+    await toOffscreen({ target: "offscreen", type: "stop", reason });
+  }
+
+  async function onOffscreenEvent(event: OffscreenEvent): Promise<void> {
+    const state = await getState();
+    switch (event.type) {
+      case "recording-stopped":
+        await closeOffscreen();
+        await setState({
+          status: "idle",
+          lastSavedAt: event.saved ? Date.now() : state.lastSavedAt,
+          error: event.saved
+            ? event.error
+            : "Part of the recording may not have been saved. Check the Offrecord app.",
+        });
+        break;
+      case "recording-error":
+        await setState({ ...state, error: event.message });
+        break;
+      case "recording-started":
+        break;
+    }
+  }
+
+  async function onMeetState(tabId: number, meet: MeetState): Promise<void> {
+    await browser.storage.session.set({ [`${MEET_PREFIX}${tabId}`]: meet });
+    const state = await getState();
+    if (state.tabId !== tabId || state.status !== "recording") return;
+    await toOffscreen({ target: "offscreen", type: "mute", muted: meet.muted }).catch(() => {});
+    if (meet.inCall) sawInCall = true;
+    else if (sawInCall) await stop("call-ended");
+  }
+
+  browser.runtime.onMessage.addListener((raw, sender, sendResponse) => {
+    if (raw?.target === "offscreen") return;
+    if (raw?.target === "background") {
+      void onOffscreenEvent(raw as OffscreenEvent);
+      return;
+    }
+    const msg = raw as BackgroundRequest;
+    const tabId = sender.tab?.id;
+    const respond = (p: Promise<unknown>) => {
+      p.then(sendResponse, (e) => sendResponse({ ok: false, code: "error", message: String(e) }));
+      return true;
+    };
+    switch (msg.type) {
+      case "get-state":
+        // Content scripts cannot read their own tab id; return it with the state.
+        return respond(getState().then((state) => ({ state, tabId })));
+      case "host-status":
+        return respond(hostStatus());
+      case "start": {
+        const target = msg.tabId ?? tabId;
+        if (target === undefined) {
+          sendResponse({ ok: false, code: "error", message: "No tab to record." });
+          return;
+        }
+        return respond(
+          start(target, msg.options).then(async (result) => {
+            // From the page button: open the popup so one click there grants access.
+            if (!result.ok && result.code === "needs-invocation" && msg.tabId === undefined) {
+              await browser.action.openPopup().catch(() => {});
+            }
+            return result;
+          }),
+        );
+      }
+      case "stop":
+        return respond(stop(msg.reason));
+      case "meet-state":
+        if (tabId !== undefined) void onMeetState(tabId, msg.state);
+        return;
+      case "hint":
+        void getState().then((state) => {
+          if (state.status === "recording" && state.tabId === tabId) {
+            toOffscreen({ target: "offscreen", type: "hint", event: msg.event }).catch(() => {});
+          }
+        });
+        return;
+      case "open-setup":
+        void browser.tabs.create({ url: browser.runtime.getURL("/setup.html") });
+        return;
+    }
+  });
+
+  browser.commands.onCommand.addListener(async (command, tab) => {
+    if (command !== "toggle-recording") return;
+    const state = await getState();
+    if (state.status === "recording") {
+      await stop("user");
+    } else if (tab?.id !== undefined) {
+      const result = await start(tab.id, await getOptions());
+      if (!result.ok) await setState({ status: "idle", error: result.message });
+    }
+  });
+
+  browser.tabs.onRemoved.addListener(async (tabId) => {
+    await browser.storage.session.remove(`${MEET_PREFIX}${tabId}`);
+    const state = await getState();
+    if (state.tabId === tabId) await stop("tab-closed");
+  });
+
+  browser.runtime.onInstalled.addListener((details) => {
+    if (details.reason === "install") {
+      void browser.tabs.create({ url: browser.runtime.getURL("/setup.html") });
+    }
+  });
+
+  // If the service worker restarted mid-recording and the recorder is gone,
+  // don't leave the UI stuck in "recording".
+  void (async () => {
+    const state = await getState();
+    if (state.status !== "idle" && !(await hasOffscreen())) {
+      await setState({ status: "idle", error: "The recording was interrupted." });
+    }
+  })();
 });

@@ -10,3 +10,11 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+fs4 = "1.1.1"
+offrecord-core = { version = "0.1.0", path = "../offrecord-core" }
+serde_json = "1.0.157"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

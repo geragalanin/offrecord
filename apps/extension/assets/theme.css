@@ -1,0 +1,30 @@
+/* Shared look of the extension UI: flat, monochrome, no shadows or gradients. */
+:root,
+:host {
+  --or-bg: #ffffff;
+  --or-surface: #f4f4f5;
+  --or-border: #e4e4e7;
+  --or-fg: #18181b;
+  --or-fg-muted: #52525b;
+  --or-primary: #18181b;
+  --or-primary-fg: #ffffff;
+  --or-record: #e5484d;
+  --or-danger-text: #c42f35;
+  --or-radius: 10px;
+  --or-font:
+    "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", "Noto Sans", "PingFang SC",
+    "Hiragino Sans", "Microsoft YaHei", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --or-bg: #18181b;
+    --or-surface: #232326;
+    --or-border: #3a3a3f;
+    --or-fg: #ededed;
+    --or-fg-muted: #a1a1aa;
+    --or-primary: #ededed;
+    --or-primary-fg: #0a0a0a;
+    --or-danger-text: #f06464;
+  }
+}

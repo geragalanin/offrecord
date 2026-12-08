@@ -6,7 +6,9 @@
 #                                                  laid out by scripts/dmg/
 #   Offrecord_<version>_universal.app.tar.gz       update archive
 #   Offrecord_<version>_universal.app.tar.gz.sig   its updater signature
-#   latest.json                                    what installed apps read
+#
+# The release workflow adds the Windows and Linux files and writes
+# latest.json from all of them (scripts/release-manifest.sh).
 #
 # Usage: scripts/release-macos.sh build <tag>     compile (needs no secrets)
 #        scripts/release-macos.sh package <tag>   sign, notarize, check, collect
@@ -29,24 +31,17 @@
 #   APPLE_TEAM_ID                 password and the team id
 #   TAURI_SIGNING_PRIVATE_KEY     the updater private key (contents or path)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-#   GITHUB_REPOSITORY             owner/name for download URLs (set in CI)
 #
 # Needs Python 3.11 or later as python3 (for dmgbuild) and minisign.
 set -euo pipefail
 
 phase="${1:-}"
 tag="${2:-}"
-root="$(cd "$(dirname "$0")/.." && pwd)"
-conf="$root/apps/desktop/src-tauri/tauri.conf.json"
+# shellcheck source-path=SCRIPTDIR source=release-common.sh
+source "$(dirname "$0")/release-common.sh"
 target="universal-apple-darwin"
 bundle_dir="$root/target/$target/release/bundle"
 out="$root/target/release-assets"
-repo="${GITHUB_REPOSITORY:-geragalanin/offrecord}"
-
-fail() {
-  echo "error: $*" >&2
-  exit 1
-}
 
 # Ejects a disk image. Right after mounting, Spotlight may still hold it
 # ("Resource busy"), so it tries a few times before forcing it.
@@ -138,14 +133,9 @@ for tool in jq cargo bun xcrun; do
 done
 
 cd "$root"
-version="$(cargo metadata --no-deps --format-version 1 |
-  jq -r '.packages[] | select(.name == "offrecord-desktop") | .version')"
-[[ -n "$tag" ]] || fail "give the tag (v$version)."
-[[ "$tag" == "v$version" ]] ||
-  fail "the tag $tag does not match the app version $version (Cargo.toml, [workspace.package])."
-pubkey="$(jq -r '.plugins.updater.pubkey // ""' "$conf")"
-[[ -n "$pubkey" ]] ||
-  fail "plugins.updater.pubkey in tauri.conf.json is empty: add the updater public key (docs/development.md)."
+version="$(app_version)"
+check_tag "$tag" "$version"
+updater_pubkey >/dev/null
 
 build() {
   rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
@@ -285,14 +275,7 @@ package() {
 
   # Installed apps check updates against the public key in tauri.conf.json,
   # and only accept an archive signed for the version latest.json announces.
-  local comment
-  printf '%s' "$pubkey" | base64 --decode >"$tmp/updater.pub"
-  base64 --decode -i "$archive.sig" >"$tmp/archive.minisig"
-  minisign -V -p "$tmp/updater.pub" -m "$archive" -x "$tmp/archive.minisig" >"$tmp/verified" 2>&1 ||
-    fail "the update archive's signature does not match the public key in tauri.conf.json."
-  comment="$(sed -n 's/^Trusted comment: //p' "$tmp/verified")"
-  [[ $'\t'"$comment"$'\t' == *$'\t'"version:$version"$'\t'* ]] ||
-    fail "the update signature is not bound to version $version."
+  verify_update "$archive" "$version"
 
   rm -rf "$out"
   mkdir -p "$out"
@@ -300,16 +283,6 @@ package() {
   cp "$dmg" "$out/$name.dmg"
   cp "$archive" "$out/$name.app.tar.gz"
   cp "$archive.sig" "$out/$name.app.tar.gz.sig"
-  # One universal archive serves both architectures.
-  jq -n \
-    --arg version "$version" \
-    --arg notes "https://github.com/$repo/releases/tag/$tag" \
-    --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    --arg url "https://github.com/$repo/releases/download/$tag/$name.app.tar.gz" \
-    --arg signature "$(cat "$archive.sig")" \
-    '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {
-      "darwin-aarch64": {url: $url, signature: $signature},
-      "darwin-x86_64": {url: $url, signature: $signature}}}' >"$out/latest.json"
   echo "Release assets for $tag:"
   ls -l "$out"
 }

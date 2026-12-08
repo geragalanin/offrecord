@@ -432,14 +432,21 @@ const callsStatus: CallsStatus = {
 };
 
 /**
- * Preview Settings → About with `?update=ready|downloading|checking|failed|source|never`
- * (default: up to date).
+ * Preview Settings → About with
+ * `?update=ready|password|downloading|checking|failed|source|never` (default:
+ * up to date; `password`: ready in a copy that asks for a password to install,
+ * like the .deb package).
  */
 function updateStatus(): UpdateStatus {
   const mode = new URLSearchParams(location.search).get("update");
-  const base = { enabled: mode !== "source", checked_at_ms: mode === "never" ? null : now - H };
+  const base = {
+    enabled: mode !== "source",
+    checked_at_ms: mode === "never" ? null : now - H,
+    unattended: mode !== "password",
+  };
   switch (mode) {
     case "ready":
+    case "password":
       return { ...base, state: "ready", version: "0.2.0" };
     case "downloading":
       return { ...base, state: "downloading", version: "0.2.0" };

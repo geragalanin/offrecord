@@ -4,6 +4,16 @@
 
 - Rust (stable), [Bun](https://bun.sh), ffmpeg on `PATH`
 - macOS: Xcode command line tools
+- Windows: Visual Studio Build Tools with "Desktop development with C++"
+  (what Rust's MSVC toolchain needs), WebView2 (part of Windows 10 and 11)
+  and Git for Windows: the scripts run in Git Bash, and `bun run dev` and
+  `tauri build` call `bash`, which must be Git's (not WSL's) first on `PATH`
+- Linux (Ubuntu 22.04 or later, or the same packages elsewhere):
+
+  ```bash
+  sudo apt install build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+    librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev patchelf file ffmpeg
+  ```
 
 ```bash
 bun install
@@ -18,9 +28,14 @@ bun run dev
 
 This builds the native messaging host, the MCP server and the extension
 (`scripts/prepare-sidecars.sh debug`), starts Vite and opens the app. On
-launch the app copies the helpers to `~/Library/Application Support/Offrecord/bin/`
-and registers the native messaging host for Chrome, Arc, Brave, Edge and
-Chromium (both the release and the development host names).
+launch the app copies the helpers to `<app data>/bin/` and registers the
+native messaging host (both the release and the development host names):
+with a manifest in each browser's folder on macOS (Chrome, Arc, Brave, Edge,
+Chromium, Vivaldi) and Linux (Chrome, Chromium, Brave, Edge, Vivaldi), and
+with registry keys under `HKEY_CURRENT_USER` on Windows (Chrome, Edge, Brave,
+Chromium) pointing at `<app data>\NativeMessagingHosts\<host name>.json`. The
+app data folder is `~/Library/Application Support/Offrecord` on macOS,
+`%APPDATA%\Offrecord` on Windows and `~/.local/share/offrecord` on Linux.
 
 Then load the extension from `apps/extension/.output/chrome-mv3` (see
 [getting-started.md](getting-started.md)). Its ID is pinned to
@@ -83,9 +98,16 @@ bun install
 bun run --cwd apps/desktop tauri build
 ```
 
-This makes `target/release/bundle/macos/Offrecord.app` and a `.dmg` for your
-Mac's architecture, signed ad hoc. A build from source doesn't update itself
-(only release builds do); Settings → About links to the releases instead.
+- **macOS:** `target/release/bundle/macos/Offrecord.app` and a `.dmg` for
+  your Mac's architecture, signed ad hoc.
+- **Windows** (in Git Bash): add `--bundles nsis` for the installer,
+  `target/release/bundle/nsis/Offrecord_<version>_x64-setup.exe` (the MSI
+  bundler refuses pre-release versions such as `0.2.0-rc.1`).
+- **Linux:** add `--bundles appimage,deb` for an AppImage and a `.deb` under
+  `target/release/bundle/`.
+
+A build from source doesn't update itself (only release builds do);
+Settings → About links to the releases instead.
 
 macOS keeps the permissions (System Audio Recording, Microphone, Screen
 Recording) and the keychain's trust per code signature, and an ad-hoc
@@ -98,17 +120,44 @@ bash scripts/sign-dev-app.sh target/release/bundle/macos/Offrecord.app
 
 ## Releases
 
-A version tag runs `.github/workflows/release.yml` on a macOS runner. It
-builds a universal app with `scripts/release-macos.sh`, signs every
-executable with the Developer ID certificate, the hardened runtime and
-`apps/desktop/src-tauri/Entitlements.plist`, has Apple notarize the app and
-the disk image, checks the result and uploads to a **draft** release:
+A version tag runs `.github/workflows/release.yml`: one job per platform,
+then one that puts it all together.
 
-- `Offrecord_<version>_universal.dmg`, the download;
-- `Offrecord_<version>_universal.app.tar.gz` and its `.sig`, the update;
-- `latest.json`, which installed apps read to find the update.
+- **macOS** (`scripts/release-macos.sh`, an Intel macOS runner): a universal
+  app; every executable signed with the Developer ID certificate, the
+  hardened runtime and `apps/desktop/src-tauri/Entitlements.plist`; the app
+  and the disk image notarized by Apple.
+- **Linux** (`scripts/release-linux.sh`, Ubuntu 22.04, the oldest Offrecord
+  supports, so the AppImage runs on newer systems): an AppImage and a `.deb`
+  that depends on ffmpeg.
+- **Windows** (`scripts/release-windows.sh`, Windows Server 2025): an NSIS
+  installer for the current user. Signed with Azure Artifact Signing when its
+  secrets are set (below), unsigned otherwise.
+- **Draft release** (`scripts/release-manifest.sh`): checks every update
+  signature against `plugins.updater.pubkey` and the version, writes
+  `latest.json` for all platforms and uploads everything to a **draft**
+  release:
 
-Compiling runs without secrets; only the signing step gets them.
+| File | What |
+| --- | --- |
+| `Offrecord_<version>_universal.dmg` | macOS download |
+| `Offrecord_<version>_universal.app.tar.gz` and `.sig` | macOS update |
+| `Offrecord_<version>_x64-setup.exe` and `.sig` | Windows download, also the update |
+| `Offrecord_<version>_amd64.AppImage` and `.sig` | Linux download, also the update |
+| `Offrecord_<version>_amd64.deb` and `.sig` | Debian and Ubuntu download, also the update of a `.deb` install |
+| `latest.json` | what installed apps read to find the update |
+
+Compiling runs without secrets; only the signing steps get them. Each
+platform script also checks its own result (signatures, the package type
+written into the executable, the helpers and the extension in the package)
+before anything is uploaded.
+
+A pull request that changes the release (the workflow, these scripts,
+`prepare-sidecars.sh` or `tauri.conf.json`) runs it as a dry run: Windows
+and Linux are built and packaged, their updates signed with a throwaway key
+made for the run, and `latest.json` is kept as the run's artifact. It uses
+no secrets, creates no release and leaves macOS out (it needs the Apple
+certificate).
 
 The disk image's window is laid out by dmgbuild from `scripts/dmg/`:
 `settings.py` (window size, icon positions) and the background, which
@@ -121,13 +170,13 @@ no disk image named Offrecord mounted.
 ### Setting up releases (once)
 
 Releases build in a private repository too, but GitHub serves release files
-(the `.dmg`, `latest.json`, the update) without sign-in only for public
+(the downloads, `latest.json`, the updates) without sign-in only for public
 repositories. While the repository is private, only people signed in with
 access can download a release, and installed apps can't update (Settings →
 About says it can't read the latest release). For private repositories
-GitHub also bills macOS runner minutes at a much higher rate than Linux
-ones, so each release (about half an hour) uses a noticeable part of the
-included minutes.
+GitHub also bills macOS and Windows runner minutes at higher rates than Linux
+ones (macOS ten times, Windows twice), so each release uses a noticeable
+part of the included minutes.
 
 Nothing below goes into the repository. Each `gh secret set NAME` without
 input asks for the value and stores it encrypted in the repository's
@@ -194,6 +243,59 @@ settings; `--repo` makes the commands work from any folder.
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | instead of the API key: Apple ID, app-specific password, team ID |
 | `TAURI_SIGNING_PRIVATE_KEY` | the updater private key (contents of the `.key` file) |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | optional, Windows code signing: the app registration allowed to sign |
+| `ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE` | optional: the Artifact Signing endpoint, account and certificate profile |
+
+### Signing the Windows installer (optional)
+
+Without a code signature the installer works, but Windows SmartScreen says
+it "protected your PC" from an unknown publisher until the user chooses
+**More info → Run anyway**, and some company computers block it. The
+release workflow signs the installer, the uninstaller, the app and its
+helpers when the six secrets above are set, and leaves them unsigned (with a
+warning in the run) when any is missing. Updates are checked with the updater
+key either way, so an unsigned build is no less safe to update.
+
+The options, as of December 2026:
+
+- **Azure Artifact Signing** (formerly Trusted Signing), what the workflow
+  uses: $9.99 a month (Basic, 5,000 signatures; a release uses about ten). A
+  certificate in the publisher's name, issued and renewed by Microsoft;
+  SmartScreen builds a reputation for it over the first downloads. Open to
+  individuals only in the US and Canada (organizations in more countries),
+  after an identity check.
+- **An OV code signing certificate** from a certificate authority (Sectigo,
+  DigiCert, SSL.com, Certum...): about $200 to $500 a year. The key has to
+  live on a hardware token or in the CA's cloud signing service, so CI needs
+  the CA's cloud signing tool, which would replace `scripts/sign-windows.ps1`.
+- **SignPath Foundation**: free code signing for open-source projects, once
+  the repository is public and released, with a signing policy and manual
+  approval of each release; the certificate names SignPath Foundation as the
+  publisher. Signing happens in SignPath's service, which would mean a
+  different workflow step.
+
+To use Artifact Signing: create an Artifact Signing account in the Azure
+portal, verify your identity, create a Public Trust certificate profile,
+register an app (Microsoft Entra ID → App registrations) with a client
+secret and give it the **Artifact Signing Certificate Profile Signer** role on
+the account. Then:
+
+```bash
+gh secret set AZURE_TENANT_ID --repo geragalanin/offrecord
+gh secret set AZURE_CLIENT_ID --repo geragalanin/offrecord
+gh secret set AZURE_CLIENT_SECRET --repo geragalanin/offrecord
+gh secret set ARTIFACT_SIGNING_ENDPOINT --repo geragalanin/offrecord
+gh secret set ARTIFACT_SIGNING_ACCOUNT --repo geragalanin/offrecord
+gh secret set ARTIFACT_SIGNING_PROFILE --repo geragalanin/offrecord
+```
+
+`AZURE_TENANT_ID` is the directory (tenant) ID and `AZURE_CLIENT_ID` the
+application (client) ID of the app registration, `AZURE_CLIENT_SECRET` its
+secret's value. `ARTIFACT_SIGNING_ENDPOINT` is the account's region endpoint
+(for example `https://weu.codesigning.azure.net`), then the account's name
+and the certificate profile's name. The workflow signs with `signtool` and
+Microsoft's Artifact Signing client (`Microsoft.ArtifactSigning.Client`,
+pinned by version and hash in the workflow).
 
 ### Cutting a release
 
@@ -210,16 +312,21 @@ settings; `--repo` makes the commands work from any folder.
 
 3. The Release workflow takes about half an hour (the first notarization of
    a new Developer ID can take longer). It fails before building if a secret
-   is missing or the tag doesn't match the version.
-4. Open the draft release, download the `.dmg` and install it: it should open
-   without a Gatekeeper warning. Publish it. A full release becomes the
-   latest one, which installed apps pick up within a day; a version with a
-   `-` is published as a pre-release, which they never get.
+   is missing or the tag doesn't match the version. If one platform fails,
+   nothing is released: fix it and re-run the failed jobs.
+4. Open the draft release and try the downloads: the `.dmg` should open
+   without a Gatekeeper warning, the Windows installer without SmartScreen's
+   warning once it is signed. Publish it. A full release becomes the latest
+   one, which installed apps pick up within a day; a version with a `-` is
+   published as a pre-release, which they never get.
 
-A maintainer can build a release on a Mac too, with the same environment
-variables (`APPLE_API_KEY_PATH` pointing at the `.p8` file):
-`bash scripts/release-macos.sh all v0.2.0` leaves the files in
-`target/release-assets/` for `gh release create`.
+A maintainer can build a platform's files on that platform too, with the
+same environment variables (on a Mac `APPLE_API_KEY_PATH` points at the
+`.p8` file): `bash scripts/release-macos.sh all v0.2.0` (or
+`release-linux.sh`, or `release-windows.sh` in Git Bash) leaves them in
+`target/release-assets/`. `bash scripts/release-manifest.sh v0.2.0 <folder>`
+then checks the updates gathered in one folder and writes its `latest.json`
+(set `RELEASE_PLATFORMS` to the platforms present).
 
 ### Testing an update
 
@@ -231,8 +338,20 @@ at the newer pre-release's `latest.json`:
 open -n --env OFFRECORD_UPDATE_URL=https://github.com/geragalanin/offrecord/releases/download/v0.2.0-rc.2/latest.json /Applications/Offrecord.app
 ```
 
-Offrecord → **Check for Updates…**, then **Restart to update**. The app
-restarts as the new version. A restart doesn't keep environment variables
+On Windows (in PowerShell) and Linux:
+
+```powershell
+$env:OFFRECORD_UPDATE_URL = "https://github.com/geragalanin/offrecord/releases/download/v0.2.0-rc.2/latest.json"; & "$env:LOCALAPPDATA\Offrecord\offrecord-desktop.exe"
+```
+
+```bash
+OFFRECORD_UPDATE_URL=https://github.com/geragalanin/offrecord/releases/download/v0.2.0-rc.2/latest.json ~/Applications/Offrecord_0.2.0-rc.1_amd64.AppImage
+```
+
+Offrecord → **Check for Updates…** (Settings → About on Windows and Linux),
+then **Restart to update**. The app restarts as the new version: on Windows
+the installer shows its progress for a moment first, and an AppImage keeps
+its old file name with the new version inside. A restart doesn't keep environment variables
 (this one, `OFFRECORD_HOME`...), and with the window closed and **Install
 updates automatically** on, the app restarts by itself.
 

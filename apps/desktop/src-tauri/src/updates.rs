@@ -16,14 +16,22 @@
 //! on, at the first quiet moment: nothing recorded, no call going on, nothing
 //! being saved or processed, no window open. Never during a recording, which
 //! a restart would end.
+//!
+//! How the new version replaces the running one depends on how Offrecord was
+//! installed (see [`Installer`]): on macOS the update archive replaces
+//! Offrecord.app and Offrecord starts again; on Windows the NSIS installer
+//! runs, quits Offrecord and starts the new version itself; on Linux the new
+//! AppImage replaces the file in place and Offrecord starts again, and the
+//! .deb package is installed by dpkg after the user enters their password.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use offrecord_core::paths;
 use offrecord_core::staging::{SessionState, list_sessions};
 use serde::Serialize;
+use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
@@ -39,6 +47,38 @@ const URL_VAR: &str = "OFFRECORD_UPDATE_URL";
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * HOUR_MS;
+
+/// How this copy of Offrecord was installed, which decides how an update
+/// replaces it. The bundler writes the package type into the executable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Installer {
+    /// macOS: the archive replaces Offrecord.app; Offrecord restarts.
+    App,
+    /// Windows: the NSIS installer replaces the files in the install folder,
+    /// quitting Offrecord first and starting the new version after.
+    Nsis,
+    /// Linux: the new AppImage replaces the file in place; Offrecord restarts.
+    AppImage,
+    /// Linux: dpkg installs the new .deb as root, after the user enters their
+    /// password; Offrecord restarts.
+    Deb,
+}
+
+impl Installer {
+    fn current() -> Option<Self> {
+        Self::from_bundle(tauri::utils::platform::bundle_type())
+    }
+
+    fn from_bundle(bundle: Option<BundleType>) -> Option<Self> {
+        match bundle? {
+            BundleType::App | BundleType::Dmg => Some(Self::App),
+            BundleType::Nsis => Some(Self::Nsis),
+            BundleType::AppImage => Some(Self::AppImage),
+            BundleType::Deb => Some(Self::Deb),
+            _ => None,
+        }
+    }
+}
 
 /// Where an update is in its life.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -72,6 +112,10 @@ pub struct UpdateStatus {
     phase: Phase,
     /// When GitHub last answered a check (ms since the epoch).
     checked_at_ms: Option<i64>,
+    /// Whether an update installs without asking for a password, so it can
+    /// install by itself: not for the .deb package or an app folder the user
+    /// can't write to.
+    unattended: bool,
 }
 
 #[derive(Default)]
@@ -121,12 +165,14 @@ pub fn setup(app: &AppHandle) {
 }
 
 pub fn status(app: &AppHandle) -> UpdateStatus {
+    let unattended = ENABLED && installs_without_password(app);
     let updates = app.state::<Updates>();
     let inner = updates.lock();
     UpdateStatus {
         enabled: ENABLED,
         phase: inner.phase.clone(),
         checked_at_ms: inner.checked_at_ms,
+        unattended,
     }
 }
 
@@ -251,6 +297,8 @@ fn download_error(e: &Error) -> String {
 
 /// Installs the downloaded update and restarts Offrecord. Call it off the
 /// main thread: installing may ask for an administrator password there.
+/// On Windows the installer quits Offrecord, so this never returns there
+/// when it works.
 pub fn install(app: &AppHandle) -> Result<(), String> {
     if crate::tray::is_recording(app) || crate::calls::is_recording(app) {
         return Err("Offrecord can restart after the recording ends.".into());
@@ -269,7 +317,18 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     crate::tray::set_update_ready(app, false);
     changed(app);
 
+    // The new version starts with the launch arguments (`--background` or
+    // none), not the state of the window: say whether it was open. Written
+    // first, because on Windows the installer quits Offrecord and starts the
+    // new version itself.
+    let open = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let _ = std::fs::write(restart_marker(), if open { "show" } else { "hide" });
+    tracing::info!(version = %update.version, "installing the update");
     if let Err(e) = update.install(&bytes) {
+        let _ = std::fs::remove_file(restart_marker());
         tracing::error!(version = %update.version, "installing the update failed: {e}");
         app.state::<Updates>().lock().phase = Phase::Failed {
             error: format!("Couldn't install the update: {e}"),
@@ -278,13 +337,6 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         return Err("Couldn't install the update.".into());
     }
     tracing::info!(version = %update.version, "update installed, restarting");
-    // A restart keeps the launch arguments (`--background` or none), not the
-    // state of the window: say whether it was open.
-    let open = app
-        .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
-    let _ = std::fs::write(restart_marker(), if open { "show" } else { "hide" });
     app.restart()
 }
 
@@ -296,7 +348,7 @@ fn install_when_quiet(app: &AppHandle) {
     if !(waiting && config.check_for_updates && config.install_updates) {
         return;
     }
-    if !quiet(app) || !can_replace_app() {
+    if !quiet(app) || !installs_without_password(app) {
         return;
     }
     tracing::info!("Offrecord is idle: installing the update");
@@ -333,16 +385,46 @@ fn quiet(app: &AppHandle) -> bool {
         .any(|w| w.is_visible().unwrap_or(true))
 }
 
-/// Whether the update can replace the app without asking for an
-/// administrator password, which an automatic update must never do.
-fn can_replace_app() -> bool {
-    // .../Offrecord.app/Contents/MacOS/offrecord-desktop
-    let Some(folder) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.ancestors().nth(4).map(Path::to_path_buf))
-    else {
-        return false;
+/// Whether the update can replace Offrecord without asking for a password,
+/// which an automatic update must never do: the user can write to the
+/// folder the update replaces files in, and the package isn't one that only
+/// root can install.
+fn installs_without_password(app: &AppHandle) -> bool {
+    let exe = std::env::current_exe().ok();
+    #[cfg(target_os = "linux")]
+    let appimage = app.env().appimage.map(PathBuf::from);
+    #[cfg(not(target_os = "linux"))]
+    let appimage: Option<PathBuf> = {
+        let _ = app;
+        None
     };
+    match replaced_folder(Installer::current(), exe.as_deref(), appimage.as_deref()) {
+        Some(folder) => writable(&folder),
+        None => false,
+    }
+}
+
+/// The folder an update writes into, or `None` when it needs root (the
+/// .deb) or this copy can't be updated.
+fn replaced_folder(
+    installer: Option<Installer>,
+    exe: Option<&Path>,
+    appimage: Option<&Path>,
+) -> Option<PathBuf> {
+    match installer? {
+        // .../Offrecord.app/Contents/MacOS/offrecord-desktop: the folder
+        // holding Offrecord.app.
+        Installer::App => exe?.ancestors().nth(4).map(Path::to_path_buf),
+        // The install folder, where the installer replaces the executables.
+        Installer::Nsis => exe?.parent().map(Path::to_path_buf),
+        // The new AppImage is written next to the old one, which is moved
+        // aside first.
+        Installer::AppImage => appimage?.parent().map(Path::to_path_buf),
+        Installer::Deb => None,
+    }
+}
+
+fn writable(folder: &Path) -> bool {
     let probe = folder.join(format!(".offrecord-update-{}", std::process::id()));
     let writable = std::fs::create_dir(&probe).is_ok();
     if writable {
@@ -386,12 +468,83 @@ fn restart_marker() -> PathBuf {
 }
 
 /// After a restart for an update: whether the window should open (it was
-/// open before). `None` on an ordinary launch.
+/// open before). `None` on an ordinary launch. A marker older than a few
+/// minutes is from an install that didn't get as far as starting the new
+/// version (the Windows installer was cancelled, say): this launch is the
+/// user's own.
 pub fn take_restart_marker() -> Option<bool> {
     let marker = restart_marker();
-    let window = std::fs::read_to_string(&marker).ok()?;
+    let written = std::fs::metadata(&marker).and_then(|m| m.modified()).ok();
+    let window = std::fs::read_to_string(&marker).ok();
     let _ = std::fs::remove_file(&marker);
-    Some(window.trim() == "show")
+    let age = SystemTime::now()
+        .duration_since(written?)
+        .unwrap_or_default();
+    if age > RESTART_MARKER_MAX_AGE {
+        return None;
+    }
+    Some(window?.trim() == "show")
+}
+
+/// Longer than any installer takes to start the new version.
+const RESTART_MARKER_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installers_by_package() {
+        assert_eq!(
+            Installer::from_bundle(Some(BundleType::App)),
+            Some(Installer::App)
+        );
+        assert_eq!(
+            Installer::from_bundle(Some(BundleType::Nsis)),
+            Some(Installer::Nsis)
+        );
+        assert_eq!(
+            Installer::from_bundle(Some(BundleType::AppImage)),
+            Some(Installer::AppImage)
+        );
+        assert_eq!(
+            Installer::from_bundle(Some(BundleType::Deb)),
+            Some(Installer::Deb)
+        );
+        // Not built by the release workflow: nothing to update with.
+        assert_eq!(Installer::from_bundle(Some(BundleType::Msi)), None);
+        assert_eq!(Installer::from_bundle(None), None);
+    }
+
+    #[test]
+    fn folder_each_update_writes_into() {
+        let mac = Path::new("/Applications/Offrecord.app/Contents/MacOS/offrecord-desktop");
+        assert_eq!(
+            replaced_folder(Some(Installer::App), Some(mac), None),
+            Some(PathBuf::from("/Applications"))
+        );
+        let win = Path::new("/Users/me/AppData/Local/Offrecord/offrecord-desktop.exe");
+        assert_eq!(
+            replaced_folder(Some(Installer::Nsis), Some(win), None),
+            Some(PathBuf::from("/Users/me/AppData/Local/Offrecord"))
+        );
+        // Inside an AppImage the executable lives in a temporary mount; the
+        // file to replace is the AppImage itself.
+        let mounted = Path::new("/tmp/.mount_OffrecXYZ/usr/bin/offrecord-desktop");
+        let appimage = Path::new("/home/me/Applications/Offrecord.AppImage");
+        assert_eq!(
+            replaced_folder(Some(Installer::AppImage), Some(mounted), Some(appimage)),
+            Some(PathBuf::from("/home/me/Applications"))
+        );
+        assert_eq!(
+            replaced_folder(Some(Installer::AppImage), Some(mounted), None),
+            None
+        );
+        // dpkg runs as root: never without the user's password.
+        let deb = Path::new("/usr/bin/offrecord-desktop");
+        assert_eq!(replaced_folder(Some(Installer::Deb), Some(deb), None), None);
+        assert_eq!(replaced_folder(None, Some(deb), None), None);
+    }
 }
 
 // ---------- commands ----------

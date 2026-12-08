@@ -39,6 +39,21 @@ struct TrayAction {
     action: &'static str,
 }
 
+/// The icon while nothing records. macOS colors it to match the menu bar
+/// (template); Windows and Linux show it as it is, on light and dark panels
+/// alike, so there it is a mid gray instead of black.
+fn idle_icon() -> tauri::Result<Image<'static>> {
+    let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+    if cfg!(target_os = "macos") {
+        return Ok(icon.to_owned());
+    }
+    let mut rgba = icon.rgba().to_vec();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel[..3].copy_from_slice(&[0x8c, 0x8c, 0x8c]);
+    }
+    Ok(Image::new_owned(rgba, icon.width(), icon.height()))
+}
+
 /// Shows the main window and the Dock icon.
 pub fn show_main(app: &AppHandle) {
     #[cfg(target_os = "macos")]
@@ -129,7 +144,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     let tray = TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .icon_templated(idle_icon()?)
         .tooltip("Offrecord")
         .menu(&menu)
         .show_menu_on_left_click(true)
@@ -261,8 +276,7 @@ pub fn set_recording(app: &AppHandle, since_ms: Option<i64>) {
             Image::from_bytes(include_bytes!("../icons/tray-recording.png"))
                 .and_then(|i| tray.set_icon(Some(i)))
         } else {
-            Image::from_bytes(include_bytes!("../icons/tray.png"))
-                .and_then(|i| tray.set_icon_templated(Some(i)))
+            idle_icon().and_then(|i| tray.set_icon_templated(Some(i)))
         };
         if let Err(e) = result {
             tracing::warn!("tray icon: {e}");

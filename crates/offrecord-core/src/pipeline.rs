@@ -1,10 +1,10 @@
 //! Processing stages run on a meeting folder. Stage status is stored in
 //! `meeting.json`, so it survives restarts and index rebuilds.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
+use futures_util::{StreamExt, stream};
 
 use crate::attribution::{self, ME, REMOTE, Tracks};
 use crate::audio::{self, UploadLimits, UploadPart};
@@ -16,7 +16,7 @@ use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
 use crate::secrets;
 use crate::stitch::{PartTranscript, stitch};
-use crate::stt::{SttError, SttRequest, Transcriber};
+use crate::stt::{SttError, SttRequest, SttResult, Transcriber};
 use crate::transcript::{self, Segment, Transcript};
 use crate::usage::{UsageKind, UsageRecord};
 
@@ -64,11 +64,15 @@ fn upload_kbps(max_upload_bytes: u64) -> u32 {
 /// How many times a part the provider turns down as too long is halved
 /// again (its limits may be lower than we know, or change).
 const MAX_HALVINGS: u32 = 2;
+/// Parts sent at the same time. Some providers take a third of the audio's
+/// length to answer (OpenAI's speaker-labeling model does), so an hour in
+/// three parts takes as long as one part instead of three.
+const PARALLEL_PARTS: usize = 4;
 
 /// Transcribes one file. Audio longer or larger than the provider takes in
-/// one request goes in overlapping parts cut in pauses; their transcripts
-/// are joined so that a speaker keeps one id throughout (`tracks` lets the
-/// user be recognized in every part by their microphone).
+/// one request goes in overlapping parts cut in pauses, sent in parallel;
+/// their transcripts are joined so that a speaker keeps one id throughout
+/// (`tracks` lets the user be recognized in every part by their microphone).
 async fn transcribe_file(
     ff: &Ffmpeg,
     stt: &Transcriber,
@@ -86,59 +90,83 @@ async fn transcribe_file(
         max_bytes: caps.max_upload_bytes,
         max_duration_ms: caps.max_duration_ms,
     };
-    let mut queue: VecDeque<(UploadPart, u32)> =
-        audio::split_for_upload(ff, input, &upload, duration, limits, kbps)?
-            .into_iter()
-            .map(|p| (p, 0))
-            .collect();
+    let planned = audio::split_for_upload(ff, input, &upload, duration, limits, kbps)?;
+    let count = planned.len();
+    let results: Vec<Result<Vec<(UploadPart, SttResult)>, PipelineError>> =
+        stream::iter(planned.into_iter().enumerate())
+            .map(|(i, part)| {
+                tracing::info!(
+                    part = i + 1,
+                    of = count,
+                    from_ms = part.start_ms,
+                    to_ms = part.end_ms,
+                    "transcribing"
+                );
+                transcribe_part(ff, stt, input, req, kbps, part, 0)
+            })
+            .buffered(PARALLEL_PARTS)
+            .collect()
+            .await;
+
     let mut parts: Vec<PartTranscript> = Vec::new();
     let mut language = None;
     let mut raws = Vec::new();
-    while let Some((part, halvings)) = queue.pop_front() {
-        tracing::info!(
-            part = parts.len(),
-            from_ms = part.start_ms,
-            to_ms = part.end_ms,
-            file = %part.path.display(),
-            "transcribing"
-        );
-        let r = match stt.transcribe(&part.path, req).await {
-            Ok(r) => r,
-            Err(e)
-                if e.is_too_long()
-                    && halvings < MAX_HALVINGS
-                    && part.end_ms.saturating_sub(part.start_ms) >= 120_000 =>
-            {
-                tracing::warn!("the provider turned down a part, halving it: {e}");
-                let [a, b] = audio::halve_part(ff, input, &part, kbps)?;
-                queue.push_front((b, halvings + 1));
-                queue.push_front((a, halvings + 1));
-                continue;
+    for result in results {
+        for (part, r) in result? {
+            language = language.or(r.language);
+            raws.push(r.raw);
+            let mut segments = r.segments;
+            for s in &mut segments {
+                s.start_ms += part.start_ms;
+                s.end_ms += part.start_ms;
+                for w in &mut s.words {
+                    w.start_ms += part.start_ms;
+                    w.end_ms += part.start_ms;
+                }
             }
-            Err(e) => return Err(e.into()),
-        };
-        language = language.or(r.language);
-        raws.push(r.raw);
-        let mut segments = r.segments;
-        for s in &mut segments {
-            s.start_ms += part.start_ms;
-            s.end_ms += part.start_ms;
-            for w in &mut s.words {
-                w.start_ms += part.start_ms;
-                w.end_ms += part.start_ms;
-            }
+            parts.push(PartTranscript {
+                start_ms: part.start_ms,
+                end_ms: part.end_ms,
+                segments,
+            });
         }
-        parts.push(PartTranscript {
-            start_ms: part.start_ms,
-            end_ms: part.end_ms,
-            segments,
-        });
     }
     let segments = match parts.len() {
         1 => parts.pop().map(|p| p.segments).unwrap_or_default(),
         _ => stitch(&parts, tracks),
     };
     Ok((segments, language, raws))
+}
+
+/// Transcribes one part; a part the provider turns down as too long or too
+/// large is halved and its halves sent in turn (the result keeps the order).
+async fn transcribe_part(
+    ff: &Ffmpeg,
+    stt: &Transcriber,
+    input: &Path,
+    req: &SttRequest,
+    kbps: u32,
+    part: UploadPart,
+    halvings: u32,
+) -> Result<Vec<(UploadPart, SttResult)>, PipelineError> {
+    match stt.transcribe(&part.path, req).await {
+        Ok(r) => Ok(vec![(part, r)]),
+        Err(e)
+            if e.is_too_long()
+                && halvings < MAX_HALVINGS
+                && part.end_ms.saturating_sub(part.start_ms) >= 120_000 =>
+        {
+            tracing::warn!("the provider turned down a part, halving it: {e}");
+            let [a, b] = audio::halve_part(ff, input, &part, kbps)?;
+            let mut out =
+                Box::pin(transcribe_part(ff, stt, input, req, kbps, a, halvings + 1)).await?;
+            out.extend(
+                Box::pin(transcribe_part(ff, stt, input, req, kbps, b, halvings + 1)).await?,
+            );
+            Ok(out)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Runs speech-to-text and speaker attribution for a meeting folder.

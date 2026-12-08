@@ -283,6 +283,9 @@ export const api = {
   renameMeeting: (id: string, title: string) => invoke<void>("rename_meeting", { id, title }),
   renameSpeaker: (id: string, speaker: string, name: string) =>
     invoke<void>("rename_speaker", { id, speaker, name }),
+  /** Makes `from` the same person as `into` ("unknown": lines without a speaker). */
+  mergeSpeakers: (id: string, from: string, into: string) =>
+    invoke<void>("merge_speakers", { id, from, into }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
   revealMeeting: (id: string) => invoke<void>("reveal_meeting", { id }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),

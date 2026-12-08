@@ -5,6 +5,7 @@ import {
   AudioLines,
   Download,
   FolderOpen,
+  Merge,
   MoreHorizontal,
   Pencil,
   RefreshCw,
@@ -195,18 +196,20 @@ function SpeakerTimeline({
   durationMs,
   onSeek,
   onRename,
+  onMerge,
 }: {
   speakers: SpeakerRow[];
   durationMs: number;
   onSeek: Seek;
   onRename: (row: SpeakerRow) => void;
+  onMerge: (row: SpeakerRow) => void;
 }) {
   const total = speakers.reduce((a, s) => a + s.talkMs, 0) || 1;
   const span = Math.max(durationMs, ...speakers.flatMap((s) => s.segments.map((x) => x.end_ms)), 1);
   return (
     <div className="flex flex-col gap-3">
       {speakers.map((s) => (
-        <div key={s.id}>
+        <div key={s.id} className="group/row">
           <div className="mb-1.5 flex items-center gap-2 text-[13px]">
             <span className="h-2 w-2 rounded-full" style={{ background: s.color }} />
             <button
@@ -218,6 +221,17 @@ function SpeakerTimeline({
               {s.name}
               <Pencil className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60" />
             </button>
+            {speakers.length > 1 ? (
+              <button
+                type="button"
+                onClick={() => onMerge(s)}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-subtle opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-subtle hover:text-fg focus-visible:opacity-100"
+                title="The same person as another speaker"
+              >
+                <Merge className="h-3 w-3" />
+                Merge
+              </button>
+            ) : null}
             <span className="flex-1" />
             <span className="tabular text-[12px] text-fg-muted">
               {Math.round((s.talkMs / total) * 100)}% · {formatDuration(s.talkMs)}
@@ -248,13 +262,17 @@ function SpeakerTimeline({
 function RenameSpeaker({
   row,
   participants,
+  canMerge,
   onClose,
   onSave,
+  onMerge,
 }: {
   row: SpeakerRow | null;
   participants: string[];
+  canMerge: boolean;
   onClose: () => void;
   onSave: (name: string) => Promise<void>;
+  onMerge: () => void;
 }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -270,7 +288,7 @@ function RenameSpeaker({
       open={row !== null}
       onOpenChange={(o) => !o && onClose()}
       title="Rename speaker"
-      description="Applies to the whole meeting. Give two speakers the same name to merge them."
+      description="Applies to the whole meeting."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -300,6 +318,98 @@ function RenameSpeaker({
           ))}
         </div>
       ) : null}
+      {canMerge ? (
+        <button
+          type="button"
+          onClick={onMerge}
+          className="mt-4 inline-flex items-center gap-1.5 text-[12px] text-fg-muted hover:text-fg"
+        >
+          <Merge className="h-3 w-3" />
+          The same person as another speaker? Merge them
+        </button>
+      ) : null}
+    </Dialog>
+  );
+}
+
+/**
+ * Makes one speaker the same person as another: a long recording is
+ * transcribed in parts, and someone who said nothing where two parts meet
+ * can come out as two speakers.
+ */
+function MergeSpeaker({
+  row,
+  speakers,
+  onClose,
+  onMerge,
+}: {
+  row: SpeakerRow | null;
+  speakers: SpeakerRow[];
+  onClose: () => void;
+  onMerge: (into: SpeakerRow) => Promise<void>;
+}) {
+  const [into, setInto] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // A new speaker to merge: nothing picked yet.
+  useEffect(() => {
+    if (row) setInto(null);
+  }, [row]);
+  const others = speakers.filter((s) => s.id !== row?.id && s.id !== "unknown");
+  const target = others.find((s) => s.id === into) ?? null;
+  const merge = async () => {
+    if (!target) return;
+    setBusy(true);
+    await onMerge(target);
+    setBusy(false);
+  };
+  return (
+    <Dialog
+      open={row !== null}
+      onOpenChange={(o) => !o && onClose()}
+      title={`Merge ${row?.name ?? "speaker"}`}
+      description={`Who is ${row?.name ?? "this"}? Their lines move to the speaker you pick, who keeps their name.`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!target} loading={busy} onClick={() => void merge()}>
+            {target ? `Merge into ${target.name}` : "Merge"}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-1.5">
+        {others.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => setInto(s.id)}
+            aria-pressed={into === s.id}
+            className={clsx(
+              "flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left",
+              into === s.id ? "border-fg bg-subtle" : "border-border hover:bg-subtle",
+            )}
+          >
+            <span
+              className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+              style={{ background: s.color }}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline gap-2 text-[13px]">
+                <span className="truncate font-medium">{s.name}</span>
+                <span className="tabular shrink-0 text-[12px] text-fg-muted">
+                  {formatDuration(s.talkMs)}
+                </span>
+              </span>
+              {s.segments[0] ? (
+                <span className="block truncate text-[12px] text-fg-muted">
+                  “{s.segments[0].text}”
+                </span>
+              ) : null}
+            </span>
+          </button>
+        ))}
+      </div>
+      <p className="mt-3 text-[12px] text-fg-subtle">To undo, transcribe the meeting again.</p>
     </Dialog>
   );
 }
@@ -636,6 +746,7 @@ export function MeetingView({
   const [currentMs, setCurrentMs] = useState(0);
   const [tab, setTab] = useState<"notes" | "transcript">(at != null ? "transcript" : "notes");
   const [renaming, setRenaming] = useState<SpeakerRow | null>(null);
+  const [merging, setMerging] = useState<SpeakerRow | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
   const [title, setTitle] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -842,6 +953,7 @@ export function MeetingView({
                     durationMs={meeting.duration_ms ?? 0}
                     onSeek={seek}
                     onRename={setRenaming}
+                    onMerge={setMerging}
                   />
                 </section>
               ) : null}
@@ -876,6 +988,7 @@ export function MeetingView({
       <RenameSpeaker
         row={renaming}
         participants={participants}
+        canMerge={speakers.length > 1}
         onClose={() => setRenaming(null)}
         onSave={async (name) => {
           if (renaming) {
@@ -884,6 +997,23 @@ export function MeetingView({
               .catch((e) => setActionError(errorText(e)));
           }
           setRenaming(null);
+        }}
+        onMerge={() => {
+          setMerging(renaming);
+          setRenaming(null);
+        }}
+      />
+      <MergeSpeaker
+        row={merging}
+        speakers={speakers}
+        onClose={() => setMerging(null)}
+        onMerge={async (into) => {
+          if (merging) {
+            await api
+              .mergeSpeakers(meeting.id, merging.id, into.id)
+              .catch((e) => setActionError(errorText(e)));
+          }
+          setMerging(null);
         }}
       />
       <KeepAudioOnlyDialog

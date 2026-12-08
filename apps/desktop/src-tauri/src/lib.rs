@@ -140,6 +140,7 @@ pub fn run() {
             commands::get_meeting,
             commands::rename_meeting,
             commands::rename_speaker,
+            commands::merge_speakers,
             commands::delete_meeting,
             commands::reveal_meeting,
             commands::reveal_path,

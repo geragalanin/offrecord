@@ -502,6 +502,30 @@ pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String)
     Ok(())
 }
 
+/// Makes `from` the same person as `into` in a meeting (`from` = "unknown":
+/// lines without a speaker). `into` keeps its name.
+#[tauri::command]
+pub fn merge_speakers(app: AppHandle, id: String, from: String, into: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let mut t = Transcript::load(&dir).map_err(err)?;
+    let from_id = (from != "unknown").then_some(from.as_str());
+    if t.merge_speaker(from_id, &into) == 0 {
+        return Ok(());
+    }
+    t.save(&dir).map_err(err)?;
+    let mut m = Meeting::load(&dir).map_err(err)?;
+    if let Some(gone) = m.speakers.remove(&from) {
+        let kept = m.speakers.entry(into).or_insert_with(|| gone.clone());
+        kept.is_me |= gone.is_me;
+    }
+    m.save(&dir).map_err(err)?;
+    let _ = pipeline::rerender_transcript(&dir);
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    Ok(())
+}
+
 #[tauri::command]
 pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<()> {
     let state = app.state::<AppState>();

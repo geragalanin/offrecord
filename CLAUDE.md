@@ -43,8 +43,9 @@ bun run test
 
 A pull request is not ready, and is not reported as ready to merge, until
 its review comments are handled. Codex (`chatgpt-codex-connector[bot]`)
-reviews every pull request a few minutes after it is opened or updated, as
-do people.
+reviews a pull request a few minutes after it is opened (it reacts with 👍
+when it has nothing to say); pushes do not trigger it again, a
+`@codex review` comment does. People review too.
 
 1. After opening or pushing to a PR, wait for CI and for the reviews, then
    read every comment:
@@ -59,7 +60,9 @@ do people.
    or why nothing changed, with the evidence. Then resolve the thread
    (GraphQL `resolveReviewThread`; thread ids from
    `pullRequest { reviewThreads { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } }`).
-5. Only then say the PR is ready, and say what was not verified.
+5. After pushing fixes, ask Codex for another pass (`@codex review`) and
+   repeat until it has nothing left.
+6. Only then say the PR is ready, and say what was not verified.
 
 ## Patterns
 

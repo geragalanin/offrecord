@@ -48,6 +48,9 @@ pub struct VideoStream {
 pub struct AudioStream {
     pub codec: String,
     pub channels: u32,
+    /// Bits per second, when the container reports it.
+    pub bit_rate: Option<u64>,
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -225,6 +228,14 @@ struct RawStream {
     height: Option<u32>,
     channels: Option<u32>,
     duration: Option<String>,
+    bit_rate: Option<String>,
+    disposition: Option<RawDisposition>,
+}
+
+#[derive(Deserialize)]
+struct RawDisposition {
+    #[serde(default)]
+    attached_pic: u8,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +261,8 @@ fn parse_probe(json: &str) -> Result<ProbeInfo> {
     };
     for s in raw.streams {
         match s.codec_type.as_deref() {
+            // Cover art in audio files shows up as a one-frame video stream.
+            Some("video") if s.disposition.as_ref().is_some_and(|d| d.attached_pic == 1) => {}
             Some("video") if info.video.is_none() => {
                 info.video = Some(VideoStream {
                     codec: s.codec_name.unwrap_or_default(),
@@ -258,12 +271,15 @@ fn parse_probe(json: &str) -> Result<ProbeInfo> {
                 });
             }
             Some("audio") if info.audio.is_none() => {
+                let duration_ms = s.duration.as_deref().and_then(secs_to_ms);
                 if info.duration_ms.is_none() {
-                    info.duration_ms = s.duration.as_deref().and_then(secs_to_ms);
+                    info.duration_ms = duration_ms;
                 }
                 info.audio = Some(AudioStream {
                     codec: s.codec_name.unwrap_or_default(),
                     channels: s.channels.unwrap_or(0),
+                    bit_rate: s.bit_rate.as_deref().and_then(|b| b.parse().ok()),
+                    duration_ms,
                 });
             }
             _ => {}
@@ -290,11 +306,26 @@ mod tests {
     fn parses_probe_json() {
         let json = r#"{"streams":[
             {"codec_type":"video","codec_name":"h264","width":1280,"height":720},
-            {"codec_type":"audio","codec_name":"aac","channels":2,"duration":"61.5"}],
+            {"codec_type":"audio","codec_name":"aac","channels":2,"duration":"61.5","bit_rate":"96000"}],
             "format":{"duration":"61.523"}}"#;
         let p = parse_probe(json).unwrap();
         assert_eq!(p.duration_ms, Some(61_523));
         assert_eq!(p.video.unwrap().width, 1280);
-        assert_eq!(p.audio.unwrap().channels, 2);
+        let audio = p.audio.unwrap();
+        assert_eq!(audio.channels, 2);
+        assert_eq!(audio.bit_rate, Some(96_000));
+        assert_eq!(audio.duration_ms, Some(61_500));
+    }
+
+    #[test]
+    fn cover_art_is_not_video() {
+        let json = r#"{"streams":[
+            {"codec_type":"audio","codec_name":"mp3","channels":2},
+            {"codec_type":"video","codec_name":"mjpeg","width":600,"height":600,
+             "disposition":{"default":0,"attached_pic":1}}],
+            "format":{"duration":"10.0"}}"#;
+        let p = parse_probe(json).unwrap();
+        assert!(p.video.is_none());
+        assert_eq!(p.audio.unwrap().codec, "mp3");
     }
 }

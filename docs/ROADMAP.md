@@ -15,6 +15,8 @@
 - Usage and costs: spending per request, service, meeting and period, with an
   optional monthly budget that pauses automatic processing.
 - Menu bar app: no Dock icon while the window is closed, open at login.
+- Storage: keep only the audio of a recording (one, older than N days, or
+  automatically) to save space.
 - Light and dark themes.
 
 ## v1.1

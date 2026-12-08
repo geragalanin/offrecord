@@ -30,9 +30,11 @@ import {
 } from "../components/ui";
 import {
   type AppInfo,
+  type AudioOnlyEstimate,
   api,
   errorText,
   fileUrl,
+  type KeptAudio,
   type MeetingDetail,
   type ProviderInfo,
   type Segment,
@@ -40,7 +42,9 @@ import {
 } from "../lib/api";
 import { useMeeting } from "../lib/data";
 import {
+  formatBytes,
   formatClock,
+  formatDate,
   formatDateTime,
   formatDuration,
   formatTimestamp,
@@ -99,7 +103,9 @@ function Player({
       <div className="rounded-xl border border-border bg-subtle p-4">
         <div className="mb-3 flex items-center gap-2 text-[13px] text-fg-muted">
           <AudioLines className="h-4 w-4" />
-          Audio recording
+          {detail.meeting.video_removed
+            ? `Audio only (video removed ${formatDate(detail.meeting.video_removed.at)})`
+            : "Audio recording"}
         </div>
         <audio
           ref={mediaRef as React.RefObject<HTMLAudioElement>}
@@ -125,6 +131,83 @@ function Player({
     >
       <track kind="captions" />
     </video>
+  );
+}
+
+function KeepAudioOnlyDialog({
+  meetingId,
+  open,
+  onOpenChange,
+  onDone,
+}: {
+  meetingId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDone: (kept: KeptAudio) => void;
+}) {
+  const [estimate, setEstimate] = useState<AudioOnlyEstimate | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setEstimate(null);
+    setError(null);
+    api.audioOnlyEstimate(meetingId).then(setEstimate, (e) => setError(errorText(e)));
+  }, [open, meetingId]);
+
+  const run = async () => {
+    setRunning(true);
+    setError(null);
+    try {
+      const kept = await api.keepAudioOnly(meetingId);
+      onOpenChange(false);
+      onDone(kept);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        if (!running) onOpenChange(v);
+      }}
+      title="Keep only the audio?"
+      description={
+        estimate
+          ? `The video (${formatBytes(estimate.video_bytes)}) goes to the Trash. Offrecord keeps the audio (about ${formatBytes(estimate.audio_bytes)}), the transcript and the notes.`
+          : "Checking the recording…"
+      }
+      footer={
+        <>
+          <Button onClick={() => onOpenChange(false)} disabled={running}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={!estimate}
+            loading={running}
+            onClick={() => void run()}
+          >
+            {running ? "Saving audio…" : "Keep audio only"}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-[13px] text-fg-muted">
+        The space is freed once you empty the Trash. To do this for many recordings at once, use
+        Settings → Storage.
+      </p>
+      {error ? (
+        <Notice tone="danger" className="mt-3">
+          {error}
+        </Notice>
+      ) : null}
+    </Dialog>
   );
 }
 
@@ -611,7 +694,9 @@ export function MeetingView({
   const [editingTitle, setEditingTitle] = useState(false);
   const [title, setTitle] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmAudioOnly, setConfirmAudioOnly] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionInfo, setActionInfo] = useState<string | null>(null);
   const speakers = useSpeakers(
     detail ?? ({ transcript: null, meeting: { speakers: {} } } as unknown as MeetingDetail),
   );
@@ -719,6 +804,12 @@ export function MeetingView({
               <RefreshCw className="h-3.5 w-3.5" />
               Transcribe again
             </Menu.Item>
+            {meeting.media?.kind === "video" ? (
+              <Menu.Item onSelect={() => setConfirmAudioOnly(true)} disabled={detail.busy}>
+                <AudioLines className="h-3.5 w-3.5" />
+                Keep audio only…
+              </Menu.Item>
+            ) : null}
             <Menu.Separator />
             <Menu.Item danger onSelect={() => setConfirmDelete(true)}>
               <Trash2 className="h-3.5 w-3.5" />
@@ -780,6 +871,7 @@ export function MeetingView({
               {actionError}
             </Notice>
           ) : null}
+          {actionInfo ? <Notice className="mb-4">{actionInfo}</Notice> : null}
 
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
             <div className="flex min-w-0 flex-col gap-6">
@@ -834,6 +926,19 @@ export function MeetingView({
               .catch((e) => setActionError(errorText(e)));
           }
           setRenaming(null);
+        }}
+      />
+      <KeepAudioOnlyDialog
+        meetingId={meeting.id}
+        open={confirmAudioOnly}
+        onOpenChange={setConfirmAudioOnly}
+        onDone={(kept) => {
+          setActionError(null);
+          setActionInfo(
+            kept.in_trash
+              ? `Kept the audio (${formatBytes(kept.audio_bytes)}). The video went to the Trash; empty it to free ${formatBytes(kept.video_bytes)}.`
+              : (kept.note ?? "Kept the audio."),
+          );
         }}
       />
       <Dialog

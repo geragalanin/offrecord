@@ -50,6 +50,7 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
     2026-12-08 14.30 Weekly product sync/
       meeting.json          metadata, source (recorded|imported), stage statuses
       video.mp4             or audio.m4a, or the original imported file
+                            (audio.m4a after "Keep audio only")
       tracks/mic.opus       recorded meetings only: the user's microphone
       tracks/remote.opus    recorded meetings only: the meeting tab audio
       timeline.jsonl        recording clock, pauses, gaps, mute changes
@@ -143,6 +144,17 @@ the meeting's `meeting.json` and appended to `<app data>/usage.jsonl`, so the
 history survives deleting meetings. The **Usage and costs** screen aggregates
 them by period, provider and meeting. An optional monthly budget pauses
 automatic transcription and notes once reached; manual runs still work.
+
+## Storage
+
+Videos take most of the library's space. **Keep audio only**
+(`offrecord_core::storage`) extracts the video's sound into an `.m4a` file
+(copied without re-encoding when it is AAC), checks that it is as long as the
+video, points `meeting.json` at it and records `video_removed`; the app then
+moves the video to the Trash. Transcript, notes, separate tracks and thumbnail
+stay. It runs for one meeting, for every recording older than a chosen age, or
+automatically a few times a day (off by default). The meeting is marked busy
+meanwhile, so no transcription reads a file that is being replaced.
 
 ## Menu bar
 

@@ -40,6 +40,16 @@ export function formatDateTime(iso: string): string {
   });
 }
 
+/** `Dec 8`, or `Dec 8, 2025` for other years. */
+export function formatDate(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+  });
+}
+
 export function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
@@ -131,6 +141,20 @@ export function formatHours(ms: number): string {
   const minutes = ms / 60_000;
   if (minutes < 60) return `${Math.round(minutes)} min`;
   return `${(minutes / 60).toFixed(minutes < 600 ? 1 : 0)} h`;
+}
+
+/** `840 KB`, `48 MB`, `1.4 GB` (decimal units, like Finder). */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1000;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  const digits = value < 10 || (unit >= 2 && value < 100) ? 1 : 0;
+  return `${value.toFixed(digits)} ${units[unit]}`;
 }
 
 /** `950`, `12.4K`, `1.3M` */

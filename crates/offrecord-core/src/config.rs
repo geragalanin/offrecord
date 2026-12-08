@@ -85,6 +85,10 @@ pub struct Config {
     pub theme: Theme,
     pub auto_transcribe: bool,
     pub auto_summarize: bool,
+    /// Keep only the audio of recordings older than this many days (their
+    /// videos go to the Trash); `None` = never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_audio_only_days: Option<u32>,
     pub transcription: TranscriptionConfig,
     pub summary: SummaryConfig,
     /// Monthly spending budget in USD (estimates); `None` = no budget.
@@ -105,6 +109,7 @@ impl Default for Config {
             theme: Theme::default(),
             auto_transcribe: true,
             auto_summarize: true,
+            auto_audio_only_days: None,
             transcription: TranscriptionConfig::default(),
             summary: SummaryConfig::default(),
             monthly_budget_usd: None,

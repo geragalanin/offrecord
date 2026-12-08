@@ -87,6 +87,13 @@ service, per meeting and per period. Prices are estimates from Offrecord's
 price table; your provider's bill is the final word. Set a monthly budget to
 pause automatic processing once it is reached.
 
-## 8. Use your meetings in AI agents
+## 8. Save disk space
+
+Video takes most of the space. **Keep audio only** (in a meeting's **⋯**
+menu) keeps the audio, transcript and notes and moves the video to the Trash.
+**Settings → Storage** shows how much space the library uses and does the same
+for every recording older than a chosen age, once or automatically.
+
+## 9. Use your meetings in AI agents
 
 See [mcp.md](mcp.md) to connect Claude Code, Claude Desktop, Cursor or Codex.

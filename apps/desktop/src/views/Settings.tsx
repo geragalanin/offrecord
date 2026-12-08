@@ -31,9 +31,11 @@ import {
 import { keys } from "../lib/data";
 import { LANGUAGES } from "../lib/format";
 import type { Router, SettingsSection } from "../lib/route";
+import { StorageSettings } from "./StorageSettings";
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "general", label: "General" },
+  { id: "storage", label: "Storage" },
   { id: "keys", label: "API keys" },
   { id: "transcription", label: "Transcription" },
   { id: "notes", label: "AI notes" },
@@ -829,6 +831,7 @@ export function SettingsView({
   };
   const body = {
     general: <General info={info} patch={patch} />,
+    storage: <StorageSettings />,
     keys: (
       <Section
         title="API keys"

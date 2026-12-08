@@ -11,6 +11,8 @@ export interface Config {
   theme: Theme;
   auto_transcribe: boolean;
   auto_summarize: boolean;
+  /** Keep only the audio of recordings older than this many days. */
+  auto_audio_only_days?: number | null;
   transcription: {
     provider: string | null;
     model: string | null;
@@ -175,6 +177,8 @@ export interface Meeting {
   media?: { kind: "video" | "audio"; file: string; width?: number; height?: number };
   tracks?: { mic: string; remote: string };
   thumbnail?: string;
+  /** Set when the video was removed and only the audio kept. */
+  video_removed?: { at: string; file: string; bytes: number };
   language?: string;
   participants?: { name: string; id?: string; is_self?: boolean }[];
   speakers?: Record<string, Speaker>;
@@ -284,7 +288,59 @@ export const api = {
   usageSummary: (period: UsagePeriod) => invoke<UsageView>("usage_summary", { period }),
   setBudget: (budgetUsd: number | null, pause: boolean) =>
     invoke<void>("set_budget", { budgetUsd, pause }),
+  audioOnlyEstimate: (id: string) => invoke<AudioOnlyEstimate>("audio_only_estimate", { id }),
+  keepAudioOnly: (id: string) => invoke<KeptAudio>("keep_audio_only", { id }),
+  storageSummary: (olderThanDays: number) =>
+    invoke<StorageView>("storage_summary", { olderThanDays }),
+  keepAudioOnlyOlderThan: (days: number) => invoke<number>("keep_audio_only_older_than", { days }),
+  setAutoAudioOnly: (days: number | null, runNow: boolean) =>
+    invoke<number>("set_auto_audio_only", { days, runNow }),
 };
+
+export interface AudioOnlyEstimate {
+  video_bytes: number;
+  /** Expected size of the audio file. */
+  audio_bytes: number;
+}
+
+export interface KeptAudio {
+  video_bytes: number;
+  audio_bytes: number;
+  /** The video went to the Trash; otherwise it is still in the meeting folder. */
+  in_trash: boolean;
+  note: string | null;
+}
+
+export interface LibraryUsage {
+  total_bytes: number;
+  meetings: number;
+  video_bytes: number;
+  video_meetings: number;
+}
+
+export interface StorageView {
+  library: string | null;
+  usage: LibraryUsage | null;
+  older_count: number;
+  older_bytes: number;
+  auto_days: number | null;
+  running: boolean;
+}
+
+/** Payload of the `audio-only-progress` event. */
+export interface AudioOnlyProgress {
+  done: number;
+  total: number;
+}
+
+/** Payload of the `audio-only-done` event. */
+export interface AudioOnlyDone {
+  converted: number;
+  failed: number;
+  trashed_bytes: number;
+  not_trashed: number;
+  automatic: boolean;
+}
 
 /** URL the webview can load for a local file inside the library. */
 export function fileUrl(path: string): string {

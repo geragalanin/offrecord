@@ -417,6 +417,30 @@ export function install() {
         return usageView();
       case "get_launch_at_login":
         return true;
+      case "audio_only_estimate":
+        return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000 };
+      case "keep_audio_only":
+        return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000, in_trash: true, note: null };
+      case "storage_summary": {
+        const days = Number(a.olderThanDays ?? 30);
+        const older = days <= 14 ? 9 : days <= 30 ? 6 : days <= 90 ? 3 : 0;
+        return {
+          library: "/Users/me/Offrecord",
+          usage: {
+            total_bytes: 14_800_000_000,
+            meetings: 31,
+            video_bytes: 13_900_000_000,
+            video_meetings: 24,
+          },
+          older_count: older,
+          older_bytes: older * 1_150_000_000,
+          auto_days: null,
+          running: false,
+        };
+      }
+      case "keep_audio_only_older_than":
+      case "set_auto_audio_only":
+        return 0;
       case "plugin:event|listen":
         return 1;
       default:

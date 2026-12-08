@@ -1,0 +1,288 @@
+//! Disk space: how much the library takes, and keeping only the audio of a
+//! video meeting to save space.
+//!
+//! Keeping audio only extracts the video's sound into an `.m4a` file (copied
+//! as is when it is AAC, so it takes seconds and loses nothing), checks that
+//! it is complete, and points `meeting.json` at it. The transcript, notes,
+//! separate tracks and thumbnail stay. The video file itself is handed back to
+//! the caller, which moves it to the Trash.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+
+use crate::ffmpeg::{Ffmpeg, FfmpegError};
+use crate::index;
+use crate::meeting::{Media, MediaKind, Meeting, VideoRemoved};
+
+/// Bitrate used when the video's sound is not AAC and has to be re-encoded.
+const REENCODE_KBPS: u64 = 96;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AudioOnlyError {
+    #[error("This meeting has no video.")]
+    NoVideo,
+    #[error("The video file is missing from the meeting folder.")]
+    MissingVideo,
+    #[error("The video has no sound to keep.")]
+    NoAudio,
+    #[error(
+        "The extracted audio is shorter than the video ({got_ms} of {want_ms} ms), so the video was kept."
+    )]
+    TooShort { got_ms: u64, want_ms: u64 },
+    #[error(transparent)]
+    Ffmpeg(#[from] FfmpegError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// What keeping audio only would change, before doing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Estimate {
+    pub video_bytes: u64,
+    /// Expected size of the audio file.
+    pub audio_bytes: u64,
+}
+
+/// Result of keeping audio only.
+#[derive(Debug, Clone)]
+pub struct Converted {
+    /// The video file, no longer used by the meeting.
+    pub video_path: PathBuf,
+    pub video_bytes: u64,
+    /// New media file, relative to the meeting folder.
+    pub audio_file: String,
+    pub audio_bytes: u64,
+}
+
+fn video_of(dir: &Path) -> Result<(Meeting, PathBuf), AudioOnlyError> {
+    let meeting = Meeting::load(dir)?;
+    let file = meeting
+        .media
+        .as_ref()
+        .filter(|m| m.kind == MediaKind::Video)
+        .map(|m| m.file.clone())
+        .ok_or(AudioOnlyError::NoVideo)?;
+    let path = dir.join(file);
+    if !path.is_file() {
+        return Err(AudioOnlyError::MissingVideo);
+    }
+    Ok((meeting, path))
+}
+
+/// Estimates the sizes before keeping audio only.
+pub fn estimate(ff: &Ffmpeg, dir: &Path) -> Result<Estimate, AudioOnlyError> {
+    let (_, video) = video_of(dir)?;
+    let video_bytes = fs::metadata(&video)?.len();
+    let probe = ff.probe(&video)?;
+    let audio = probe.audio.ok_or(AudioOnlyError::NoAudio)?;
+    let duration_ms = audio.duration_ms.or(probe.duration_ms).unwrap_or(0);
+    let kbps = match (audio.codec.as_str(), audio.bit_rate) {
+        ("aac", Some(bits)) => bits.div_ceil(1000),
+        _ => REENCODE_KBPS,
+    };
+    // kbit/s × ms ÷ 8 = bytes.
+    let audio_bytes = (kbps * duration_ms / 8).min(video_bytes);
+    Ok(Estimate {
+        video_bytes,
+        audio_bytes,
+    })
+}
+
+/// A free `.m4a` name next to the video: `audio.m4a` for Offrecord
+/// recordings (`video.mp4`), `<name>.m4a` for imported files.
+fn audio_name(dir: &Path, video_file: &str) -> String {
+    let stem = Path::new(video_file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty() && *s != "video")
+        .unwrap_or("audio");
+    let mut name = format!("{stem}.m4a");
+    let mut n = 2;
+    while dir.join(&name).exists() {
+        name = format!("{stem} ({n}).m4a");
+        n += 1;
+    }
+    name
+}
+
+/// Replaces the meeting's video with its audio. On success `meeting.json`
+/// points at the new audio file and the video is no longer used; the caller
+/// decides what to do with it (the app moves it to the Trash). On failure
+/// nothing changes.
+pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyError> {
+    let (mut meeting, video) = video_of(dir)?;
+    let probe = ff.probe(&video)?;
+    let audio = probe.audio.clone().ok_or(AudioOnlyError::NoAudio)?;
+    let want_ms = audio.duration_ms.or(probe.duration_ms);
+    let video_file = meeting
+        .media
+        .as_ref()
+        .map(|m| m.file.clone())
+        .unwrap_or_default();
+    let name = audio_name(dir, &video_file);
+    let part = dir.join(format!(".{name}.part"));
+
+    let mut args: Vec<OsString> = vec![
+        "-i".into(),
+        video.clone().into_os_string(),
+        "-map".into(),
+        "0:a:0".into(),
+        "-vn".into(),
+        "-sn".into(),
+        "-dn".into(),
+    ];
+    if audio.codec == "aac" {
+        args.extend(["-c:a".into(), "copy".into()]);
+    } else {
+        args.extend([
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            format!("{REENCODE_KBPS}k").into(),
+        ]);
+    }
+    args.extend([
+        "-movflags".into(),
+        "+faststart".into(),
+        // The .part name has no extension ffmpeg understands.
+        "-f".into(),
+        "ipod".into(),
+        part.clone().into_os_string(),
+    ]);
+
+    let checked = ff.run(&args).map_err(AudioOnlyError::from).and_then(|()| {
+        let got_ms = ff.probe(&part)?.duration_ms.unwrap_or(0);
+        match want_ms {
+            Some(want_ms) if got_ms + (want_ms / 100).max(1000) < want_ms => {
+                Err(AudioOnlyError::TooShort { got_ms, want_ms })
+            }
+            _ => Ok(()),
+        }
+    });
+    if let Err(e) = checked {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+
+    let audio_path = dir.join(&name);
+    fs::rename(&part, &audio_path)?;
+    let video_bytes = fs::metadata(&video)?.len();
+    let audio_bytes = fs::metadata(&audio_path)?.len();
+    meeting.media = Some(Media {
+        kind: MediaKind::Audio,
+        file: name.clone(),
+        width: None,
+        height: None,
+    });
+    meeting.video_removed = Some(VideoRemoved {
+        at: Utc::now(),
+        file: video_file,
+        bytes: video_bytes,
+    });
+    if let Err(e) = meeting.save(dir) {
+        let _ = fs::remove_file(&audio_path);
+        return Err(e.into());
+    }
+    Ok(Converted {
+        video_path: video,
+        video_bytes,
+        audio_file: name,
+        audio_bytes,
+    })
+}
+
+/// Total size of the files under `path`.
+pub fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A meeting whose video could be removed.
+#[derive(Debug, Clone)]
+pub struct VideoMeeting {
+    pub dir: PathBuf,
+    pub id: String,
+    pub started_at: DateTime<Utc>,
+    pub video_bytes: u64,
+}
+
+/// How much space the library uses.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LibraryUsage {
+    pub total_bytes: u64,
+    pub meetings: usize,
+    /// Space taken by video files.
+    pub video_bytes: u64,
+    pub video_meetings: usize,
+}
+
+/// Meetings that still have their video, oldest first.
+pub fn video_meetings(library: &Path) -> Vec<VideoMeeting> {
+    let mut out: Vec<VideoMeeting> = index::scan_library(library)
+        .into_iter()
+        .filter_map(|dir| {
+            let m = Meeting::load(&dir).ok()?;
+            let media = m.media.as_ref().filter(|x| x.kind == MediaKind::Video)?;
+            let video_bytes = fs::metadata(dir.join(&media.file)).ok()?.len();
+            Some(VideoMeeting {
+                id: m.id,
+                started_at: m.started_at,
+                video_bytes,
+                dir,
+            })
+        })
+        .collect();
+    out.sort_by_key(|v| v.started_at);
+    out
+}
+
+/// Space used by the whole library and by its videos.
+pub fn library_usage(library: &Path) -> LibraryUsage {
+    let videos = video_meetings(library);
+    LibraryUsage {
+        total_bytes: dir_size(library),
+        meetings: index::scan_library(library).len(),
+        video_bytes: videos.iter().map(|v| v.video_bytes).sum(),
+        video_meetings: videos.len(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_names_do_not_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(audio_name(dir.path(), "video.mp4"), "audio.m4a");
+        assert_eq!(
+            audio_name(dir.path(), "Customer call.mov"),
+            "Customer call.m4a"
+        );
+        fs::write(dir.path().join("audio.m4a"), b"x").unwrap();
+        assert_eq!(audio_name(dir.path(), "video.webm"), "audio (2).m4a");
+    }
+
+    #[test]
+    fn sizes_add_up() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        fs::write(dir.path().join("a/one"), [0u8; 10]).unwrap();
+        fs::write(dir.path().join("a/b/two"), [0u8; 5]).unwrap();
+        assert_eq!(dir_size(dir.path()), 15);
+        assert_eq!(dir_size(&dir.path().join("missing")), 0);
+    }
+}

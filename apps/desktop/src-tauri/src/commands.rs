@@ -32,11 +32,11 @@ fn has_key(provider: &str) -> bool {
     secrets::get_api_key(provider).ok().flatten().is_some()
 }
 
-fn changed(app: &AppHandle, id: Option<String>) {
+pub(crate) fn changed(app: &AppHandle, id: Option<String>) {
     let _ = app.emit("library-changed", Changed { id });
 }
 
-fn meeting_dir(state: &AppState, id: &str) -> CmdResult<PathBuf> {
+pub(crate) fn meeting_dir(state: &AppState, id: &str) -> CmdResult<PathBuf> {
     {
         let conn = state.index.lock().expect("index lock");
         if let Ok(Some(row)) = index::get_meeting(&conn, id) {

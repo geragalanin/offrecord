@@ -323,6 +323,8 @@ function callUi(): CallUi {
         video: true,
         video_note: null,
       };
+    case "permissions":
+      return { mode, app: teams, rows: 3 };
     case "starting":
     case "saved":
       return { mode, app: teams };

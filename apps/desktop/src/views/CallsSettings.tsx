@@ -1,163 +1,18 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, Phone, Square } from "lucide-react";
+import { Phone, Square } from "lucide-react";
 import { useState } from "react";
-import { Badge, Button, Field, Notice, Switch } from "../components/ui";
+import { PermissionChecklist, useCallsStatus } from "../components/PermissionChecklist";
+import { Button, Field, Notice, Switch } from "../components/ui";
 import { errorText } from "../lib/api";
-import {
-  type CallAppStatus,
-  type CallsPatch,
-  callsApi,
-  type Permission,
-  type PermissionKind,
-} from "../lib/calls";
+import { type CallAppStatus, type CallsPatch, callsApi } from "../lib/calls";
 
 const KEY = ["calls"] as const;
 
-const PERMISSIONS: { kind: PermissionKind; label: string; hint: string }[] = [
-  {
-    kind: "system_audio",
-    label: "System Audio Recording",
-    hint: "Needed. Lets Offrecord hear the call app, so everyone else is in the recording.",
-  },
-  {
-    kind: "microphone",
-    label: "Microphone",
-    hint: "Your own voice, on a separate track.",
-  },
-  {
-    kind: "screen_recording",
-    label: "Screen Recording",
-    hint: "For video of the call window only. macOS applies it after Offrecord restarts.",
-  },
-];
-
-function StatusBadge({ status }: { status: Permission }) {
-  if (status === "granted") {
-    return (
-      <Badge className="text-success">
-        <Check className="h-3 w-3" /> Allowed
-      </Badge>
-    );
-  }
-  const text = {
-    denied: "Not allowed",
-    not_determined: "Not allowed yet",
-    unknown: "Asked when first needed",
-    unsupported: "Not available",
-  }[status];
-  return <Badge className={status === "denied" ? "text-danger" : undefined}>{text}</Badge>;
-}
-
-function PermissionRow({
-  kind,
-  label,
-  hint,
-  status,
-  restartable,
-  onChanged,
-}: {
-  kind: PermissionKind;
-  label: string;
-  hint: string;
-  status: Permission;
-  restartable: boolean;
-  onChanged: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [asked, setAsked] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // macOS shows its dialog only once; after that (or if the user said no)
-  // only System Settings can change it, so the button goes there instead.
-  // Screen Recording cannot tell "not asked yet" from "not allowed".
-  const canAsk = status === "not_determined" && !asked;
-  const screen = kind === "screen_recording";
-  const showRestart = screen && restartable && asked && status !== "granted";
-  const ask = async () => {
-    setBusy(true);
-    setAsked(true);
-    await callsApi.requestPermission(kind).catch(() => undefined);
-    setBusy(false);
-    onChanged();
-  };
-  const openSettings = () => {
-    setAsked(true);
-    void callsApi.openSettings(kind);
-  };
-  return (
-    <div className="border-b border-border py-4 last:border-b-0">
-      <div className="flex items-start justify-between gap-6">
-        <div className="min-w-0">
-          <div className="text-[13px] font-medium">{label}</div>
-          <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <StatusBadge status={status} />
-          {status === "granted" || status === "unsupported" ? null : canAsk ? (
-            <Button size="sm" variant="primary" loading={busy} onClick={() => void ask()}>
-              Allow…
-            </Button>
-          ) : (
-            <Button size="sm" onClick={openSettings}>
-              Open System Settings <ExternalLink className="h-3 w-3" />
-            </Button>
-          )}
-        </div>
-      </div>
-      {showRestart ? (
-        <div className="mt-3 flex items-center gap-3 rounded-lg border border-border bg-subtle px-3 py-2 text-[12px] text-fg-muted">
-          <span className="flex-1">
-            Turned Offrecord on under Screen Recording? Restart Offrecord to start recording video.
-          </span>
-          <Button
-            size="sm"
-            onClick={() => {
-              setError(null);
-              callsApi.restart().catch((e) => setError(errorText(e)));
-            }}
-          >
-            Restart Offrecord
-          </Button>
-        </div>
-      ) : null}
-      {error ? (
-        <Notice tone="danger" className="mt-2">
-          {error}
-        </Notice>
-      ) : null}
-    </div>
-  );
-}
-
-/** The permissions calls need, with what to do for each. */
+/** The permissions calls need, with what to do for each (also used in onboarding). */
 export function CallPermissions({ restartable = true }: { restartable?: boolean }) {
-  const client = useQueryClient();
-  const { data: status } = useQuery({
-    queryKey: KEY,
-    queryFn: callsApi.status,
-    refetchInterval: 3_000,
-  });
+  const { status, refresh } = useCallsStatus();
   if (!status) return null;
-  const refresh = () => void client.invalidateQueries({ queryKey: KEY });
-  const missingAudio = status.permissions.system_audio === "denied";
-  return (
-    <div>
-      {missingAudio ? (
-        <Notice className="mb-2">
-          Without System Audio Recording, recordings have only your microphone. Open System Settings
-          and turn on Offrecord under System Audio Recording Only.
-        </Notice>
-      ) : null}
-      {PERMISSIONS.map((p) => (
-        <PermissionRow
-          key={p.kind}
-          {...p}
-          status={status.permissions[p.kind]}
-          restartable={restartable}
-          onChanged={refresh}
-        />
-      ))}
-    </div>
-  );
+  return <PermissionChecklist status={status} refresh={refresh} restartable={restartable} />;
 }
 
 function AppRow({

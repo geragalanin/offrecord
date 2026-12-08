@@ -61,6 +61,13 @@ pub enum CallUi {
     Offer {
         app: AppView,
     },
+    /// Record was pressed but macOS permissions are missing: a checklist
+    /// explains each one; recording starts from there once allowed.
+    Permissions {
+        app: AppView,
+        /// Checklist rows shown (sizes the window).
+        rows: u8,
+    },
     /// Asking for permissions and starting the capture.
     Starting {
         app: AppView,
@@ -94,6 +101,7 @@ impl CallUi {
         match self {
             Self::Hidden => None,
             Self::Prompt { .. } | Self::Error { .. } => Some((360.0, 128.0)),
+            Self::Permissions { rows, .. } => Some((380.0, 140.0 + 64.0 * f64::from(*rows))),
             Self::Offer { .. }
             | Self::Starting { .. }
             | Self::Recording { .. }
@@ -294,6 +302,19 @@ fn other_recording(inner: &Inner) -> bool {
         .any(|s| s.state == SessionState::Recording && Some(&s.id) != ours.as_ref())
 }
 
+/// Whether a permission a recording needs is missing (System Audio
+/// Recording, and the microphone if it is recorded). Statuses macOS does not
+/// let us read count as fine: it asks when recording starts.
+fn missing_required(config: &offrecord_core::config::Config) -> bool {
+    let ok = |kind| {
+        matches!(
+            offrecord_capture::permission(kind),
+            Permission::Granted | Permission::Unknown | Permission::Unsupported
+        )
+    };
+    !ok(PermissionKind::SystemAudio) || (config.calls.record_mic && !ok(PermissionKind::Microphone))
+}
+
 /// Asks for a permission if macOS has not asked yet; waits for the answer.
 fn ensure(kind: PermissionKind) -> Permission {
     let status = offrecord_capture::permission(kind);
@@ -433,6 +454,16 @@ fn begin_recording(
     mut inner: std::sync::MutexGuard<'_, Inner>,
     call_app: &'static CallApp,
 ) {
+    // Explain missing permissions first instead of firing macOS dialogs.
+    let config = app.state::<AppState>().config();
+    if inner.detector.phase(call_app.id).is_some() && missing_required(&config) {
+        let view = app_view(&mut inner, call_app);
+        let rows = 1 + u8::from(config.calls.record_mic) + u8::from(config.calls.record_video);
+        inner.ui = CallUi::Permissions { app: view, rows };
+        inner.hide_at = None;
+        present(app, &mut inner);
+        return;
+    }
     if inner.detector.record(call_app.id).is_none() {
         if matches!(inner.ui, CallUi::Prompt { .. } | CallUi::Offer { .. }) {
             inner.ui = CallUi::Hidden;
@@ -527,7 +558,7 @@ fn tick(app: &AppHandle, tick_no: u64) {
                 present(app, &mut inner);
             }
             Action::HidePrompt(id) => {
-                if matches!(&inner.ui, CallUi::Prompt { app, .. } | CallUi::Offer { app } if app.id == id)
+                if matches!(&inner.ui, CallUi::Prompt { app, .. } | CallUi::Offer { app } | CallUi::Permissions { app, .. } if app.id == id)
                 {
                     inner.ui = CallUi::Hidden;
                     present(app, &mut inner);
@@ -634,6 +665,8 @@ pub enum Answer {
     Record,
     NotNow,
     DontAsk,
+    /// From the permission checklist back to the prompt.
+    Back,
 }
 
 /// The user's answer in the prompt.
@@ -641,7 +674,10 @@ pub enum Answer {
 pub fn call_respond(app: AppHandle, answer: Answer) {
     let calls = app.state::<Calls>();
     let mut inner = calls.lock();
-    let (CallUi::Prompt { app: view, .. } | CallUi::Offer { app: view }) = &inner.ui else {
+    let (CallUi::Prompt { app: view, .. }
+    | CallUi::Offer { app: view }
+    | CallUi::Permissions { app: view, .. }) = &inner.ui
+    else {
         return;
     };
     let id = view.id;
@@ -651,6 +687,17 @@ pub fn call_respond(app: AppHandle, answer: Answer) {
     match answer {
         Answer::Record => {
             begin_recording(&app, inner, call_app);
+        }
+        Answer::Back => {
+            let view = app_view(&mut inner, call_app);
+            let config = app.state::<AppState>().config();
+            inner.ui = CallUi::Prompt {
+                app: view,
+                shown_at_ms: now_ms(),
+                expires_at_ms: None,
+                record_mic: config.calls.record_mic,
+            };
+            present(&app, &mut inner);
         }
         Answer::NotNow | Answer::DontAsk => {
             inner.detector.dismiss(id);

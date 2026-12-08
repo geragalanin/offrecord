@@ -1,11 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpen } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import {
+  PermissionChecklist,
+  requiredGranted,
+  useCallsStatus,
+} from "../components/PermissionChecklist";
 import { Button, clsx, Notice } from "../components/ui";
 import { type AppInfo, api, errorText } from "../lib/api";
 import { keys } from "../lib/data";
-import { CallPermissions } from "./CallsSettings";
 import { ApiKeys, ExtensionGuide } from "./Settings";
 
 type Step = "folder" | "keys" | "calls" | "extension";
@@ -52,6 +56,38 @@ function Shell({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Permissions for recording calls in desktop apps, asked ahead of the first call. */
+function CallsStep({ onNext }: { onNext: () => void }) {
+  const { status, refresh } = useCallsStatus();
+  const ready = status ? requiredGranted(status) : false;
+  // Not on this Mac (other platforms, older macOS): nothing to allow.
+  const unsupported = Boolean(status?.unsupported);
+  useEffect(() => {
+    if (unsupported) onNext();
+  }, [unsupported, onNext]);
+  if (unsupported) return null;
+  return (
+    <Shell
+      step="calls"
+      title="Record calls from desktop apps"
+      description="When a call starts in Microsoft Teams, Zoom, Webex or Slack, Offrecord offers to record it. Allow these now so macOS doesn't interrupt your first call. Each one is asked once."
+      footer={
+        <Button variant={ready ? "primary" : "secondary"} onClick={onNext}>
+          {ready ? "Continue" : "Skip for now"}
+        </Button>
+      }
+    >
+      {status ? (
+        <PermissionChecklist status={status} refresh={refresh} restartable={false} />
+      ) : null}
+      <p className="mt-3 text-[12px] text-fg-muted">
+        Video needs a restart of Offrecord after you allow Screen Recording; it starts working the
+        next time Offrecord opens. Everything here can be changed later in Settings → Calls.
+      </p>
+    </Shell>
   );
 }
 
@@ -130,24 +166,7 @@ export function Onboarding({ info, onDone }: { info: AppInfo; onDone: () => void
   }
 
   if (step === "calls") {
-    return (
-      <Shell
-        step={step}
-        title="Record calls from desktop apps"
-        description="When a call starts in Microsoft Teams, Zoom, Webex or Slack, Offrecord offers to record it. Allow these now so macOS doesn't ask in the middle of your first call."
-        footer={
-          <Button variant="primary" onClick={() => setStep("extension")}>
-            Continue
-          </Button>
-        }
-      >
-        <CallPermissions restartable={false} />
-        <p className="mt-4 text-[12px] text-fg-muted">
-          Skipped one? Settings → Calls shows what is missing and opens the right page of System
-          Settings.
-        </p>
-      </Shell>
-    );
+    return <CallsStep onNext={() => setStep("extension")} />;
   }
 
   return (

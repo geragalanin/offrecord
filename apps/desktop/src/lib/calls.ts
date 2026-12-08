@@ -26,6 +26,7 @@ export type CallUi =
       record_mic: boolean;
     }
   | { mode: "offer"; app: CallAppView }
+  | { mode: "permissions"; app: CallAppView; rows: number }
   | { mode: "starting"; app: CallAppView }
   | {
       mode: "recording";
@@ -84,7 +85,8 @@ export type CallsPatch = Partial<{
 
 export const callsApi = {
   uiState: () => invoke<CallUi>("call_ui_state"),
-  respond: (answer: "record" | "not_now" | "dont_ask") => invoke<void>("call_respond", { answer }),
+  respond: (answer: "record" | "not_now" | "dont_ask" | "back") =>
+    invoke<void>("call_respond", { answer }),
   record: (id: string) => invoke<void>("call_record", { id }),
   stop: () => invoke<void>("call_stop"),
   close: () => invoke<void>("call_close"),

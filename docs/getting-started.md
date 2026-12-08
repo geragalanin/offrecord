@@ -84,9 +84,11 @@ its window keeps it in the menu bar.
 1. Start or join a call in the Teams app. A small window appears in the
    top-right corner: **Record this Teams call?** It stays until you answer
    it or the call ends.
-2. Click **Record**. If you skipped step 0, macOS now asks for **system
-   audio** and the **microphone**; allow both. Without Screen Recording the
-   call is recorded as audio, and the indicator links to the setting.
+2. Click **Record**. If you skipped step 0, the window first shows a short
+   checklist of what to allow and why; each item opens the macOS dialog or
+   the right page of System Settings, and **Start recording** unlocks once
+   the needed ones are ticked. Without Screen Recording the call is recorded
+   as audio.
 3. A small indicator shows the recording time; drag it anywhere. Recording
    stops when the call ends, or press **Stop** (also in the menu bar menu).
 

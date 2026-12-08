@@ -135,10 +135,13 @@ listed in `offrecord_capture::apps` and work the same way).
    staging watcher finalizes it (tracks/mic + tracks/remote), then the pipeline
    transcribes, summarizes and indexes it.
 
-Permissions are asked ahead of time (an onboarding step and Settings →
-Calls); at Record time the microphone and system audio dialogs still appear
-if they were never answered, but Screen Recording is never asked mid-call
-(macOS applies it only after a restart), so such a call is recorded as audio.
+Permissions are asked ahead of time with one checklist (an onboarding step and
+Settings → Calls): each row explains what the permission is for and opens the
+macOS dialog, the exact System Settings pane, or offers a restart for Screen
+Recording (macOS applies it only after one). If Record is pressed while a
+needed permission is missing, the floating window shows the same checklist
+and starts recording once they are ticked; Screen Recording is optional, a
+call without it is recorded as audio.
 
 The call app's mute state is not read, so the microphone is recorded for the
 whole call (the prompt and Settings say so); **Settings → Calls → Record my

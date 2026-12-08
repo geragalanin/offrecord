@@ -287,6 +287,17 @@ async fn attempt(
     Ok((segments, detected, raws, strategy))
 }
 
+/// The total the provider charged, when every answer says what it cost
+/// (`usage.cost`, as OpenRouter reports it); `None` otherwise.
+fn reported_cost(raws: &[serde_json::Value]) -> Option<f64> {
+    if raws.is_empty() {
+        return None;
+    }
+    raws.iter()
+        .map(|r| r.pointer("/usage/cost").and_then(|c| c.as_f64()))
+        .sum()
+}
+
 impl PipelineError {
     /// Errors where another provider may succeed (key, balance, outage,
     /// unexpected answer). Local problems (files, ffmpeg) are not retried.
@@ -397,6 +408,8 @@ async fn run_transcription(
     }
     let (resolved, (segments, detected, raws, strategy)) =
         outcome.expect("loop returns on the last candidate");
+    // What the provider says it charged (before the answers are stored).
+    let reported = reported_cost(&raws);
 
     // Keep the provider's raw output so attribution can be redone for free.
     let raw_dir = dir.join("raw");
@@ -433,7 +446,9 @@ async fn run_transcription(
     if latest.language.is_none() {
         latest.language = detected;
     }
-    // What this cost: the audio actually sent (both tracks in split mode).
+    // What this cost: what the provider charged when it says (OpenRouter
+    // does, overlaps between parts included), else an estimate from the
+    // audio sent (both tracks in split mode).
     let duration = |p: &Path| ff.probe(p).ok().and_then(|i| i.duration_ms).unwrap_or(0);
     let audio_ms = match (&strategy, &tracks) {
         (Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
@@ -451,8 +466,9 @@ async fn run_transcription(
         output_tokens: None,
         cache_read_tokens: None,
         cache_write_tokens: None,
-        cost_usd: pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms),
-        cost_reported: false,
+        cost_usd: reported
+            .or_else(|| pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms)),
+        cost_reported: reported.is_some(),
     };
     latest.usage.push(record.clone());
     latest.transcription = Some(ProviderInfo {
@@ -498,5 +514,18 @@ mod tests {
         assert!((c - 0.10).abs() < 1e-9);
         assert!(estimate_stt_cost("anthropic", 1, Strategy::Mixed).is_none());
         assert_eq!(upload_kbps(24 * 1024 * 1024), 16);
+    }
+
+    #[test]
+    fn provider_reported_costs_add_up() {
+        let part = |cost: f64| serde_json::json!({"usage": {"seconds": 450.0, "cost": cost}});
+        let total = reported_cost(&[part(0.03), part(0.0275)]).unwrap();
+        assert!((total - 0.0575).abs() < 1e-12);
+        // One answer without a cost: estimate instead.
+        assert_eq!(
+            reported_cost(&[part(0.03), serde_json::json!({"segments": []})]),
+            None
+        );
+        assert_eq!(reported_cost(&[]), None);
     }
 }

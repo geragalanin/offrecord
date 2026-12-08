@@ -340,7 +340,9 @@ OpenRouter, Ollama, LM Studio).
 Every successful transcription or notes request becomes a `UsageRecord`
 (`offrecord_core::usage`): provider, model, audio length or token counts, and a
 cost. Costs are estimated from a dated price table (`offrecord_core::pricing`);
-OpenRouter reports the real cost, which is used instead. Records are stored in
+OpenRouter reports the real cost (`usage.cost` in every answer, for notes and
+for each transcription part, overlaps included), which is used instead. Records
+are stored in
 the meeting's `meeting.json` and appended to `<app data>/usage.jsonl`, so the
 history survives deleting meetings. The **Usage and costs** screen aggregates
 them by period, provider and meeting. An optional monthly budget pauses

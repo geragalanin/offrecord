@@ -703,17 +703,20 @@ export function ExtensionGuide({ info }: { info: AppInfo }) {
       <Step n={2} title="Turn on Developer mode">
         The switch is in the top-right corner of that page.
       </Step>
-      <Step n={3} title="Click “Load unpacked” and choose the Offrecord extension folder">
+      <Step n={3} title="Drag the Offrecord extension folder onto that page">
         {info.extension_dir ? (
           <>
-            It's inside the app, where Chrome's window doesn't look on its own: press ⌘⇧G in that
-            window, paste the path, press Return, then click Select.
-            <div className="mt-2 flex items-center gap-2">
-              <code className="selectable min-w-0 truncate rounded bg-subtle px-1.5 py-0.5 text-[12px]">
-                {info.extension_dir}
-              </code>
+            Show in Finder opens it inside the app. Or click “Load unpacked”, press ⌘⇧G, paste the
+            path, press Return and click Select: that window doesn't look inside apps on its own.
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button size="sm" onClick={() => void api.revealPath(info.extension_dir as string)}>
+                <FolderOpen className="h-3.5 w-3.5" /> Show in Finder
+              </Button>
               <CopyButton text={info.extension_dir} label="Copy path" />
             </div>
+            <code className="selectable mt-2 block truncate text-[12px] text-fg-subtle">
+              {info.extension_dir}
+            </code>
           </>
         ) : (
           <span>The extension folder was not found in this build.</span>

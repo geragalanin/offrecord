@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use offrecord_capture::apps::{self, CallApp};
 use offrecord_capture::detect::{Action, Detector, Observation, Timing};
-use offrecord_capture::recorder::{AudioCodec, Levels};
+use offrecord_capture::recorder::AudioCodec;
 use offrecord_capture::{CallRecording, Permission, PermissionKind, StartOptions};
 use offrecord_core::config::Config;
 use offrecord_core::staging::{SessionState, list_sessions};
@@ -33,6 +33,8 @@ const POLL: Duration = Duration::from_secs(1);
 const SAVED_FOR: Duration = Duration::from_secs(8);
 /// How long an error stays on screen without an answer.
 const ERROR_FOR: Duration = Duration::from_secs(30);
+/// How long a problem with a recording that started stays on screen.
+const NOTICE_FOR: Duration = Duration::from_secs(8);
 
 // ---------- what the prompt window shows ----------
 
@@ -67,6 +69,8 @@ pub enum CallUi {
     Starting {
         app: AppView,
     },
+    /// Recording. Nothing on screen: the menu bar shows the time (and has
+    /// Stop), so the call app stays uncovered.
     Recording {
         app: AppView,
         started_at_ms: i64,
@@ -78,6 +82,16 @@ pub enum CallUi {
         video: bool,
         /// Why there is no video although Settings asks for it.
         video_note: Option<String>,
+    },
+    /// A recording started without something Settings asks for (the
+    /// microphone, video), for a few seconds.
+    Notice {
+        app: AppView,
+        /// "Recording Teams without video".
+        title: String,
+        /// What fixes it.
+        message: String,
+        permission: Option<PermissionKind>,
     },
     Saved {
         app: AppView,
@@ -96,12 +110,11 @@ impl CallUi {
     /// Window size in points.
     fn size(&self) -> Option<(f64, f64)> {
         match self {
-            Self::Hidden => None,
+            Self::Hidden | Self::Recording { .. } => None,
             Self::Prompt { .. } | Self::Error { .. } => Some((360.0, 128.0)),
             Self::Saved { .. } => Some((380.0, 48.0)),
-            Self::Offer { .. } | Self::Starting { .. } | Self::Recording { .. } => {
-                Some((340.0, 48.0))
-            }
+            Self::Notice { .. } => Some((380.0, 64.0)),
+            Self::Offer { .. } | Self::Starting { .. } => Some((340.0, 48.0)),
         }
     }
 
@@ -109,10 +122,7 @@ impl CallUi {
     fn compact(&self) -> bool {
         matches!(
             self,
-            Self::Offer { .. }
-                | Self::Starting { .. }
-                | Self::Recording { .. }
-                | Self::Saved { .. }
+            Self::Offer { .. } | Self::Starting { .. } | Self::Notice { .. } | Self::Saved { .. }
         )
     }
 }
@@ -480,10 +490,12 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
     // sends the user to System Settings and wants a restart): the call is
     // recorded as audio and the indicator says how to turn video on.
     let mut video_note = None;
+    let mut video_permission = false;
     let video_encoder = if !config.calls.record_video {
         None
     } else if offrecord_capture::permission(PermissionKind::ScreenRecording) != Permission::Granted
     {
+        video_permission = true;
         video_note = Some(
             "No video: allow Screen Recording for Offrecord, then restart it (Settings → Calls)."
                 .to_string(),
@@ -522,16 +534,55 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
             if record_mic && rec.mic().is_none() {
                 mic_note = Some("Your mic isn't recorded: no microphone found.".into());
             }
-            let view = app_view(&mut inner, call_app);
-            inner.ui = CallUi::Recording {
-                app: view,
-                started_at_ms: now_ms(),
-                mic: rec.mic().map(str::to_string),
-                mic_note: mic_note.clone(),
-                video: rec.video(),
-                video_note: video_note.or_else(|| rec.video_note().map(str::to_string)),
+            // Missing something Settings asks for: say so for a moment.
+            let no_mic = config.calls.record_mic && rec.mic().is_none();
+            let no_video = config.calls.record_video && !rec.video();
+            let fix = if no_mic && !record_mic {
+                Some((
+                    "Allow Offrecord under Privacy & Security → Microphone.".to_string(),
+                    Some(PermissionKind::Microphone),
+                ))
+            } else if no_mic {
+                Some(("No microphone was found.".to_string(), None))
+            } else if no_video && video_permission {
+                Some((
+                    "Allow Screen Recording, then restart Offrecord after the call.".to_string(),
+                    Some(PermissionKind::ScreenRecording),
+                ))
+            } else if no_video {
+                let note = video_note.as_deref().or(rec.video_note()).unwrap_or("");
+                Some((note.trim_start_matches("No video: ").to_string(), None))
+            } else {
+                None
             };
-            inner.recording_started_ms = now_ms();
+            let view = app_view(&mut inner, call_app);
+            let started_at_ms = now_ms();
+            inner.ui = match fix {
+                Some((message, permission)) => {
+                    let what = match (no_mic, no_video) {
+                        (true, true) => "your mic and video",
+                        (true, false) => "your mic",
+                        _ => "video",
+                    };
+                    inner.hide_at = Some(Instant::now() + NOTICE_FOR);
+                    CallUi::Notice {
+                        title: format!("Recording {} without {what}", call_app.short_name),
+                        app: view,
+                        message,
+                        permission,
+                    }
+                }
+                None => CallUi::Recording {
+                    app: view,
+                    started_at_ms,
+                    mic: rec.mic().map(str::to_string),
+                    mic_note: mic_note.clone(),
+                    video: rec.video(),
+                    video_note: video_note.or_else(|| rec.video_note().map(str::to_string)),
+                },
+            };
+            crate::tray::set_recording(app, Some(started_at_ms));
+            inner.recording_started_ms = started_at_ms;
             inner.mic_note = mic_note;
             inner.recording_app = Some(call_app.id);
             inner.recording = Some(rec);
@@ -600,6 +651,7 @@ fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
         present(app, &mut inner);
         (rec, call_app)
     };
+    crate::tray::set_recording(app, None);
     match rec.stop(reason) {
         Ok(dir) => {
             tracing::info!(app = call_app.id, dir = %dir.display(), reason, "call recording stopped")
@@ -687,18 +739,6 @@ fn tick(app: &AppHandle, tick_no: u64) {
         && let Some(rec) = inner.recording.as_mut()
     {
         failed = rec.maintain();
-    }
-    if let Some(rec) = &inner.recording {
-        let Levels {
-            mic,
-            remote,
-            seconds,
-        } = rec.levels();
-        let _ = app.emit_to(
-            WINDOW,
-            "call-levels",
-            serde_json::json!({ "mic": mic, "remote": remote, "seconds": seconds }),
-        );
     }
     if inner.hide_at.is_some_and(|t| Instant::now() >= t) {
         inner.hide_at = None;
@@ -824,12 +864,16 @@ pub fn call_stop(app: AppHandle) {
     std::thread::spawn(move || stop_recording(&app, "user", true));
 }
 
-/// Closes an error or "Saved" message.
+/// Closes an error, a notice or the "Saved" message.
 #[tauri::command(async)]
 pub fn call_close(app: AppHandle) {
     let calls = app.state::<Calls>();
     let mut inner = calls.lock();
-    if matches!(inner.ui, CallUi::Error { .. } | CallUi::Saved { .. }) {
+    if matches!(
+        inner.ui,
+        CallUi::Error { .. } | CallUi::Notice { .. } | CallUi::Saved { .. }
+    ) {
+        inner.hide_at = None;
         inner.ui = CallUi::Hidden;
         present(&app, &mut inner);
         return_focus(&app, &inner);

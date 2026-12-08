@@ -348,7 +348,7 @@ const teams: CallAppView = {
   icon: null,
 };
 
-/** Preview a call window state with `prompt.html?ui=prompt|recording|starting|saved|error`. */
+/** Preview a call window state with `prompt.html?ui=prompt|starting|notice|saved|error`. */
 function callUi(): CallUi {
   const mode = new URLSearchParams(location.search).get("ui") ?? "prompt";
   switch (mode) {
@@ -364,6 +364,14 @@ function callUi(): CallUi {
       };
     case "starting":
       return { mode, app: teams };
+    case "notice":
+      return {
+        mode,
+        app: teams,
+        title: "Recording Teams without video",
+        message: "Allow Screen Recording, then restart Offrecord after the call.",
+        permission: "screen_recording",
+      };
     case "saved":
       return { mode, app: teams, needs_key: new URLSearchParams(location.search).has("key") };
     case "error":

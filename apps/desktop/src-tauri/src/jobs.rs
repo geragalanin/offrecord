@@ -182,10 +182,19 @@ pub fn spawn_staging_watcher(app: AppHandle) {
             let Ok(sessions) = list_sessions(&paths::staging_dir()) else {
                 continue;
             };
-            let recording = sessions.iter().any(|s| s.state == SessionState::Recording);
+            let live: Vec<_> = sessions
+                .iter()
+                .filter(|s| s.state == SessionState::Recording)
+                .collect();
+            let recording = !live.is_empty();
             if recording != last_recording {
                 last_recording = recording;
-                crate::tray::set_recording(&app, recording);
+                let since = live
+                    .iter()
+                    .filter_map(|s| s.session.as_ref().map(|f| f.info.started_at_ms))
+                    .min()
+                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                crate::tray::set_recording(&app, recording.then_some(since));
             }
             // The library shows staged sessions as cards until they are
             // saved, so it hears about every change.

@@ -1,6 +1,7 @@
 import { Bot, ChartColumn, FileUp, Library, Settings, Video } from "lucide-react";
 import type { ReactNode } from "react";
-import type { MeetingCard } from "../lib/api";
+import type { AppInfo, MeetingCard } from "../lib/api";
+import { sourceLabel } from "../lib/format";
 import type { Router } from "../lib/route";
 import { clsx } from "./ui";
 
@@ -33,6 +34,16 @@ function Item({
   );
 }
 
+/** "Recording Microsoft Teams…" while something records, else null. */
+export function recordingLabel(info: AppInfo): string | null {
+  if (!info.recording) return null;
+  const live = info.pending_recordings.find((p) => p.state === "recording");
+  const name = live ? sourceLabel("recorded", live.platform) : null;
+  return name && name !== "Recorded" && live?.platform !== "browser-tab"
+    ? `Recording ${name}…`
+    : "Recording a call…";
+}
+
 export function Sidebar({
   router,
   meetings,
@@ -40,7 +51,8 @@ export function Sidebar({
 }: {
   router: Router;
   meetings: MeetingCard[];
-  recording: boolean;
+  /** What is being recorded (`recordingLabel`), if anything. */
+  recording: string | null;
 }) {
   const { route, go } = router;
   const filter = route.view === "library" ? route.filter : null;
@@ -84,7 +96,7 @@ export function Sidebar({
       {recording ? (
         <div className="mx-3 mb-3 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[12px]">
           <span className="h-2 w-2 animate-pulse rounded-full bg-record" />
-          Recording a call…
+          {recording}
         </div>
       ) : null}
 

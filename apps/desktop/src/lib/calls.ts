@@ -36,6 +36,13 @@ export type CallUi =
       video: boolean;
       video_note: string | null;
     }
+  | {
+      mode: "notice";
+      app: CallAppView;
+      title: string;
+      message: string;
+      permission: PermissionKind | null;
+    }
   | { mode: "saved"; app: CallAppView; needs_key: boolean }
   | {
       mode: "error";
@@ -43,12 +50,6 @@ export type CallUi =
       message: string;
       permission: PermissionKind | null;
     };
-
-export interface CallLevels {
-  mic: number;
-  remote: number;
-  seconds: number;
-}
 
 export interface CallAppStatus {
   id: string;

@@ -44,6 +44,6 @@ nothing.
 ## Recording consent
 
 Recording laws differ by country and state; many require consent from everyone
-on the call. Offrecord always shows a recording indicator on the Meet or Teams page, and a
-floating indicator while it records a desktop call app. You
+on the call. Offrecord always shows a recording indicator on the Meet or Teams page, and the
+recording time in the menu bar while it records a desktop call app. You
 are responsible for informing participants and obtaining consent where required.

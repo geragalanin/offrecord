@@ -3,6 +3,7 @@
 //! and removes the Dock icon; the menu bar icon brings it back.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -20,7 +21,8 @@ pub struct TrayItems {
     /// Records or stops a call in a desktop app (see `calls.rs`).
     call: MenuItem<Wry>,
     login: CheckMenuItem<Wry>,
-    recording: Mutex<bool>,
+    /// When the ongoing recording started (ms since the epoch).
+    recording: Mutex<Option<i64>>,
 }
 
 /// Payload of the `tray-action` event handled by the UI.
@@ -120,22 +122,69 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         status,
         call,
         login,
-        recording: Mutex::new(false),
+        recording: Mutex::new(None),
     });
+    spawn_clock(app.clone());
     Ok(())
 }
 
-/// Reflects an ongoing recording in the menu bar icon and menu.
-pub fn set_recording(app: &AppHandle, recording: bool) {
+/// `12:34`, `1:02:03`.
+fn clock(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// While recording, the time runs next to the menu bar icon (and in the
+/// menu): that is the recording indicator, nothing covers the call.
+fn spawn_clock(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut shown = false;
+        loop {
+            tick.tick().await;
+            let Some(items) = app.try_state::<TrayItems>() else {
+                continue;
+            };
+            let since = *items.recording.lock().expect("tray lock");
+            let Some(tray) = app.tray_by_id(TRAY_ID) else {
+                continue;
+            };
+            match since {
+                Some(t) => {
+                    let time = clock(chrono::Utc::now().timestamp_millis() - t);
+                    let _ = tray.set_title(Some(&time));
+                    let _ = items.status.set_text(format!("Recording · {time}"));
+                    shown = true;
+                }
+                None if shown => {
+                    let _ = tray.set_title(None::<&str>);
+                    shown = false;
+                }
+                None => {}
+            }
+        }
+    });
+}
+
+/// Reflects an ongoing recording (started at `since_ms`) in the menu bar:
+/// the red-dot icon and the running time next to it.
+pub fn set_recording(app: &AppHandle, since_ms: Option<i64>) {
     let Some(items) = app.try_state::<TrayItems>() else {
         return;
     };
+    let recording = since_ms.is_some();
     {
         let mut current = items.recording.lock().expect("tray lock");
-        if *current == recording {
+        let was = current.is_some();
+        *current = since_ms;
+        if was == recording {
             return;
         }
-        *current = recording;
     }
     let _ = items.status.set_text(if recording {
         "Recording…"

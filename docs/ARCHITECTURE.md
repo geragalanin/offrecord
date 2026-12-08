@@ -125,8 +125,10 @@ listed in `offrecord_capture::apps` and work the same way).
    ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It stays
    until answered or the call ends (`calls.shrink_prompt` shrinks it to a
    small Record pill after 20 s instead). During a call the menu bar menu and
-   Settings → Calls can start a recording too. After **Record** it turns into
-   a small, draggable recording indicator with **Stop**.
+   Settings → Calls can start a recording too. After **Record** the window
+   goes away: nothing covers the call while it records. The menu bar icon
+   turns red with the recording time next to it, and its menu has **Stop**.
+   Only a problem (no microphone, no video) shows for a few seconds.
 3. **Capture.** A Core Audio process tap (`CATapDescription`, stereo mixdown of
    all the app's processes, private, unmuted) inside a private tap-only
    aggregate device records what the call app plays: everyone else. A HAL
@@ -166,8 +168,8 @@ The call app's mute state is not read, so the microphone is recorded for the
 whole call (the prompt and Settings say so); **Settings → Calls → Record my
 microphone** turns it off. Permissions: System Audio Recording (taps),
 Microphone, and Screen Recording for video; Settings → Calls shows their status and opens the right System
-Settings pane. Without Screen Recording the call is recorded as audio and the
-indicator says why.
+Settings pane. Without Screen Recording the call is recorded as audio and a
+short notice says why when the recording starts.
 
 All macOS code (Core Audio, AVFoundation, AppKit through `objc2`) is in
 `crates/offrecord-capture/src/macos/`, the only place in the workspace where

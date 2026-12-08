@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Upload } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Sidebar } from "./components/Sidebar";
+import { recordingLabel, Sidebar } from "./components/Sidebar";
 import { Notice, Spinner } from "./components/ui";
 import { api, errorText } from "./lib/api";
 import { useAppInfo, useLibraryEvents, useMeetings } from "./lib/data";
@@ -86,7 +86,7 @@ export function App() {
   const { route } = router;
   return (
     <div className="flex h-full">
-      <Sidebar router={router} meetings={meetings} recording={info.recording} />
+      <Sidebar router={router} meetings={meetings} recording={recordingLabel(info)} />
       <main className="relative min-w-0 flex-1">
         {route.view === "library" ? (
           <LibraryView router={router} meetings={meetings} info={info} filter={route.filter} />

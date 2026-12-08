@@ -1,33 +1,7 @@
-import { listen } from "@tauri-apps/api/event";
-import { AlertCircle, Check, Mic, MicOff, Phone, Square, Video, VideoOff, X } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { AlertCircle, Check, Phone, X } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { clsx, Spinner } from "../components/ui";
-import {
-  type CallAppView,
-  type CallLevels,
-  type CallUi,
-  callsApi,
-  type PermissionKind,
-} from "../lib/calls";
-
-/** Seconds as m:ss or h:mm:ss. */
-function clock(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const ss = String(s % 60).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
-}
-
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(t);
-  }, [active]);
-  return now;
-}
+import { type CallAppView, type CallUi, callsApi, type PermissionKind } from "../lib/calls";
 
 function AppIcon({ app, size = 36 }: { app: CallAppView | null; size?: number }) {
   if (app?.icon) {
@@ -169,99 +143,40 @@ function Pill({ children }: { children: ReactNode }) {
   );
 }
 
-/** A status icon in the indicator; clickable when it can fix something. */
-function IconButton({
-  title,
-  tone,
-  onClick,
-  children,
-}: {
-  title: string;
-  tone: "fg" | "subtle" | "muted" | "danger";
-  onClick?: () => void;
-  children: ReactNode;
-}) {
-  const color = {
-    fg: "text-fg",
-    subtle: "text-fg-subtle",
-    muted: "text-fg-subtle opacity-60",
-    danger: "text-danger",
-  }[tone];
+/**
+ * A recording that started without something Settings asks for (the
+ * microphone, video). Shown for a few seconds; the recording itself shows
+ * only in the menu bar.
+ */
+function Notice({ ui }: { ui: Extract<CallUi, { mode: "notice" }> }) {
   return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      disabled={!onClick}
-      onClick={onClick}
-      className={clsx(
-        "flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
-        color,
-        onClick ? "hover:bg-subtle" : "cursor-default",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-function Recording({ ui }: { ui: Extract<CallUi, { mode: "recording" }> }) {
-  const now = useNow(true);
-  const [levels, setLevels] = useState<CallLevels | null>(null);
-  const [stopping, setStopping] = useState(false);
-  useEffect(() => {
-    const un = listen<CallLevels>("call-levels", (e) => setLevels(e.payload));
-    return () => {
-      void un.then((f) => f());
-    };
-  }, []);
-  const speaking = (levels?.mic ?? 0) > 0.04;
-  const micTitle = ui.mic ? `Recording ${ui.mic}` : (ui.mic_note ?? "Microphone not recorded");
-  return (
-    <Pill>
-      <span data-tauri-drag-region className="relative flex h-2.5 w-2.5 shrink-0">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-record opacity-40" />
-        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-record" />
-      </span>
-      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-baseline gap-1.5">
-        <span data-tauri-drag-region className="truncate text-[12px] font-medium">
-          Recording {ui.app.short_name}
-        </span>
-        <span data-tauri-drag-region className="tabular shrink-0 text-[12px] text-fg-muted">
-          {clock((now - ui.started_at_ms) / 1000)}
-        </span>
+    <Card className="cursor-default">
+      <div data-tauri-drag-region className="flex h-full items-center gap-3 pr-2 pl-3.5">
+        <span data-tauri-drag-region className="h-2.5 w-2.5 shrink-0 rounded-full bg-record" />
+        <div data-tauri-drag-region className="min-w-0 flex-1">
+          <div data-tauri-drag-region className="truncate text-[12px] font-semibold leading-4">
+            {ui.title}
+          </div>
+          <div data-tauri-drag-region className="line-clamp-2 text-[12px] leading-4 text-fg-muted">
+            {ui.message}
+          </div>
+        </div>
+        {ui.permission ? (
+          <button
+            type="button"
+            title={`Privacy & Security → ${PERMISSION_NAMES[ui.permission]}`}
+            onClick={() => {
+              if (ui.permission) void callsApi.openSettings(ui.permission);
+              void callsApi.close();
+            }}
+            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border px-2 text-[12px] font-medium hover:bg-subtle"
+          >
+            Open Settings
+          </button>
+        ) : null}
+        <CloseButton label="Close" onClick={() => void callsApi.close()} />
       </div>
-      <IconButton
-        title={micTitle}
-        tone={!ui.mic ? "danger" : speaking ? "fg" : "subtle"}
-        onClick={ui.mic ? undefined : () => void callsApi.openSettings("microphone")}
-      >
-        {ui.mic ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-      </IconButton>
-      <IconButton
-        title={ui.video ? "Recording the call window" : (ui.video_note ?? "Video is off")}
-        tone={ui.video ? "subtle" : "muted"}
-        onClick={
-          ui.video || !ui.video_note?.includes("Screen Recording")
-            ? undefined
-            : () => void callsApi.openSettings("screen_recording")
-        }
-      >
-        {ui.video ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
-      </IconButton>
-      <button
-        type="button"
-        disabled={stopping}
-        onClick={() => {
-          setStopping(true);
-          void callsApi.stop();
-        }}
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border px-2 text-[12px] font-medium hover:bg-subtle disabled:opacity-50"
-      >
-        <Square className="h-3 w-3 fill-current" />
-        Stop
-      </button>
-    </Pill>
+    </Card>
   );
 }
 
@@ -343,8 +258,10 @@ export function CallWindow({ ui }: { ui: CallUi }) {
           </div>
         </Pill>
       );
+    case "notice":
+      return <Notice ui={ui} />;
     case "recording":
-      return <Recording ui={ui} />;
+      return null;
     case "saved":
       return (
         <Pill>

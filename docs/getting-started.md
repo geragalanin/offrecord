@@ -92,8 +92,10 @@ its window keeps it in the menu bar.
    now (Screen Recording excepted: that call is recorded as audio). No API
    key yet? The recording is saved anyway, and the message at the end of the
    call links to Settings → API keys.
-3. A small indicator shows the recording time; drag it anywhere. Recording
-   stops when the call ends, or press **Stop** (also in the menu bar menu).
+3. Nothing covers the call while it records: the Offrecord icon in the menu
+   bar turns red and shows the recording time. Recording stops when the call
+   ends, or choose **Stop Recording Teams Call** in that menu. If your
+   microphone or video can't be recorded, a short message says why.
 
 During a call the menu bar menu also offers **Record Teams Call**. Prefer a
 less visible prompt? **Settings → Calls → Shrink the prompt after 20

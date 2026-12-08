@@ -369,6 +369,25 @@ permissions and the keychain keeps trusting it (see API keys above).
   asking Finder needs another entitlement and an "Offrecord wants to control
   Finder" prompt. `scripts/sign-dev-app.sh` signs test builds the same way,
   so they are allowed exactly what a release is.
+- **The disk image** is laid out by dmgbuild (`scripts/dmg/`): the app on
+  the left, an Applications shortcut on the right, an arrow and "Drag
+  Offrecord to Applications" on a flat background drawn in code
+  (`background.swift`), and the app's icon on the mounted disk. dmgbuild
+  writes the window's settings into the image itself; the bundler's own disk
+  image arranges its window through Finder scripting, which CI skips, so it
+  came out as a bare folder. dmgbuild runs without the secrets in its
+  environment and with the signing keychain locked; the script checks the
+  app inside the image, then signs, notarizes and staples the image. In CI
+  the certificate sits in a keychain of the script's own for that time, so
+  both the bundler and codesign can sign with it.
+- **Move to Applications.** Opened straight from the disk image, or from the
+  read-only copy macOS makes of a fresh download (App Translocation),
+  Offrecord can't update itself and is gone with the disk. At launch from
+  such a place it offers to move itself to Applications
+  (`src-tauri/src/applications.rs`): it copies itself there (the copy
+  already there goes to the Trash, as with Finder's Replace), drops the
+  quarantine flag the user already went past, quits, opens the new copy and
+  ejects the disk image.
 - **Secrets apart from the build.** The workflow compiles in one step and
   signs in the next, so dependencies' build scripts never see the keys. Before
   uploading, the release script checks that every executable has the hardened

@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod applications;
 mod calls;
 mod commands;
 mod jobs;
@@ -130,6 +132,9 @@ pub fn run() {
             } else {
                 tray::hide_main(app.handle());
             }
+            // Opened straight from the disk image: offer to move to Applications.
+            #[cfg(target_os = "macos")]
+            applications::offer_move(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {

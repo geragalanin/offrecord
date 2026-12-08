@@ -5,8 +5,10 @@
 Download `Offrecord_<version>_universal.dmg` from the
 [releases page](https://github.com/geragalanin/offrecord/releases/latest) (or
 build it, see [development.md](development.md#building-from-source)), open it
-and drag Offrecord to Applications. Releases are signed and notarized by
-Apple, so macOS opens them without a warning.
+and drag Offrecord onto the Applications folder next to it. Releases are
+signed and notarized by Apple, so macOS opens them without a warning. If you
+open Offrecord straight from the disk image, it offers to move itself to
+Applications, where it can update itself.
 
 Offrecord needs ffmpeg for now: `brew install ffmpeg`.
 

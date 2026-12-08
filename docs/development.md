@@ -110,6 +110,14 @@ the disk image, checks the result and uploads to a **draft** release:
 
 Compiling runs without secrets; only the signing step gets them.
 
+The disk image's window is laid out by dmgbuild from `scripts/dmg/`:
+`settings.py` (window size, icon positions) and the background, which
+`background.swift` draws. Change them together, then run
+`swift scripts/dmg/background.swift` and commit the two pictures it writes.
+To build a release on a Mac you also need Python 3.11 or later as
+`python3` (the script sets up dmgbuild on its first run) and `minisign`, and
+no disk image named Offrecord mounted.
+
 ### Setting up releases (once)
 
 Releases build in a private repository too, but GitHub serves release files

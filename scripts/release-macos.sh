@@ -2,7 +2,8 @@
 # Builds a signed and notarized universal release of Offrecord for macOS and
 # collects what goes on GitHub Releases in target/release-assets/:
 #
-#   Offrecord_<version>_universal.dmg              notarized, ticket stapled
+#   Offrecord_<version>_universal.dmg              notarized, ticket stapled,
+#                                                  laid out by scripts/dmg/
 #   Offrecord_<version>_universal.app.tar.gz       update archive
 #   Offrecord_<version>_universal.app.tar.gz.sig   its updater signature
 #   latest.json                                    what installed apps read
@@ -29,6 +30,8 @@
 #   TAURI_SIGNING_PRIVATE_KEY     the updater private key (contents or path)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 #   GITHUB_REPOSITORY             owner/name for download URLs (set in CI)
+#
+# Needs Python 3.11 or later as python3 (for dmgbuild) and minisign.
 set -euo pipefail
 
 phase="${1:-}"
@@ -43,6 +46,76 @@ repo="${GITHUB_REPOSITORY:-geragalanin/offrecord}"
 fail() {
   echo "error: $*" >&2
   exit 1
+}
+
+# What the package step sets up, taken down however the script ends.
+tmp=""
+keychain=""
+keychain_password=""
+mounted=""
+cleanup() {
+  if [[ -n "$mounted" ]]; then
+    hdiutil detach "$mounted" -quiet >/dev/null 2>&1 ||
+      hdiutil detach "$mounted" -force -quiet >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$keychain" ]]; then
+    security delete-keychain "$keychain" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$tmp" ]]; then
+    rm -rf "$tmp"
+  fi
+}
+trap cleanup EXIT
+
+# dmgbuild lays out the disk image's window (scripts/dmg/) by writing the
+# image's own Finder settings, without driving Finder. Pinned, in a Python
+# environment of its own, made on the first run and again when the pins
+# change. Wheels only: installing runs none of the packages' code.
+dmgbuild_packages="dmgbuild==2.0.0 ds_store==1.3.4 mac_alias==2.2.4"
+dmgbuild_env="${XDG_CACHE_HOME:-$HOME/Library/Caches}/offrecord-release/dmgbuild"
+ensure_dmgbuild() {
+  if "$dmgbuild_env/bin/python" -c 'import dmgbuild' >/dev/null 2>&1 &&
+    [[ "$(cat "$dmgbuild_env/.packages" 2>/dev/null)" == "$dmgbuild_packages" ]]; then
+    return 0
+  fi
+  python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
+    fail "dmgbuild needs Python 3.11 or later as python3 (brew install python)."
+  rm -rf "$dmgbuild_env"
+  python3 -m venv "$dmgbuild_env"
+  # shellcheck disable=SC2086 # one word per pinned package
+  "$dmgbuild_env/bin/pip" install --quiet --disable-pip-version-check --only-binary=:all: \
+    $dmgbuild_packages || fail "couldn't install $dmgbuild_packages."
+  printf '%s\n' "$dmgbuild_packages" >"$dmgbuild_env/.packages"
+}
+
+# CI hands the certificate over as a base64 .p12. A keychain of the
+# script's own holds it while the bundler signs the app and codesign signs
+# the disk image, and is deleted at the end. On a Mac the login keychain
+# already has it.
+use_certificate() {
+  [[ -n "${APPLE_CERTIFICATE:-}" ]] || return 0
+  [[ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]] || fail "APPLE_CERTIFICATE_PASSWORD is not set."
+  keychain="$tmp/signing.keychain-db"
+  keychain_password="$(uuidgen)"
+  security create-keychain -p "$keychain_password" "$keychain"
+  security set-keychain-settings -lut 21600 "$keychain"
+  security unlock-keychain -p "$keychain_password" "$keychain"
+  printf '%s' "$APPLE_CERTIFICATE" | base64 --decode >"$tmp/certificate.p12"
+  security import "$tmp/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" \
+    -T /usr/bin/codesign >/dev/null
+  rm -f "$tmp/certificate.p12"
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" \
+    "$keychain" >/dev/null
+  # Searched first, then the keychains searched before.
+  local searched=() line
+  while IFS= read -r line; do
+    line="${line//\"/}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -n "$line" ]] && searched+=("$line")
+  done < <(security list-keychains -d user)
+  security list-keychains -d user -s "$keychain" "${searched[@]}"
+  # The bundler would otherwise import the certificate a second time.
+  unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 }
 
 case "$phase" in
@@ -66,6 +139,7 @@ pubkey="$(jq -r '.plugins.updater.pubkey // ""' "$conf")"
 
 build() {
   rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
+  ensure_dmgbuild
   # Turns on the updater in this build (src-tauri/src/updates.rs).
   export OFFRECORD_UPDATES=1
   bun run --cwd apps/desktop tauri build --ci --target "$target" --no-bundle
@@ -106,22 +180,59 @@ package() {
   fi
   [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]] || fail "TAURI_SIGNING_PRIVATE_KEY is not set."
   command -v minisign >/dev/null || fail "minisign is not installed (brew install minisign)."
+  # dmgbuild mounts the new image under its volume's name while it writes the
+  # window's settings, which point at the picture inside it; with another
+  # "Offrecord" mounted, the new one would be "Offrecord 1".
+  local volume
+  for volume in /Volumes/Offrecord "/Volumes/Offrecord "[0-9]*; do
+    [[ ! -e "$volume" ]] || fail "'$volume' is mounted. Eject it first: the disk image is built under that name."
+  done
+  ensure_dmgbuild
+  tmp="$(mktemp -d)"
+  use_certificate
 
   # Signs the helpers and the app with the hardened runtime and
-  # Entitlements.plist, notarizes the app and staples the ticket, makes the
-  # update archive and its signature, and the disk image. CI=true makes the
-  # disk image the same everywhere: without it the bundler arranges the
-  # window through Finder scripting, which asks for Automation access.
+  # Entitlements.plist, notarizes the app and staples the ticket, and makes
+  # the update archive and its signature.
   rm -rf "$bundle_dir"
-  CI=true bun run --cwd apps/desktop tauri bundle --ci --target "$target" --bundles app,dmg \
+  bun run --cwd apps/desktop tauri bundle --ci --target "$target" --bundles app \
     --config '{"bundle":{"createUpdaterArtifacts":true}}'
 
   local app="$bundle_dir/macos/Offrecord.app"
   local archive="$bundle_dir/macos/Offrecord.app.tar.gz"
-  local dmgs=("$bundle_dir"/dmg/*.dmg)
-  local dmg="${dmgs[0]}"
-  [[ -d "$app" && -f "$archive" && -f "$archive.sig" && -f "$dmg" ]] ||
-    fail "the bundler did not produce the app, the update archive and the disk image."
+  local dmg="$bundle_dir/dmg/Offrecord_${version}_universal.dmg"
+  [[ -d "$app" && -f "$archive" && -f "$archive.sig" ]] ||
+    fail "the bundler did not produce the app, the update archive and its signature."
+
+  # The disk image: the notarized app next to an Applications shortcut, on
+  # scripts/dmg/background.png. dmgbuild gets neither the secrets in the
+  # environment nor an unlocked signing keychain.
+  mkdir -p "$(dirname "$dmg")"
+  if [[ -n "$keychain" ]]; then
+    security lock-keychain "$keychain"
+  fi
+  env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    "$dmgbuild_env/bin/dmgbuild" -s scripts/dmg/settings.py \
+    -D app="$app" \
+    -D background="$root/scripts/dmg/background.png" \
+    -D icon="$root/apps/desktop/src-tauri/icons/icon.icns" \
+    Offrecord "$dmg"
+  if [[ -n "$keychain" ]]; then
+    security unlock-keychain -p "$keychain_password" "$keychain"
+  fi
+  # dmgbuild copies the app with ditto and doesn't check how that went:
+  # check the copy inside before Apple sees it.
+  mounted="$tmp/mount"
+  mkdir -p "$mounted"
+  hdiutil attach -nobrowse -readonly -mountpoint "$mounted" "$dmg" >/dev/null
+  codesign --verify --deep --strict "$mounted/Offrecord.app" ||
+    fail "the app inside the disk image fails its signature check."
+  xcrun stapler validate "$mounted/Offrecord.app" >/dev/null ||
+    fail "the app inside the disk image lost its notarization ticket."
+  [[ -L "$mounted/Applications" ]] || fail "the disk image has no Applications shortcut."
+  hdiutil detach "$mounted" -quiet
+  mounted=""
+  codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$dmg"
 
   # The disk image is what people download: notarize it too and staple the
   # ticket, so Gatekeeper accepts it even offline.
@@ -164,8 +275,7 @@ package() {
 
   # Installed apps check updates against the public key in tauri.conf.json,
   # and only accept an archive signed for the version latest.json announces.
-  local tmp comment
-  tmp="$(mktemp -d)"
+  local comment
   printf '%s' "$pubkey" | base64 --decode >"$tmp/updater.pub"
   base64 --decode -i "$archive.sig" >"$tmp/archive.minisig"
   minisign -V -p "$tmp/updater.pub" -m "$archive" -x "$tmp/archive.minisig" >"$tmp/verified" 2>&1 ||
@@ -173,7 +283,6 @@ package() {
   comment="$(sed -n 's/^Trusted comment: //p' "$tmp/verified")"
   [[ $'\t'"$comment"$'\t' == *$'\t'"version:$version"$'\t'* ]] ||
     fail "the update signature is not bound to version $version."
-  rm -rf "$tmp"
 
   rm -rf "$out"
   mkdir -p "$out"

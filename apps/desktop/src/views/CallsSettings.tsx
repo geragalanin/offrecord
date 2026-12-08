@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, Phone } from "lucide-react";
+import { Check, ExternalLink, Phone, Square } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Field, Notice, Switch } from "../components/ui";
 import { errorText } from "../lib/api";
@@ -101,14 +101,18 @@ function AppRow({
   app,
   active,
   recording,
+  recordable,
   disabled,
   onToggle,
+  onRecord,
 }: {
   app: CallAppStatus;
   active: boolean;
   recording: boolean;
+  recordable: boolean;
   disabled: boolean;
   onToggle: (ask: boolean) => void;
+  onRecord: () => void;
 }) {
   const state = recording
     ? "Recording now"
@@ -134,6 +138,15 @@ function AppRow({
           </div>
         ) : null}
       </div>
+      {recording ? (
+        <Button size="sm" onClick={() => void callsApi.stop()}>
+          <Square className="h-3 w-3 fill-current" /> Stop
+        </Button>
+      ) : recordable ? (
+        <Button size="sm" onClick={onRecord}>
+          <span className="h-2 w-2 rounded-full bg-record" /> Record
+        </Button>
+      ) : null}
       <Switch
         checked={app.ask}
         disabled={disabled}
@@ -209,8 +222,16 @@ export function CallsSettings() {
                   app={app}
                   active={status.active.includes(app.id)}
                   recording={status.recording === app.id}
+                  recordable={status.recordable === app.id}
                   disabled={!status.detect}
                   onToggle={(ask) => patch({ app: [app.id, ask] })}
+                  onRecord={() => {
+                    setError(null);
+                    callsApi
+                      .record(app.id)
+                      .then(refresh)
+                      .catch((e) => setError(errorText(e)));
+                  }}
                 />
               ))}
             </div>

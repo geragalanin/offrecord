@@ -63,6 +63,8 @@ export interface CallsStatus {
   apps: CallAppStatus[];
   permissions: Record<PermissionKind, Permission>;
   recording: string | null;
+  /** App whose call is going on and can be recorded by hand. */
+  recordable: string | null;
   active: string[];
 }
 

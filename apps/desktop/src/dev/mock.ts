@@ -365,7 +365,8 @@ const callsStatus: CallsStatus = {
     screen_recording: "not_determined",
   },
   recording: null,
-  active: [],
+  recordable: "microsoft-teams",
+  active: ["microsoft-teams"],
 };
 
 export function install() {

@@ -702,6 +702,8 @@ pub struct CallsStatus {
     permissions: Permissions,
     /// App id being recorded right now.
     recording: Option<&'static str>,
+    /// App id whose call is going on and can be recorded by hand.
+    recordable: Option<&'static str>,
     /// Call apps using the microphone right now.
     active: Vec<&'static str>,
 }
@@ -737,6 +739,7 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
             screen_recording: offrecord_capture::permission(PermissionKind::ScreenRecording),
         },
         recording: inner.recording_app,
+        recordable: inner.detector.call_in_progress(),
         active: offrecord_capture::apps_using_mic(),
     }
 }

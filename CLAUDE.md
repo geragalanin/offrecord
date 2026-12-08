@@ -42,6 +42,31 @@ bun run test
 Run them on the Mac before every push: CI checks pull requests on Linux
 and Windows only, and macOS after a merge to main (or from Run workflow).
 
+## Pull requests and review comments
+
+A pull request is not ready, and is not reported as ready to merge, until
+its review comments are handled. Codex (`chatgpt-codex-connector[bot]`)
+reviews a pull request a few minutes after it is opened (it reacts with 👍
+when it has nothing to say); pushes do not trigger it again, a
+`@codex review` comment does. People review too.
+
+1. After opening or pushing to a PR, wait for CI and for the reviews, then
+   read every comment:
+   `gh api repos/geragalanin/offrecord/pulls/<n>/comments` (inline) and
+   `gh api repos/geragalanin/offrecord/pulls/<n>/reviews` (summaries).
+2. Check each claim before acting on it: reproduce it, run it against the
+   real service or a test. Reviewers are sometimes right for one case and
+   wrong for another.
+3. Fix what is real, with a test where one fits, run the checks above and
+   push.
+4. Reply on each thread: what was changed (commit) and how it was checked,
+   or why nothing changed, with the evidence. Then resolve the thread
+   (GraphQL `resolveReviewThread`; thread ids from
+   `pullRequest { reviewThreads { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } }`).
+5. After pushing fixes, ask Codex for another pass (`@codex review`) and
+   repeat until it has nothing left.
+6. Only then say the PR is ready, and say what was not verified.
+
 ## Patterns
 
 - **One staging format for every recorder.** The extension (through

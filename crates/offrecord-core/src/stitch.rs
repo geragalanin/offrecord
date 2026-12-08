@@ -42,7 +42,7 @@ pub fn stitch(parts: &[PartTranscript], tracks: Option<&Tracks<'_>>) -> Vec<Segm
     for (k, part) in parts.iter().enumerate() {
         let mut map: HashMap<String, String> = HashMap::new();
         // The user, recognized by the microphone in every part.
-        if let Some(local) = tracks.and_then(|t| loudest_on_mic(&part.segments, t)) {
+        for local in tracks.map_or_else(Vec::new, |t| user_labels(&part.segments, t)) {
             let joint = me.get_or_insert_with(&mut new_id).clone();
             map.insert(local, joint);
         }
@@ -107,13 +107,36 @@ fn drop_repeated_words(s: &mut Segment, covered_to: u64) -> bool {
     true
 }
 
-/// The label of a part that is mostly on the microphone (the user), if any.
-fn loudest_on_mic(segments: &[Segment], tracks: &Tracks<'_>) -> Option<String> {
-    attribution::mic_shares(segments, tracks)
+/// The labels of a part that are the user: of the voices heard mostly on
+/// the microphone, the one that talks the most, with fragments of it
+/// (diarizers split off a second here and there: a voice with under a
+/// twentieth of its talk time). Other voices on the microphone stay apart:
+/// people in the same room.
+fn user_labels(segments: &[Segment], tracks: &Tracks<'_>) -> Vec<String> {
+    let mut talk: HashMap<&str, u64> = HashMap::new();
+    for s in segments {
+        if let Some(label) = s.speaker.as_deref() {
+            *talk.entry(label).or_insert(0) += s.end_ms.saturating_sub(s.start_ms);
+        }
+    }
+    let mut on_mic: Vec<(String, u64)> = attribution::mic_shares(segments, tracks)
         .into_iter()
         .filter(|(_, share)| *share >= attribution::ME_THRESHOLD)
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(label, _)| label)
+        .map(|(label, _)| {
+            let ms = talk.get(label.as_str()).copied().unwrap_or(0);
+            (label, ms)
+        })
+        .collect();
+    on_mic.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let Some(most) = on_mic.first().map(|(_, ms)| *ms) else {
+        return Vec::new();
+    };
+    on_mic
+        .into_iter()
+        .enumerate()
+        .filter(|(i, (_, ms))| *i == 0 || ms * 20 < most)
+        .map(|(_, (label, _))| label)
+        .collect()
 }
 
 /// Pairs (label in `part`, label in `prev`) that talk at the same moments
@@ -276,6 +299,49 @@ mod tests {
         assert_eq!(who(&out, "me 1"), who(&out, "me 2"));
         assert_eq!(who(&out, "you 1"), who(&out, "you 2"));
         assert_ne!(who(&out, "me 1"), who(&out, "you 1"));
+    }
+
+    #[test]
+    fn the_user_is_the_mic_voice_that_talks_most_not_a_fragment() {
+        // A real call: in its last part the diarizer gave a 1 s scrap of the
+        // user's voice its own label ("A") next to the user's ("B"). The
+        // scrap is all microphone; the user's long label a little less.
+        let frames = (300_000 / FRAME_MS) as usize;
+        let mut mic = vec![0.0f32; frames];
+        let mut remote = vec![0.0f32; frames];
+        let set = |v: &mut Vec<f32>, a: u64, b: u64, x: f32| {
+            for f in &mut v[(a * 1000 / FRAME_MS) as usize..(b * 1000 / FRAME_MS) as usize] {
+                *f = x;
+            }
+        };
+        set(&mut mic, 0, 40, 0.3);
+        set(&mut remote, 41, 99, 0.3);
+        set(&mut mic, 110, 111, 0.3);
+        set(&mut mic, 120, 200, 0.3);
+        set(&mut remote, 120, 200, 0.05);
+        set(&mut remote, 210, 290, 0.3);
+        let tracks = Tracks {
+            mic: &mic,
+            remote: &remote,
+        };
+        let p1 = part(
+            0,
+            160,
+            vec![seg(0, 40, "A", "me 1"), seg(41, 99, "B", "you 1")],
+        );
+        let p2 = part(
+            100,
+            300,
+            vec![
+                seg(110, 111, "A", "scrap"),
+                seg(120, 200, "B", "me 2"),
+                seg(210, 290, "C", "you 2"),
+            ],
+        );
+        let out = stitch(&[p1, p2], Some(&tracks));
+        assert_eq!(who(&out, "me 1"), who(&out, "me 2"));
+        assert_eq!(who(&out, "me 1"), who(&out, "scrap"));
+        assert_ne!(who(&out, "me 1"), who(&out, "you 2"));
     }
 
     #[test]

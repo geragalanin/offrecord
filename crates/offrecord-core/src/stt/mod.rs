@@ -1,6 +1,7 @@
 //! Speech-to-text providers behind one interface.
 
 mod openai;
+mod openrouter;
 mod xai;
 
 use std::collections::HashMap;
@@ -50,7 +51,11 @@ impl SttError {
             return false;
         };
         let m = message.to_lowercase();
-        *status == 413
+        // 408/504/524: the provider ran out of time on it (OpenRouter's
+        // upstreams give up after 60 s).
+        matches!(*status, 408 | 413 | 504 | 524)
+            || m.contains("timed out")
+            || m.contains("timeout")
             || (*status == 400
                 && [
                     "longer than",
@@ -97,6 +102,7 @@ pub struct SttResult {
 pub enum Transcriber {
     Xai(xai::Client),
     OpenAi(openai::Client),
+    OpenRouter(openrouter::Client),
 }
 
 impl Transcriber {
@@ -115,6 +121,9 @@ impl Transcriber {
             "openai" => Ok(Self::OpenAi(openai::Client::new(
                 http, base_url, api_key, model,
             ))),
+            "openrouter" => Ok(Self::OpenRouter(openrouter::Client::new(
+                http, base_url, api_key, model,
+            ))),
             other => Err(SttError::Unsupported(other.to_string())),
         }
     }
@@ -131,6 +140,11 @@ impl Transcriber {
                 max_upload_bytes: 24 * 1024 * 1024,
                 max_duration_ms: c.max_duration_ms(),
             },
+            Self::OpenRouter(c) => Capabilities {
+                diarization: c.diarizes(),
+                max_upload_bytes: 24 * 1024 * 1024,
+                max_duration_ms: c.max_duration_ms(),
+            },
         }
     }
 
@@ -138,6 +152,7 @@ impl Transcriber {
         match self {
             Self::Xai(c) => c.transcribe(audio, req).await,
             Self::OpenAi(c) => c.transcribe(audio, req).await,
+            Self::OpenRouter(c) => c.transcribe(audio, req).await,
         }
     }
 }

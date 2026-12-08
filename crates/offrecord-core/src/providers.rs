@@ -113,8 +113,12 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec {
         id: "openrouter",
         name: "OpenRouter",
-        stt_models: &[],
-        stt_usd_per_hour: None,
+        // Fast, labels speakers, 90+ languages. Deepgram Nova-3 returned one
+        // speaker for two clearly different voices through OpenRouter, and
+        // NVIDIA Nemotron diarizes on only one of its endpoints.
+        stt_models: &["elevenlabs/scribe-v2"],
+        // Scribe v2's price; the others are within a few cents per hour.
+        stt_usd_per_hour: Some(0.22),
         llm_models: &["openrouter/auto"],
         llm_api: Some(LlmApi::OpenAiCompatible),
         base_url: "https://openrouter.ai/api/v1",
@@ -146,7 +150,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
 ];
 
 /// Auto order for transcription (best first).
-pub const STT_ORDER: &[&str] = &["xai", "openai"];
+pub const STT_ORDER: &[&str] = &["xai", "openai", "openrouter"];
 /// Auto order for notes (best first). Local servers are used only when chosen.
 pub const LLM_ORDER: &[&str] = &["anthropic", "openai", "xai", "gemini", "openrouter"];
 
@@ -158,7 +162,9 @@ pub fn spec(id: &str) -> Option<&'static ProviderSpec> {
 pub enum ResolveError {
     #[error("unknown provider `{0}`")]
     Unknown(String),
-    #[error("{0} does not transcribe audio; add an OpenAI or xAI key for transcription")]
+    #[error(
+        "{0} does not transcribe audio; add an xAI, OpenAI or OpenRouter key for transcription"
+    )]
     NoStt(String),
     #[error("{0} has no language model for notes")]
     NoLlm(String),
@@ -166,7 +172,7 @@ pub enum ResolveError {
     MissingKey(String),
     #[error("choose a model for {0}")]
     NoModel(String),
-    #[error("add an OpenAI or xAI API key to transcribe meetings")]
+    #[error("add an xAI, OpenAI or OpenRouter API key to transcribe meetings")]
     NoSttProvider,
     #[error(
         "add an API key for notes (Anthropic, OpenAI, xAI, Gemini or OpenRouter) or set up a local model"

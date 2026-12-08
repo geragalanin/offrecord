@@ -310,11 +310,12 @@ async fn main() -> Result<()> {
             };
             for d in dirs {
                 print!("{} … ", d.display());
-                match offrecord_core::notes::summarize_meeting(&d, &config, template.as_deref())
-                    .await
-                {
-                    Ok((n, record)) => {
-                        offrecord_core::usage::append(&[record])?;
+                let (result, records) =
+                    offrecord_core::notes::summarize_meeting(&d, &config, template.as_deref())
+                        .await;
+                offrecord_core::usage::append(&records)?;
+                match result {
+                    Ok(n) => {
                         reindex_one(&d)?;
                         println!("done: {}", n.title);
                     }

@@ -14,7 +14,8 @@ Only when processing is enabled, and only to the providers you configure with
 your own API keys:
 
 - **Speech-to-text:** the meeting audio is sent to the selected provider
-  (for example xAI or OpenAI).
+  (for example xAI, OpenAI, or OpenRouter, which passes it to the model's own
+  provider such as ElevenLabs or Deepgram).
 - **Notes:** the transcript is sent to the selected language model provider
   (for example Anthropic, OpenAI, xAI, Gemini, OpenRouter) or to a local model
   (Ollama, LM Studio), in which case nothing leaves your computer.

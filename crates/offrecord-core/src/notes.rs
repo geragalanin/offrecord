@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::index::SUMMARY_MD;
 use crate::llm::{JsonRequest, LlmClient, LlmError};
 use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
-use crate::pricing;
+use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, llm_candidates};
 use crate::templates::{self, DEFAULT_TEMPLATE, Template};
 use crate::transcript::{Transcript, format_timestamp, speaker_name};
@@ -39,6 +39,9 @@ pub enum NotesError {
     Shape(String),
     #[error("every notes provider failed: {0}")]
     AllFailed(String),
+    /// The model answered with every field empty, twice.
+    #[error("the model returned empty notes")]
+    Empty,
 }
 
 impl NotesError {
@@ -46,7 +49,7 @@ impl NotesError {
     pub fn should_failover(&self) -> bool {
         match self {
             Self::Llm(e) => e.should_failover(),
-            Self::Shape(_) | Self::Secrets(_) => true,
+            Self::Shape(_) | Self::Secrets(_) | Self::Empty => true,
             _ => false,
         }
     }
@@ -69,6 +72,16 @@ pub struct Notes {
     pub overview: String,
     pub notes_markdown: String,
     pub action_items: Vec<ActionItem>,
+}
+
+impl Notes {
+    /// Nothing written (a model's empty answer).
+    pub fn is_empty(&self) -> bool {
+        self.title.trim().is_empty()
+            && self.overview.trim().is_empty()
+            && self.notes_markdown.trim().is_empty()
+            && self.action_items.is_empty()
+    }
 }
 
 const SYSTEM: &str = "You write meeting notes for Offrecord, a meeting recorder.\n\
@@ -204,23 +217,41 @@ fn has_key(provider: &str) -> bool {
     secrets::has_api_key(provider)
 }
 
-/// Writes notes for a transcribed meeting with the given (or default) template.
+/// Writes notes for a transcribed meeting with the given (or default)
+/// template. Returns the outcome with every paid request (empty answers
+/// included, whether or not notes came out), for the caller's usage log;
+/// `meeting.json` gets them too.
 pub async fn summarize_meeting(
     dir: &Path,
     cfg: &Config,
     template_id: Option<&str>,
-) -> Result<(Notes, UsageRecord), NotesError> {
-    let mut meeting = Meeting::load(dir)?;
+) -> (Result<Notes, NotesError>, Vec<UsageRecord>) {
+    let meeting = match Meeting::load(dir) {
+        Ok(m) => m,
+        Err(e) => return (Err(e.into()), Vec::new()),
+    };
+    let mut usage = Vec::new();
+    let result = summarize(dir, cfg, template_id, meeting, &mut usage).await;
+    (result, usage)
+}
+
+async fn summarize(
+    dir: &Path,
+    cfg: &Config,
+    template_id: Option<&str>,
+    mut meeting: Meeting,
+    usage: &mut Vec<UsageRecord>,
+) -> Result<Notes, NotesError> {
     meeting.stages.summarize.set(StageStatus::Running, None);
     meeting.save(dir)?;
-    let result = run(dir, cfg, template_id, &meeting).await;
+    let result = run(dir, cfg, template_id, &meeting, usage).await;
     let mut latest = Meeting::load(dir).unwrap_or(meeting);
+    latest.usage.extend(usage.iter().cloned());
     match &result {
-        Ok((notes, info, record)) => {
+        Ok((notes, info)) => {
             if !latest.title_is_custom && !notes.title.trim().is_empty() {
                 latest.title = notes.title.trim().to_string();
             }
-            latest.usage.push(record.clone());
             latest.summary = Some(info.clone());
             latest.stages.summarize.set(StageStatus::Done, None);
         }
@@ -230,7 +261,33 @@ pub async fn summarize_meeting(
             .set(StageStatus::Failed, Some(e.to_string())),
     }
     latest.save(dir)?;
-    result.map(|(notes, _, record)| (notes, record))
+    result.map(|(notes, _)| notes)
+}
+
+/// The usage record of one notes request (or of two, for an empty answer
+/// asked again).
+fn notes_usage(
+    provider: &str,
+    model: &str,
+    meeting: &Meeting,
+    title: &str,
+    tokens: &TokenUsage,
+) -> UsageRecord {
+    UsageRecord {
+        at: Utc::now(),
+        kind: UsageKind::Notes,
+        provider: provider.to_string(),
+        model: model.to_string(),
+        meeting_id: Some(meeting.id.clone()),
+        meeting_title: Some(title.to_string()),
+        audio_ms: None,
+        input_tokens: Some(tokens.input),
+        output_tokens: Some(tokens.output),
+        cache_read_tokens: Some(tokens.cache_read),
+        cache_write_tokens: Some(tokens.cache_write),
+        cost_usd: pricing::llm_cost(provider, model, tokens),
+        cost_reported: tokens.reported_cost_usd.is_some(),
+    }
 }
 
 async fn run(
@@ -238,7 +295,8 @@ async fn run(
     cfg: &Config,
     template_id: Option<&str>,
     meeting: &Meeting,
-) -> Result<(Notes, ProviderInfo, UsageRecord), NotesError> {
+    usage: &mut Vec<UsageRecord>,
+) -> Result<(Notes, ProviderInfo), NotesError> {
     let transcript = Transcript::load(dir).map_err(|_| NotesError::NoTranscript)?;
     if transcript.segments.is_empty() {
         return Err(NotesError::NoTranscript);
@@ -265,18 +323,41 @@ async fn run(
     let last = candidates.len() - 1;
     let mut outcome = None;
     for (i, resolved) in candidates.into_iter().enumerate() {
-        let run = async {
+        // Every answer that came back is paid for, whatever happens next (an
+        // empty answer, one that is not notes, a failed second request), so
+        // what was spent is kept apart from the outcome.
+        let mut spent = TokenUsage::default();
+        let result = async {
             let key = secrets::get_api_key(resolved.provider.id)
                 .map_err(|e| NotesError::Secrets(e.to_string()))?;
             let client = LlmClient::new(&resolved, key)?;
-            let resp = client.complete_json(&req).await?;
-            let notes: Notes =
-                serde_json::from_value(resp.value).map_err(|e| NotesError::Shape(e.to_string()))?;
-            Ok::<_, NotesError>((notes, resp.model, resp.usage))
-        };
-        match run.await {
-            Ok(r) => {
-                outcome = Some((resolved, r));
+            // Models now and then answer with every field empty: ask again
+            // once, then let the next provider try.
+            for attempt in 1..=2 {
+                let resp = client.complete_json(&req).await?;
+                spent = spent.plus(&resp.usage);
+                let notes: Notes = serde_json::from_value(resp.value)
+                    .map_err(|e| NotesError::Shape(e.to_string()))?;
+                if !notes.is_empty() {
+                    return Ok::<_, NotesError>((notes, resp.model));
+                }
+                tracing::warn!(attempt, "the model returned empty notes");
+            }
+            Err(NotesError::Empty)
+        }
+        .await;
+        if result.is_err() && spent != TokenUsage::default() {
+            usage.push(notes_usage(
+                resolved.provider.id,
+                &resolved.model,
+                meeting,
+                &meeting.title,
+                &spent,
+            ));
+        }
+        match result {
+            Ok((notes, served_by)) => {
+                outcome = Some((resolved, (notes, served_by, spent)));
                 break;
             }
             Err(e) if i < last && e.should_failover() => {
@@ -321,27 +402,35 @@ async fn run(
         template: Some(template.id),
         failed,
     };
-    let record = UsageRecord {
-        at: Utc::now(),
-        kind: UsageKind::Notes,
-        provider: info.provider.clone(),
-        model: info.model.clone(),
-        meeting_id: Some(meeting.id.clone()),
-        meeting_title: Some(notes.title.clone()),
-        audio_ms: None,
-        input_tokens: Some(tokens.input),
-        output_tokens: Some(tokens.output),
-        cache_read_tokens: Some(tokens.cache_read),
-        cache_write_tokens: Some(tokens.cache_write),
-        cost_usd: pricing::llm_cost(&info.provider, &info.model, &tokens),
-        cost_reported: tokens.reported_cost_usd.is_some(),
-    };
-    Ok((notes, info, record))
+    usage.push(notes_usage(
+        &info.provider,
+        &info.model,
+        meeting,
+        &notes.title,
+        &tokens,
+    ));
+    Ok((notes, info))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_notes_are_recognized() {
+        let empty = Notes {
+            title: " ".into(),
+            overview: String::new(),
+            notes_markdown: String::new(),
+            action_items: vec![],
+        };
+        assert!(empty.is_empty());
+        let titled = Notes {
+            title: "Weekly sync".into(),
+            ..empty
+        };
+        assert!(!titled.is_empty());
+    }
 
     #[test]
     fn renders_summary_markdown() {

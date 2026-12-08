@@ -1,9 +1,10 @@
 # Roadmap
 
-## v1 — Google Meet, local library, BYO keys
+## v1 — Meet and Teams in Chrome, local library, BYO keys
 
-- Chrome extension: record Google Meet (video + audio or audio only) with a
-  confirmation popover, mute-aware microphone capture, speaker hints.
+- Chrome extension: record Google Meet and Microsoft Teams on the web (video +
+  audio or audio only) with a confirmation popover, mute-aware microphone
+  capture, speaker hints. Any other tab can be recorded from the toolbar.
 - Native messaging host with crash-safe chunked writes.
 - Library folder chosen by the user (changeable in Settings); recorded and
   imported meetings side by side; import of any audio/video file.
@@ -11,6 +12,11 @@
 - AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama.
 - Full-text search across transcripts.
 - MCP server for AI agents.
+- Usage and costs: spending per request, service, meeting and period, with an
+  optional monthly budget that pauses automatic processing.
+- Menu bar app: no Dock icon while the window is closed, open at login.
+- Storage: keep only the audio of a recording (one, older than N days, or
+  automatically) to save space.
 - Light and dark themes.
 
 ## v1.1
@@ -19,7 +25,7 @@
   transcribe our own voice-activity segments of the microphone and meeting
   tracks with `gpt-transcribe`, which returns text without timestamps.
 - Chat with a single meeting.
-- Optional notice to participants in the Meet chat.
+- Optional notice to participants in the call chat.
 - Chrome Web Store listing.
 - Auto-record rules.
 - Inbox folder with automatic import.
@@ -33,7 +39,7 @@
 
 ## v2
 
-- Zoom and Microsoft Teams in the browser.
+- Zoom in the browser.
 - Native capture: macOS call detection and audio recording for desktop
   Teams, Zoom, Webex and Slack (audio and call window video) is in; next:
   testing Zoom, Webex and Slack on real calls, reading mute state, FaceTime,

@@ -23,9 +23,11 @@ Each provider's own data policy applies to what you send them.
 
 ## Microphone and muting
 
-The extension records your microphone only while you are unmuted in Google
-Meet. If Offrecord cannot read Meet's mute state, it does not record your
-microphone and tells you so.
+On Google Meet and Microsoft Teams pages the extension records your microphone
+only while you are unmuted. If Offrecord cannot read the mute state, it does
+not record your microphone and shows "mic off" next to the timer. On any other
+tab there is no mute button to follow, so the microphone (if you include it) is
+recorded the whole time; the extension says so before you start.
 
 Calls in desktop apps (Microsoft Teams and others) are different: Offrecord
 cannot read the app's mute button, so it records your microphone for the
@@ -42,6 +44,6 @@ nothing.
 ## Recording consent
 
 Recording laws differ by country and state; many require consent from everyone
-on the call. Offrecord always shows a recording indicator on the Meet page, and a floating
-indicator while it records a desktop call app. You
+on the call. Offrecord always shows a recording indicator on the Meet or Teams page, and a
+floating indicator while it records a desktop call app. You
 are responsible for informing participants and obtaining consent where required.

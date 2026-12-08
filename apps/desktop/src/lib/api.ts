@@ -11,6 +11,8 @@ export interface Config {
   theme: Theme;
   auto_transcribe: boolean;
   auto_summarize: boolean;
+  /** Keep only the audio of recordings older than this many days. */
+  auto_audio_only_days?: number | null;
   transcription: {
     provider: string | null;
     model: string | null;
@@ -105,6 +107,58 @@ export interface ProviderInfo {
   failed?: FailedAttempt[];
 }
 
+export interface UsageRecord {
+  at: string;
+  kind: "transcription" | "notes";
+  provider: string;
+  model: string;
+  meeting_id?: string;
+  meeting_title?: string;
+  audio_ms?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  cost_usd: number | null;
+  cost_reported?: boolean;
+}
+
+export type UsagePeriod = "last7_days" | "last30_days" | "this_month" | "this_year" | "all";
+
+export interface UsageSummary {
+  total_usd: number;
+  transcription_usd: number;
+  notes_usd: number;
+  audio_ms: number;
+  tokens: number;
+  meetings: number;
+  unpriced_requests: number;
+  by_provider: {
+    provider: string;
+    transcription_usd: number;
+    notes_usd: number;
+    audio_ms: number;
+    tokens: number;
+    requests: number;
+  }[];
+  by_meeting: {
+    meeting_id: string;
+    title: string;
+    last_at: string | null;
+    transcription_usd: number;
+    notes_usd: number;
+  }[];
+  by_day: { date: string; usd: number }[];
+  this_month_usd: number;
+}
+
+export interface UsageView {
+  summary: UsageSummary;
+  budget_usd: number | null;
+  pause_when_over_budget: boolean;
+  prices_as_of: string;
+}
+
 export interface Speaker {
   name: string;
   is_me?: boolean;
@@ -123,6 +177,8 @@ export interface Meeting {
   media?: { kind: "video" | "audio"; file: string; width?: number; height?: number };
   tracks?: { mic: string; remote: string };
   thumbnail?: string;
+  /** Set when the video was removed and only the audio kept. */
+  video_removed?: { at: string; file: string; bytes: number };
   language?: string;
   participants?: { name: string; id?: string; is_self?: boolean }[];
   speakers?: Record<string, Speaker>;
@@ -131,6 +187,7 @@ export interface Meeting {
   import?: { original_path: string; imported_at: string; mode: string };
   transcription?: ProviderInfo;
   summary?: ProviderInfo;
+  usage?: UsageRecord[];
 }
 
 export interface Segment {
@@ -228,7 +285,70 @@ export const api = {
   deleteTemplate: (id: string) => invoke<void>("delete_template", { id }),
   getLaunchAtLogin: () => invoke<boolean>("get_launch_at_login"),
   setLaunchAtLogin: (enabled: boolean) => invoke<void>("set_launch_at_login", { enabled }),
+  usageSummary: (period: UsagePeriod) => invoke<UsageView>("usage_summary", { period }),
+  setBudget: (budgetUsd: number | null, pause: boolean) =>
+    invoke<void>("set_budget", { budgetUsd, pause }),
+  waveform: (id: string) => invoke<Waveform>("waveform", { id }),
+  audioOnlyEstimate: (id: string) => invoke<AudioOnlyEstimate>("audio_only_estimate", { id }),
+  keepAudioOnly: (id: string) => invoke<KeptAudio>("keep_audio_only", { id }),
+  storageSummary: (olderThanDays: number) =>
+    invoke<StorageView>("storage_summary", { olderThanDays }),
+  keepAudioOnlyOlderThan: (days: number) => invoke<number>("keep_audio_only_older_than", { days }),
+  setAutoAudioOnly: (days: number | null, runNow: boolean) =>
+    invoke<number>("set_auto_audio_only", { days, runNow }),
 };
+
+/** Loudness overview of a meeting's audio, for the player. */
+export interface Waveform {
+  duration_ms: number;
+  /** 0..1, evenly spread over the duration. */
+  peaks: number[];
+}
+
+export interface AudioOnlyEstimate {
+  video_bytes: number;
+  /** Expected size of the audio file. */
+  audio_bytes: number;
+}
+
+export interface KeptAudio {
+  video_bytes: number;
+  audio_bytes: number;
+  /** The video went to the Trash; otherwise it is still in the meeting folder. */
+  in_trash: boolean;
+  note: string | null;
+}
+
+export interface LibraryUsage {
+  total_bytes: number;
+  meetings: number;
+  video_bytes: number;
+  video_meetings: number;
+}
+
+export interface StorageView {
+  library: string | null;
+  usage: LibraryUsage | null;
+  older_count: number;
+  older_bytes: number;
+  auto_days: number | null;
+  running: boolean;
+}
+
+/** Payload of the `audio-only-progress` event. */
+export interface AudioOnlyProgress {
+  done: number;
+  total: number;
+}
+
+/** Payload of the `audio-only-done` event. */
+export interface AudioOnlyDone {
+  converted: number;
+  failed: number;
+  trashed_bytes: number;
+  not_trashed: number;
+  automatic: boolean;
+}
 
 /** URL the webview can load for a local file inside the library. */
 export function fileUrl(path: string): string {

@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { MediaPlayer, useSpans } from "../components/MediaPlayer";
 import {
   Badge,
   Button,
@@ -30,24 +31,29 @@ import {
 } from "../components/ui";
 import {
   type AppInfo,
+  type AudioOnlyEstimate,
   api,
   errorText,
-  fileUrl,
+  type KeptAudio,
   type MeetingDetail,
   type ProviderInfo,
   type Segment,
+  type UsageRecord,
 } from "../lib/api";
 import { useMeeting } from "../lib/data";
 import {
+  formatBytes,
   formatClock,
+  formatDate,
   formatDateTime,
   formatDuration,
   formatTimestamp,
+  formatUsd,
   initials,
   parseTimestamp,
+  sourceLabel,
   speakerColor,
 } from "../lib/format";
-import { platformName } from "../lib/platforms";
 import type { Router } from "../lib/route";
 
 type Seek = (ms: number) => void;
@@ -71,58 +77,82 @@ function ProducedBy({ info, p, what }: { info: AppInfo; p?: ProviderInfo; what: 
   );
 }
 
-// ---------- player ----------
+// ---------- keep audio only ----------
 
-function Player({
-  detail,
-  mediaRef,
-  onTime,
+function KeepAudioOnlyDialog({
+  meetingId,
+  open,
+  onOpenChange,
+  onDone,
 }: {
-  detail: MeetingDetail;
-  mediaRef: React.RefObject<HTMLMediaElement | null>;
-  onTime: (ms: number) => void;
+  meetingId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDone: (kept: KeptAudio) => void;
 }) {
-  if (!detail.media_path) {
-    return (
-      <div className="flex aspect-video items-center justify-center rounded-xl border border-border bg-subtle text-[13px] text-fg-muted">
-        Media file not found
-      </div>
-    );
-  }
-  const src = fileUrl(detail.media_path);
-  const onTimeUpdate = (e: React.SyntheticEvent<HTMLMediaElement>) =>
-    onTime(e.currentTarget.currentTime * 1000);
-  if (detail.meeting.media?.kind === "audio") {
-    return (
-      <div className="rounded-xl border border-border bg-subtle p-4">
-        <div className="mb-3 flex items-center gap-2 text-[13px] text-fg-muted">
-          <AudioLines className="h-4 w-4" />
-          Audio recording
-        </div>
-        <audio
-          ref={mediaRef as React.RefObject<HTMLAudioElement>}
-          src={src}
-          controls
-          preload="metadata"
-          onTimeUpdate={onTimeUpdate}
-          className="w-full"
-        >
-          <track kind="captions" />
-        </audio>
-      </div>
-    );
-  }
+  const [estimate, setEstimate] = useState<AudioOnlyEstimate | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setEstimate(null);
+    setError(null);
+    api.audioOnlyEstimate(meetingId).then(setEstimate, (e) => setError(errorText(e)));
+  }, [open, meetingId]);
+
+  const run = async () => {
+    setRunning(true);
+    setError(null);
+    try {
+      const kept = await api.keepAudioOnly(meetingId);
+      onOpenChange(false);
+      onDone(kept);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setRunning(false);
+    }
+  };
+
   return (
-    <video
-      ref={mediaRef as React.RefObject<HTMLVideoElement>}
-      src={src}
-      controls
-      preload="metadata"
-      onTimeUpdate={onTimeUpdate}
-      className="aspect-video w-full rounded-xl border border-border bg-black"
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        if (!running) onOpenChange(v);
+      }}
+      title="Keep only the audio?"
+      description={
+        estimate
+          ? `The video (${formatBytes(estimate.video_bytes)}) goes to the Trash. Offrecord keeps the audio (about ${formatBytes(estimate.audio_bytes)}), the transcript and the notes.`
+          : "Checking the recording…"
+      }
+      footer={
+        <>
+          <Button onClick={() => onOpenChange(false)} disabled={running}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={!estimate}
+            loading={running}
+            onClick={() => void run()}
+          >
+            {running ? "Saving audio…" : "Keep audio only"}
+          </Button>
+        </>
+      }
     >
-      <track kind="captions" />
-    </video>
+      <p className="text-[13px] text-fg-muted">
+        The space is freed once you empty the Trash. To do this for many recordings at once, use
+        Settings → Storage.
+      </p>
+      {error ? (
+        <Notice tone="danger" className="mt-3">
+          {error}
+        </Notice>
+      ) : null}
+    </Dialog>
   );
 }
 
@@ -571,6 +601,23 @@ function TranscriptPanel({
   );
 }
 
+/** What processing this meeting cost so far. */
+function CostBadge({ usage }: { usage?: UsageRecord[] }) {
+  if (!usage?.length) return null;
+  const sum = (kind: UsageRecord["kind"]) =>
+    usage.filter((u) => u.kind === kind).reduce((a, u) => a + (u.cost_usd ?? 0), 0);
+  const stt = sum("transcription");
+  const notes = sum("notes");
+  return (
+    <span
+      className="tabular"
+      title={`Transcription ${formatUsd(stt)} · Notes ${formatUsd(notes)} (estimate)`}
+    >
+      {formatUsd(stt + notes)} spent
+    </span>
+  );
+}
+
 // ---------- page ----------
 
 export function MeetingView({
@@ -592,10 +639,13 @@ export function MeetingView({
   const [editingTitle, setEditingTitle] = useState(false);
   const [title, setTitle] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmAudioOnly, setConfirmAudioOnly] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionInfo, setActionInfo] = useState<string | null>(null);
   const speakers = useSpeakers(
     detail ?? ({ transcript: null, meeting: { speakers: {} } } as unknown as MeetingDetail),
   );
+  const spans = useSpans(speakers);
 
   const seek = useCallback<Seek>((ms) => {
     const el = mediaRef.current;
@@ -700,6 +750,12 @@ export function MeetingView({
               <RefreshCw className="h-3.5 w-3.5" />
               Transcribe again
             </Menu.Item>
+            {meeting.media?.kind === "video" ? (
+              <Menu.Item onSelect={() => setConfirmAudioOnly(true)} disabled={detail.busy}>
+                <AudioLines className="h-3.5 w-3.5" />
+                Keep audio only…
+              </Menu.Item>
+            ) : null}
             <Menu.Separator />
             <Menu.Item danger onSelect={() => setConfirmDelete(true)}>
               <Trash2 className="h-3.5 w-3.5" />
@@ -747,12 +803,16 @@ export function MeetingView({
                   {participants.length}
                 </span>
               ) : null}
-              <Badge>
-                {meeting.source === "imported"
-                  ? "Imported"
-                  : (platformName(meeting.platform) ?? "Recorded")}
-              </Badge>
+              <Badge>{sourceLabel(meeting.source, meeting.platform ?? null)}</Badge>
               {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
+              {meeting.video_removed ? (
+                <Badge>
+                  <span title={`Video removed ${formatDate(meeting.video_removed.at)}`}>
+                    Audio only
+                  </span>
+                </Badge>
+              ) : null}
+              <CostBadge usage={meeting.usage} />
               {meeting.recording && meeting.recording.mic_captured === false ? (
                 <Badge>Without your microphone</Badge>
               ) : null}
@@ -764,10 +824,16 @@ export function MeetingView({
               {actionError}
             </Notice>
           ) : null}
+          {actionInfo ? <Notice className="mb-4">{actionInfo}</Notice> : null}
 
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
             <div className="flex min-w-0 flex-col gap-6">
-              <Player detail={detail} mediaRef={mediaRef} onTime={setCurrentMs} />
+              <MediaPlayer
+                detail={detail}
+                mediaRef={mediaRef}
+                onTime={setCurrentMs}
+                spans={spans}
+              />
               {speakers.length ? (
                 <section>
                   <h3 className="mb-3 text-[13px] font-semibold text-fg-muted">Speakers</h3>
@@ -818,6 +884,19 @@ export function MeetingView({
               .catch((e) => setActionError(errorText(e)));
           }
           setRenaming(null);
+        }}
+      />
+      <KeepAudioOnlyDialog
+        meetingId={meeting.id}
+        open={confirmAudioOnly}
+        onOpenChange={setConfirmAudioOnly}
+        onDone={(kept) => {
+          setActionError(null);
+          setActionInfo(
+            kept.in_trash
+              ? `Kept the audio (${formatBytes(kept.audio_bytes)}). The video went to the Trash; empty it to free ${formatBytes(kept.video_bytes)}.`
+              : (kept.note ?? "Kept the audio."),
+          );
         }}
       />
       <Dialog

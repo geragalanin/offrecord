@@ -2,6 +2,7 @@ mod calls;
 mod commands;
 mod jobs;
 mod state;
+mod storage;
 mod tray;
 
 use std::path::PathBuf;
@@ -106,6 +107,7 @@ pub fn run() {
             state.rebuild_index();
             app.manage(state);
             tray::setup(app.handle())?;
+            storage::spawn_auto(app.handle().clone());
             jobs::spawn_worker(app.handle().clone(), rx);
             jobs::resume_interrupted(&app.state::<AppState>());
             jobs::spawn_staging_watcher(app.handle().clone());
@@ -150,6 +152,14 @@ pub fn run() {
             commands::delete_template,
             commands::get_launch_at_login,
             commands::set_launch_at_login,
+            commands::usage_summary,
+            commands::set_budget,
+            commands::waveform,
+            storage::audio_only_estimate,
+            storage::keep_audio_only,
+            storage::storage_summary,
+            storage::keep_audio_only_older_than,
+            storage::set_auto_audio_only,
             calls::call_ui_state,
             calls::call_respond,
             calls::call_record,
@@ -168,6 +178,7 @@ pub fn run() {
 
     app.run(|handle, event| {
         // Clicking the Dock icon (or opening the app again) shows the window.
+        #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             tray::show_main(handle);
         }

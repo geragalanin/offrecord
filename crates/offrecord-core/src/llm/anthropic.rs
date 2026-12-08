@@ -167,7 +167,23 @@ fn parse(text: &str) -> Result<JsonResponse, LlmError> {
         .and_then(|m| m.as_str())
         .unwrap_or_default()
         .to_string();
-    Ok(JsonResponse { value, model })
+    let n = |key: &str| {
+        v.pointer(&format!("/usage/{key}"))
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0)
+    };
+    let usage = crate::pricing::TokenUsage {
+        input: n("input_tokens"),
+        output: n("output_tokens"),
+        cache_read: n("cache_read_input_tokens"),
+        cache_write: n("cache_creation_input_tokens"),
+        reported_cost_usd: None,
+    };
+    Ok(JsonResponse {
+        value,
+        model,
+        usage,
+    })
 }
 
 #[cfg(test)]

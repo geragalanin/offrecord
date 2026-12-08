@@ -32,11 +32,11 @@ fn has_key(provider: &str) -> bool {
     secrets::get_api_key(provider).ok().flatten().is_some()
 }
 
-fn changed(app: &AppHandle, id: Option<String>) {
+pub(crate) fn changed(app: &AppHandle, id: Option<String>) {
     let _ = app.emit("library-changed", Changed { id });
 }
 
-fn meeting_dir(state: &AppState, id: &str) -> CmdResult<PathBuf> {
+pub(crate) fn meeting_dir(state: &AppState, id: &str) -> CmdResult<PathBuf> {
     {
         let conn = state.index.lock().expect("index lock");
         if let Ok(Some(row)) = index::get_meeting(&conn, id) {
@@ -591,7 +591,10 @@ pub async fn import_files(
             Err(e) => errors.push(format!("{p}: {e}")),
         }
     }
-    let auto = state.config().auto_transcribe;
+    let auto = {
+        let c = state.config();
+        c.auto_transcribe && jobs::within_budget(&c)
+    };
     for dir in &imported {
         state.reindex(dir);
         if auto && let Ok(m) = Meeting::load(dir) {
@@ -701,4 +704,69 @@ pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> CmdResult<()> {
     }
     crate::tray::sync_login_item(&app);
     Ok(())
+}
+
+// ---------- player ----------
+
+/// Loudness overview of the meeting's audio for the player (cached).
+#[tauri::command]
+pub async fn waveform(app: AppHandle, id: String) -> CmdResult<offrecord_core::waveform::Waveform> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let meeting = Meeting::load(&dir).map_err(err)?;
+    let media = meeting
+        .media
+        .as_ref()
+        .map(|m| dir.join(&m.file))
+        .filter(|p| p.is_file())
+        .ok_or("The media file is missing.")?;
+    let cache = paths::app_data_dir()
+        .join("cache")
+        .join("waveforms")
+        .join(format!("{id}.json"));
+    let ff = state.ffmpeg()?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        offrecord_core::waveform::load_or_compute(&ff, &media, &cache)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+// ---------- usage ----------
+
+#[derive(Serialize)]
+pub struct UsageView {
+    summary: offrecord_core::usage::Summary,
+    budget_usd: Option<f64>,
+    pause_when_over_budget: bool,
+    prices_as_of: &'static str,
+}
+
+#[tauri::command]
+pub fn usage_summary(
+    state: State<'_, AppState>,
+    period: offrecord_core::usage::Period,
+) -> UsageView {
+    use offrecord_core::usage;
+    let now = chrono::Local::now();
+    let config = state.config();
+    UsageView {
+        summary: usage::summarize(&usage::read(), period.start(now), now),
+        budget_usd: config.monthly_budget_usd,
+        pause_when_over_budget: config.pause_when_over_budget,
+        prices_as_of: offrecord_core::pricing::PRICES_AS_OF,
+    }
+}
+
+#[tauri::command]
+pub fn set_budget(
+    state: State<'_, AppState>,
+    budget_usd: Option<f64>,
+    pause: bool,
+) -> CmdResult<()> {
+    let mut config = state.config.write().expect("config lock");
+    config.monthly_budget_usd = budget_usd.filter(|b| b.is_finite() && *b > 0.0);
+    config.pause_when_over_budget = pause;
+    config.save().map_err(err)
 }

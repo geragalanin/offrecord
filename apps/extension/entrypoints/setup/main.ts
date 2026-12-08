@@ -26,7 +26,7 @@ function render(): void {
     h(
       "p",
       { class: "lead" },
-      "Offrecord records your Google Meet calls to a folder on your computer. Nothing is uploaded unless you choose a transcription provider in the app.",
+      "Offrecord records your Google Meet and Microsoft Teams calls to a folder on your computer. Nothing is uploaded unless you choose a transcription provider in the app.",
     ),
     h(
       "ol",
@@ -38,7 +38,7 @@ function render(): void {
         h(
           "p",
           {},
-          "So your own voice is part of the recording. It is recorded only while you are unmuted in Meet.",
+          "So your own voice is part of the recording. In Meet and Teams it is recorded only while you are unmuted.",
         ),
         micState === "granted"
           ? h("div", { class: "ok" }, "Microphone allowed")

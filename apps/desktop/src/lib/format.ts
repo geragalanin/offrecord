@@ -40,6 +40,16 @@ export function formatDateTime(iso: string): string {
   });
 }
 
+/** `Dec 8`, or `Dec 8, 2025` for other years. */
+export function formatDate(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+  });
+}
+
 export function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
@@ -106,3 +116,53 @@ export const LANGUAGES: [code: string, label: string][] = [
   ["ar", "Arabic"],
   ["hi", "Hindi"],
 ];
+
+const PLATFORM_LABELS: Record<string, string> = {
+  "google-meet": "Google Meet",
+  "microsoft-teams": "Microsoft Teams",
+  zoom: "Zoom",
+  webex: "Webex",
+  slack: "Slack",
+  "browser-tab": "Browser tab",
+};
+
+/** Where a recording came from: `Google Meet`, `Microsoft Teams`, `Imported`. */
+export function sourceLabel(source: "recorded" | "imported", platform: string | null): string {
+  if (source === "imported") return "Imported";
+  return (platform && PLATFORM_LABELS[platform]) || "Recorded";
+}
+
+/** `$0.42`, `$12.30`, `<$0.01`, `$0` */
+export function formatUsd(usd: number): string {
+  if (usd === 0) return "$0";
+  if (usd < 0.01) return "<$0.01";
+  return `$${usd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** `1.2 h`, `45 min` of audio. */
+export function formatHours(ms: number): string {
+  const minutes = ms / 60_000;
+  if (minutes < 60) return `${Math.round(minutes)} min`;
+  return `${(minutes / 60).toFixed(minutes < 600 ? 1 : 0)} h`;
+}
+
+/** `840 KB`, `48 MB`, `1.4 GB` (decimal units, like Finder). */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1000;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  const digits = value < 10 || (unit >= 2 && value < 100) ? 1 : 0;
+  return `${value.toFixed(digits)} ${units[unit]}`;
+}
+
+/** `950`, `12.4K`, `1.3M` */
+export function formatCount(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}

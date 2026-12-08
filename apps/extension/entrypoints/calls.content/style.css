@@ -1,4 +1,4 @@
-/* In-page recorder for Google Meet. Meet's call UI is dark, so this overlay is too. */
+/* In-page recorder for call pages. Call UIs are mostly dark, so this overlay is too. */
 :host {
   all: initial;
 }
@@ -22,6 +22,12 @@
   --border: #3a3a3f;
   --muted: #a1a1aa;
   --record: #e5484d;
+}
+
+.root[data-platform="microsoft-teams"] {
+  /* Clear the Teams app bar on the left and the call stage controls. */
+  left: 84px;
+  bottom: 24px;
 }
 
 .root[hidden] {

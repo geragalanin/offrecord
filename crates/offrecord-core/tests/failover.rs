@@ -85,6 +85,7 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
         .and(path("/chat/completions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "model": "gpt-6.2-sol",
+            "usage": {"prompt_tokens": 1500, "completion_tokens": 400, "prompt_tokens_details": {"cached_tokens": 300}},
             "choices": [{"finish_reason": "stop", "message": {"content": json!({
                 "title": "Release planning",
                 "overview": "The team agreed to ship on Friday.",
@@ -106,7 +107,12 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     audio_meeting(&ff, &dir);
 
     // Auto: xAI first (out of balance), then OpenAI.
-    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    let stt_usage = transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    assert_eq!(stt_usage.provider, "openai");
+    let audio_ms = stt_usage.audio_ms.unwrap();
+    assert!((1_900..=2_200).contains(&audio_ms), "{audio_ms}");
+    let expected = 0.36 * audio_ms as f64 / 3_600_000.0;
+    assert!((stt_usage.cost_usd.unwrap() - expected).abs() < 1e-9);
     let m = Meeting::load(&dir).unwrap();
     let info = m.transcription.unwrap();
     assert_eq!(info.provider, "openai");
@@ -115,8 +121,13 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     assert!(info.failed[0].error.contains("Insufficient balance"));
 
     // Auto: Claude first (out of balance), then OpenAI.
-    let notes = summarize_meeting(&dir, &cfg, None).await.unwrap();
+    let (notes, notes_usage) = summarize_meeting(&dir, &cfg, None).await.unwrap();
     assert_eq!(notes.title, "Release planning");
+    assert_eq!(notes_usage.provider, "openai");
+    assert_eq!(notes_usage.input_tokens, Some(1200));
+    assert_eq!(notes_usage.cache_read_tokens, Some(300));
+    // 1200 input + 300 cached (billed as input) at $2/M, 400 output at $10/M.
+    assert!((notes_usage.cost_usd.unwrap() - (1500.0 * 2.0 + 400.0 * 10.0) / 1e6).abs() < 1e-12);
     let m = Meeting::load(&dir).unwrap();
     assert_eq!(m.stages.summarize.status, StageStatus::Done);
     assert_eq!(
@@ -129,6 +140,11 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     assert_eq!(info.failed[0].provider, "anthropic");
     let md = std::fs::read_to_string(dir.join("summary.md")).unwrap();
     assert!(md.contains("- [ ] Write the release notes — **Speaker 2** [00:01]"));
+    assert_eq!(
+        m.usage.len(),
+        2,
+        "both requests are recorded on the meeting"
+    );
 }
 
 #[tokio::test]

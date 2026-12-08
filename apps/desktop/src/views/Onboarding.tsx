@@ -170,7 +170,7 @@ export function Onboarding({ info, onDone }: { info: AppInfo; onDone: () => void
     <Shell
       step={step}
       title="Install the Chrome extension"
-      description="It records Google Meet calls without a bot and saves them here."
+      description="It records Google Meet and Microsoft Teams calls in Chrome without a bot and saves them here."
       footer={
         <>
           <label className="mr-auto flex items-center gap-2 text-[13px] text-fg-muted">

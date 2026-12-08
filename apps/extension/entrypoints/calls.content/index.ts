@@ -2,16 +2,16 @@ import "./style.css";
 import type { Participant } from "@offrecord/protocol";
 import { h } from "@/lib/dom";
 import { formatDuration, LANGUAGES } from "@/lib/media";
-import { readMeetState, readParticipants } from "@/lib/meet-dom";
 import {
   type BackgroundRequest,
+  type CallState,
   DEFAULT_OPTIONS,
-  type MeetState,
   type RecorderState,
   type RecordOptions,
   type StartResult,
   type StateReply,
 } from "@/lib/messages";
+import { CALL_PAGE_MATCHES, platformForUrl } from "@/lib/platforms";
 
 const POLL_MS = 1000;
 const PARTICIPANTS_EVERY_MS = 5000;
@@ -21,10 +21,13 @@ function send<T>(msg: BackgroundRequest): Promise<T> {
 }
 
 export default defineContentScript({
-  matches: ["https://meet.google.com/*"],
+  matches: CALL_PAGE_MATCHES,
   cssInjectionMode: "ui",
   async main(ctx) {
-    let meet: MeetState = readMeetState();
+    const found = platformForUrl(location.href);
+    if (!found) return;
+    const platform = found;
+    let call: CallState = platform.readState();
     const initial = await send<StateReply>({ type: "get-state" });
     let recorder: RecorderState = initial?.state ?? { status: "idle" };
     const ownTabId = initial?.tabId;
@@ -44,7 +47,7 @@ export default defineContentScript({
       anchor: "body",
       append: "last",
       onMount(container) {
-        const root = h("div", { class: "root" });
+        const root = h("div", { class: "root", "data-platform": platform.id });
         container.append(root);
         return root;
       },
@@ -116,7 +119,7 @@ export default defineContentScript({
           segment("audio", "Audio only"),
         ),
         h("label", { class: "check" }, mic, "Include my microphone"),
-        h("div", { class: "hint" }, "Recorded only while you're unmuted in Meet."),
+        h("div", { class: "hint" }, `Recorded only while you're unmuted in ${platform.short}.`),
         h("label", { class: "field" }, h("span", {}, "Language"), language),
         notice ? h("div", { class: "notice" }, notice) : null,
         h(
@@ -136,7 +139,7 @@ export default defineContentScript({
     function render(): void {
       myTabRecording = recorder.status !== "idle" && recorder.tabId === ownTabId;
       const otherTab = recorder.status !== "idle" && !myTabRecording;
-      const visible = (meet.inCall || myTabRecording) && !otherTab;
+      const visible = (call.inCall || myTabRecording) && !otherTab;
       root.replaceChildren();
       root.hidden = !visible;
       if (!visible) return;
@@ -149,7 +152,7 @@ export default defineContentScript({
             { class: "pill recording", role: "status" },
             h("span", { class: "dot live" }),
             h("span", { class: "timer" }, elapsed),
-            meet.muted !== false && recorder.micCaptured
+            call.muted !== false && recorder.micCaptured
               ? h(
                   "span",
                   { class: "muted-tag", title: "Your microphone is not recorded" },
@@ -207,19 +210,19 @@ export default defineContentScript({
       }
     });
 
-    let lastMeet = "";
+    let lastCall = "";
     let lastParticipantsAt = 0;
     const tick = () => {
-      meet = readMeetState();
-      const serialized = JSON.stringify(meet);
-      if (serialized !== lastMeet) {
-        lastMeet = serialized;
-        void send({ type: "meet-state", state: meet });
+      call = platform.readState();
+      const serialized = JSON.stringify(call);
+      if (serialized !== lastCall) {
+        lastCall = serialized;
+        void send({ type: "call-state", state: call });
       }
       const now = Date.now();
       if (myTabRecording && now - lastParticipantsAt >= PARTICIPANTS_EVERY_MS) {
         lastParticipantsAt = now;
-        const participants: Participant[] = readParticipants();
+        const participants: Participant[] = platform.readParticipants();
         const key = JSON.stringify(participants);
         if (participants.length && key !== lastParticipants) {
           lastParticipants = key;

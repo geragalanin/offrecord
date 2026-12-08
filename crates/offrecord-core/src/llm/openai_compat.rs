@@ -49,6 +49,10 @@ impl Client {
                 { "role": "user", "content": user }
             ],
         });
+        if self.provider == "openrouter" {
+            // Ask OpenRouter to include the request's cost in `usage`.
+            body["usage"] = json!({ "include": true });
+        }
         if structured {
             body["response_format"] = json!({
                 "type": "json_schema",
@@ -132,7 +136,22 @@ impl Client {
             .and_then(|m| m.as_str())
             .unwrap_or(&self.model)
             .to_string();
-        Ok(JsonResponse { value, model })
+        let n = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_u64()).unwrap_or(0);
+        let prompt = n("/usage/prompt_tokens");
+        let cached = n("/usage/prompt_tokens_details/cached_tokens").min(prompt);
+        let usage = crate::pricing::TokenUsage {
+            input: prompt - cached,
+            output: n("/usage/completion_tokens"),
+            cache_read: cached,
+            cache_write: 0,
+            // OpenRouter reports what the request actually cost.
+            reported_cost_usd: v.pointer("/usage/cost").and_then(|c| c.as_f64()),
+        };
+        Ok(JsonResponse {
+            value,
+            model,
+            usage,
+        })
     }
 }
 

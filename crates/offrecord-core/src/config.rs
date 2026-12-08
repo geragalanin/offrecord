@@ -109,7 +109,7 @@ impl Default for CallsConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub schema_version: u32,
@@ -118,8 +118,17 @@ pub struct Config {
     pub theme: Theme,
     pub auto_transcribe: bool,
     pub auto_summarize: bool,
+    /// Keep only the audio of recordings older than this many days (their
+    /// videos go to the Trash); `None` = never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_audio_only_days: Option<u32>,
     pub transcription: TranscriptionConfig,
     pub summary: SummaryConfig,
+    /// Monthly spending budget in USD (estimates); `None` = no budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monthly_budget_usd: Option<f64>,
+    /// Stop automatic transcription and notes once the budget is reached.
+    pub pause_when_over_budget: bool,
     /// Custom API base URLs per provider id (proxies, self-hosted servers).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub endpoints: BTreeMap<String, String>,
@@ -134,8 +143,11 @@ impl Default for Config {
             theme: Theme::default(),
             auto_transcribe: true,
             auto_summarize: true,
+            auto_audio_only_days: None,
             transcription: TranscriptionConfig::default(),
             summary: SummaryConfig::default(),
+            monthly_budget_usd: None,
+            pause_when_over_budget: true,
             endpoints: BTreeMap::new(),
             calls: CallsConfig::default(),
         }

@@ -12,6 +12,7 @@ import { LibraryView, MEDIA_EXTENSIONS, pickAndImport } from "./views/Library";
 import { MeetingView } from "./views/Meeting";
 import { Onboarding } from "./views/Onboarding";
 import { SettingsView } from "./views/Settings";
+import { UsagePage } from "./views/Usage";
 
 /** Files dropped onto the window are imported. */
 function useDropImport(enabled: boolean, onError: (e: string) => void) {
@@ -93,6 +94,7 @@ export function App() {
         {route.view === "meeting" ? (
           <MeetingView key={route.id} id={route.id} at={route.at} router={router} info={info} />
         ) : null}
+        {route.view === "usage" ? <UsagePage router={router} info={info} /> : null}
         {route.view === "settings" ? (
           <SettingsView router={router} info={info} section={route.section} />
         ) : null}

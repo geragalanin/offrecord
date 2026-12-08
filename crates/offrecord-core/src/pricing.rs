@@ -1,0 +1,132 @@
+//! List prices used to estimate what each request cost. Providers bill from
+//! their own records; these numbers only power Offrecord's estimates.
+
+/// When the prices below were last checked.
+pub const PRICES_AS_OF: &str = "2026-12";
+
+/// USD per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LlmPrice {
+    pub input: f64,
+    pub output: f64,
+    /// Cached input reads; `None` = billed like regular input.
+    pub cache_read: Option<f64>,
+    /// Cache writes; `None` = billed like regular input.
+    pub cache_write: Option<f64>,
+}
+
+const fn price(input: f64, output: f64) -> LlmPrice {
+    LlmPrice {
+        input,
+        output,
+        cache_read: None,
+        cache_write: None,
+    }
+}
+
+const fn cached(input: f64, output: f64, read: f64, write: f64) -> LlmPrice {
+    LlmPrice {
+        input,
+        output,
+        cache_read: Some(read),
+        cache_write: Some(write),
+    }
+}
+
+/// Price for a notes model, if known. Local servers are free.
+pub fn llm_price(provider: &str, model: &str) -> Option<LlmPrice> {
+    if matches!(provider, "ollama" | "lmstudio") {
+        return Some(price(0.0, 0.0));
+    }
+    let m = model.to_ascii_lowercase();
+    let p = match (provider, m.as_str()) {
+        // Anthropic: 5-minute cache writes cost 1.25x input.
+        ("anthropic", "claude-opus-5-5") => cached(4.0, 20.0, 0.20, 5.0),
+        ("anthropic", "claude-opus-5") => cached(5.0, 25.0, 0.50, 6.25),
+        ("anthropic", "claude-sonnet-5-5") => cached(2.0, 10.0, 0.10, 2.5),
+        ("anthropic", "claude-sonnet-5") => cached(2.0, 10.0, 0.20, 2.5),
+        ("anthropic", "claude-haiku-5-5") => cached(0.10, 0.50, 0.01, 0.125),
+        ("anthropic", "claude-fable-5-2") => cached(8.0, 40.0, 0.20, 10.0),
+        ("anthropic", "claude-opus-4-8") => cached(5.0, 25.0, 0.50, 6.25),
+        ("openai", "gpt-6.2-astra") => price(8.0, 40.0),
+        ("openai", "gpt-6.2-sol") => price(2.0, 10.0),
+        ("openai", "gpt-6.1-terra") => price(1.0, 5.0),
+        ("openai", "gpt-6-luna") => price(0.10, 0.50),
+        ("xai", "grok-4.7") => price(2.0, 6.0),
+        _ => return None,
+    };
+    Some(p)
+}
+
+/// Speech-to-text price per hour of audio, if known.
+pub fn stt_price_per_hour(provider: &str, model: &str) -> Option<f64> {
+    match (provider, model) {
+        ("xai", _) => Some(0.10),
+        ("openai", "gpt-4o-transcribe-diarize" | "whisper-1" | "gpt-4o-transcribe") => Some(0.36),
+        ("openai", "gpt-4o-mini-transcribe") => Some(0.18),
+        _ => None,
+    }
+}
+
+/// Token counts reported by a language-model response.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TokenUsage {
+    /// Uncached input tokens.
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// Cost the provider reported itself (OpenRouter).
+    pub reported_cost_usd: Option<f64>,
+}
+
+/// Estimated cost of one request, or `None` when the model's price is unknown.
+pub fn llm_cost(provider: &str, model: &str, usage: &TokenUsage) -> Option<f64> {
+    if let Some(c) = usage.reported_cost_usd {
+        return Some(c);
+    }
+    let p = llm_price(provider, model)?;
+    let per = |tokens: u64, rate: f64| tokens as f64 * rate / 1_000_000.0;
+    Some(
+        per(usage.input, p.input)
+            + per(usage.output, p.output)
+            + per(usage.cache_read, p.cache_read.unwrap_or(p.input))
+            + per(usage.cache_write, p.cache_write.unwrap_or(p.input)),
+    )
+}
+
+pub fn stt_cost(provider: &str, model: &str, audio_ms: u64) -> Option<f64> {
+    stt_price_per_hour(provider, model).map(|h| h * audio_ms as f64 / 3_600_000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_costs() {
+        let u = TokenUsage {
+            input: 1_000_000,
+            output: 100_000,
+            cache_read: 1_000_000,
+            cache_write: 0,
+            reported_cost_usd: None,
+        };
+        let c = llm_cost("anthropic", "claude-opus-5-5", &u).unwrap();
+        assert!((c - (4.0 + 2.0 + 0.2)).abs() < 1e-9, "{c}");
+        assert_eq!(llm_cost("ollama", "llama3.3", &u), Some(0.0));
+        assert_eq!(llm_cost("gemini", "unknown-model", &u), None);
+        let reported = TokenUsage {
+            reported_cost_usd: Some(0.0123),
+            ..u
+        };
+        assert_eq!(llm_cost("openrouter", "anything", &reported), Some(0.0123));
+    }
+
+    #[test]
+    fn stt_costs() {
+        let c = stt_cost("xai", "grok-voice-transcribe-2.0", 1_800_000).unwrap();
+        assert!((c - 0.05).abs() < 1e-9);
+        assert!(stt_cost("other", "x", 1).is_none());
+    }
+}

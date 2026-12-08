@@ -83,6 +83,15 @@ function Card({ m, onOpen }: { m: MeetingCard; onOpen: () => void }) {
             )}
           </div>
         )}
+        {m.media_kind === "audio" && m.thumbnail ? (
+          <span
+            className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white"
+            title="Only the audio is kept"
+          >
+            <AudioLines className="h-3 w-3" />
+            Audio
+          </span>
+        ) : null}
         {m.duration_ms ? (
           <span className="tabular absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">
             {formatClock(m.duration_ms)}
@@ -189,8 +198,8 @@ function EmptyLibrary({ router, onImport }: { router: Router; onImport: () => vo
       </div>
       <h2 className="text-[15px] font-semibold">No recordings yet</h2>
       <p className="mt-1 text-[13px] text-fg-muted">
-        Record a Google Meet call with the Chrome extension or a call in the Microsoft Teams app, or
-        import audio and video files you already have.
+        Record a Google Meet or Microsoft Teams call with the Chrome extension or a call in the
+        Microsoft Teams app, or import audio and video files you already have.
       </p>
       <div className="mt-5 flex gap-2">
         <Button onClick={() => router.go({ view: "settings", section: "extension" })}>

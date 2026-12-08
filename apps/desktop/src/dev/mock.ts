@@ -42,7 +42,7 @@ const cards: MeetingCard[] = [
     started_at: iso(5 * H),
     duration_ms: 62 * 60_000,
     source: "recorded",
-    platform: "google-meet",
+    platform: "microsoft-teams",
     media_kind: "video",
     thumbnail: null,
     transcribe: "running",
@@ -272,6 +272,25 @@ const detail: MeetingDetail = {
       summarize: { status: "done" },
     },
     recording: { mic_captured: true },
+    usage: [
+      {
+        at: iso(H),
+        kind: "transcription",
+        provider: "xai",
+        model: "grok-voice-transcribe-2.0",
+        audio_ms: 46 * 60_000,
+        cost_usd: 0.077,
+      },
+      {
+        at: iso(H),
+        kind: "notes",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        input_tokens: 21_000,
+        output_tokens: 1_400,
+        cost_usd: 0.112,
+      },
+    ],
     transcription: { provider: "xai", model: "grok-voice-transcribe-2.0", at: iso(H) },
     summary: {
       provider: "anthropic",
@@ -281,7 +300,7 @@ const detail: MeetingDetail = {
     },
   },
   dir: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync",
-  media_path: null,
+  media_path: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync/video.mp4",
   transcript: {
     language: "en",
     provider: "xai",
@@ -375,6 +394,67 @@ const callsStatus: CallsStatus = {
   active: ["microsoft-teams"],
 };
 
+function usageView() {
+  const day = (n: number) => {
+    const d = new Date(now - n * 24 * H);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const by_day = [0, 1, 3, 4, 6, 9, 12, 13, 17, 20, 24, 27].map((n, i) => ({
+    date: day(n),
+    usd: [0.18, 0.06, 0.31, 0.12, 0.09, 0.22, 0.05, 0.4, 0.11, 0.08, 0.26, 0.14][i] ?? 0,
+  }));
+  const total = by_day.reduce((a, d) => a + d.usd, 0);
+  return {
+    summary: {
+      total_usd: total,
+      transcription_usd: total * 0.62,
+      notes_usd: total * 0.38,
+      audio_ms: 14.5 * H,
+      tokens: 412_000,
+      meetings: 17,
+      unpriced_requests: 0,
+      by_provider: [
+        {
+          provider: "xai",
+          transcription_usd: total * 0.5,
+          notes_usd: 0,
+          audio_ms: 12 * H,
+          tokens: 0,
+          requests: 14,
+        },
+        {
+          provider: "anthropic",
+          transcription_usd: 0,
+          notes_usd: total * 0.33,
+          audio_ms: 0,
+          tokens: 380_000,
+          requests: 15,
+        },
+        {
+          provider: "openai",
+          transcription_usd: total * 0.12,
+          notes_usd: total * 0.05,
+          audio_ms: 2.5 * H,
+          tokens: 32_000,
+          requests: 4,
+        },
+      ],
+      by_meeting: cards.map((c, i) => ({
+        meeting_id: c.id,
+        title: c.title,
+        last_at: c.started_at,
+        transcription_usd: [0.08, 0.1, 0.05, 0.04, 0.09][i] ?? 0,
+        notes_usd: [0.04, 0.05, 0, 0.03, 0][i] ?? 0,
+      })),
+      by_day,
+      this_month_usd: total * 0.8,
+    },
+    budget_usd: 5,
+    pause_when_over_budget: true,
+    prices_as_of: "2026-12",
+  };
+}
+
 export function install() {
   mockWindows("main");
   mockConvertFileSrc("macos");
@@ -395,6 +475,10 @@ export function install() {
             id: card.id,
             title: card.title,
             source: card.source,
+            media:
+              card.media_kind === "audio"
+                ? { kind: "audio", file: `${card.title}.m4a` }
+                : detail.meeting.media,
             stages: {
               finalize: { status: "done" },
               transcribe:
@@ -405,6 +489,8 @@ export function install() {
             },
             summary: undefined,
           },
+          media_path:
+            card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
           transcript: card.transcribe === "done" ? detail.transcript : null,
           summary_markdown: card.summarize === "done" ? detail.summary_markdown : null,
         };
@@ -426,6 +512,47 @@ export function install() {
         return callsStatus;
       case "calls_request_permission":
         return "granted";
+      case "usage_summary":
+        return usageView();
+      case "get_launch_at_login":
+        return true;
+      case "waveform": {
+        // Speech-like loudness with pauses, the same every time.
+        let seed = String(a.id ?? "m").length * 9301 + 49297;
+        const rand = () => {
+          seed = (seed * 9301 + 49297) % 233280;
+          return seed / 233280;
+        };
+        const peaks = Array.from({ length: 600 }, (_, i) => {
+          const pause = Math.sin(i / 7) > 0.85 || Math.sin(i / 23) > 0.95;
+          return pause ? 0.05 + rand() * 0.08 : 0.35 + rand() * 0.6;
+        });
+        return { duration_ms: 46 * 60_000, peaks };
+      }
+      case "audio_only_estimate":
+        return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000 };
+      case "keep_audio_only":
+        return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000, in_trash: true, note: null };
+      case "storage_summary": {
+        const days = Number(a.olderThanDays ?? 30);
+        const older = days <= 14 ? 9 : days <= 30 ? 6 : days <= 90 ? 3 : 0;
+        return {
+          library: "/Users/me/Offrecord",
+          usage: {
+            total_bytes: 14_800_000_000,
+            meetings: 31,
+            video_bytes: 13_900_000_000,
+            video_meetings: 24,
+          },
+          older_count: older,
+          older_bytes: older * 1_150_000_000,
+          auto_days: null,
+          running: false,
+        };
+      }
+      case "keep_audio_only_older_than":
+      case "set_auto_audio_only":
+        return 0;
       case "plugin:event|listen":
         return 1;
       default:

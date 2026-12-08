@@ -9,6 +9,7 @@ export type Route =
 
 export type SettingsSection =
   | "general"
+  | "storage"
   | "keys"
   | "transcription"
   | "notes"

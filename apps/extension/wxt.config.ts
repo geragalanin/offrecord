@@ -11,7 +11,7 @@ const PUBLIC_KEY =
 export default defineConfig({
   manifest: {
     name: "Offrecord",
-    description: "Record Google Meet calls to your own computer.",
+    description: "Record Google Meet and Microsoft Teams calls to your own computer.",
     key: PUBLIC_KEY,
     minimum_chrome_version: "126",
     permissions: ["tabCapture", "offscreen", "activeTab", "nativeMessaging", "storage"],

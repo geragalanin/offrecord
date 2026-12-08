@@ -1,6 +1,7 @@
 # Offrecord
 
-Local-first meeting recorder. Record Google Meet calls from Chrome, keep every
+Local-first meeting recorder. Record Google Meet and Microsoft Teams calls from
+Chrome, keep every
 file on your own disk, transcribe with your own API keys, and let your AI agents
 read your meetings through MCP.
 
@@ -13,17 +14,21 @@ read your meetings through MCP.
 - **Your keys, your models.** Bring an API key for speech-to-text (xAI, OpenAI,
   more coming) and for notes (Anthropic, OpenAI, xAI, Gemini, OpenRouter, or a
   local model). Auto mode picks the best provider and falls back when one fails.
-- **Bot-free.** A Chrome extension records the Meet tab, and the app itself
+- **Bot-free.** A Chrome extension records the call tab, and the app itself
   offers to record calls in the Microsoft Teams app: no bot joins your call.
-- **Speaker-aware.** Diarization plus your own microphone track and Meet's active
-  speaker hints tell who said what.
+- **Speaker-aware.** Diarization plus your own microphone track and the call
+  page's participant names tell who said what.
+- **Know what you spend.** Every request records its cost, so you can see
+  spending per service, per meeting and per period, and set a monthly budget.
+- **Out of the way.** Offrecord lives in the menu bar; closing the window keeps
+  it ready for the next call.
 - **Agent-ready.** A built-in MCP server lets Claude, Cursor, Codex and other
   agents list, search and read your meetings.
 
 ## How it works
 
 ```
-Chrome (Meet tab) ──tabCapture──▶ Offrecord extension
+Chrome (Meet / Teams tab) ──tabCapture──▶ Offrecord extension
         │ native messaging (chunks)
         ▼
 offrecord-host ──▶ staging folder ──▶ Offrecord app: finalize ▶ transcribe ▶ summarize ▶ index

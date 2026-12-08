@@ -91,6 +91,16 @@ pub struct Media {
     pub height: Option<u32>,
 }
 
+/// The video was removed to save space and only its audio was kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoRemoved {
+    pub at: DateTime<Utc>,
+    /// File name the video had in the meeting folder.
+    pub file: String,
+    /// Size of the removed video.
+    pub bytes: u64,
+}
+
 /// Separate audio tracks of a recorded meeting, relative to the meeting folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tracks {
@@ -189,6 +199,9 @@ pub struct Meeting {
     pub tracks: Option<Tracks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
+    /// Set when the video was removed and only the audio kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_removed: Option<VideoRemoved>,
     /// Requested transcription language (`None` = auto-detect).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -206,6 +219,9 @@ pub struct Meeting {
     pub transcription: Option<ProviderInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<ProviderInfo>,
+    /// What processing this meeting cost (one record per billed request).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<crate::usage::UsageRecord>,
 }
 
 impl Meeting {
@@ -225,6 +241,7 @@ impl Meeting {
             media: None,
             tracks: None,
             thumbnail: None,
+            video_removed: None,
             language: None,
             participants: Vec::new(),
             speakers: BTreeMap::new(),
@@ -233,6 +250,7 @@ impl Meeting {
             import: None,
             transcription: None,
             summary: None,
+            usage: Vec::new(),
         }
     }
 

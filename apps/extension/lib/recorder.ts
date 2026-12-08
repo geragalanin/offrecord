@@ -1,6 +1,6 @@
 import type { HintEvent, StartInfo, StopReason, TimelineEvent } from "@offrecord/protocol";
 import { blobToBase64, pickMimeType } from "./media";
-import type { MeetState, RecordOptions } from "./messages";
+import type { CallState, RecordOptions } from "./messages";
 import { NativeLink, type PortLike } from "./native-link";
 
 const VIDEO_WIDTH = 1280;
@@ -14,7 +14,7 @@ export interface RecorderConfig {
   sessionId: string;
   streamId: string;
   options: RecordOptions;
-  meeting: MeetState | null;
+  meeting: CallState | null;
   platform: string;
   hostName: string;
   client: string;

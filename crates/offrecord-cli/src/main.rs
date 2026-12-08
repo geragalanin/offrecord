@@ -280,7 +280,8 @@ async fn main() -> Result<()> {
             for d in dirs {
                 print!("{} … ", d.display());
                 match pipeline::transcribe_meeting(&d, &config, &ff).await {
-                    Ok(()) => {
+                    Ok(record) => {
+                        offrecord_core::usage::append(&[record])?;
                         reindex_one(&d)?;
                         println!("done");
                     }
@@ -312,7 +313,8 @@ async fn main() -> Result<()> {
                 match offrecord_core::notes::summarize_meeting(&d, &config, template.as_deref())
                     .await
                 {
-                    Ok(n) => {
+                    Ok((n, record)) => {
+                        offrecord_core::usage::append(&[record])?;
                         reindex_one(&d)?;
                         println!("done: {}", n.title);
                     }

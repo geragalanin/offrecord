@@ -39,6 +39,28 @@ bun run typecheck
 bun run test
 ```
 
+## Pull requests and review comments
+
+A pull request is not ready, and is not reported as ready to merge, until
+its review comments are handled. Codex (`chatgpt-codex-connector[bot]`)
+reviews every pull request a few minutes after it is opened or updated, as
+do people.
+
+1. After opening or pushing to a PR, wait for CI and for the reviews, then
+   read every comment:
+   `gh api repos/geragalanin/offrecord/pulls/<n>/comments` (inline) and
+   `gh api repos/geragalanin/offrecord/pulls/<n>/reviews` (summaries).
+2. Check each claim before acting on it: reproduce it, run it against the
+   real service or a test. Reviewers are sometimes right for one case and
+   wrong for another.
+3. Fix what is real, with a test where one fits, run the checks above and
+   push.
+4. Reply on each thread: what was changed (commit) and how it was checked,
+   or why nothing changed, with the evidence. Then resolve the thread
+   (GraphQL `resolveReviewThread`; thread ids from
+   `pullRequest { reviewThreads { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } }`).
+5. Only then say the PR is ready, and say what was not verified.
+
 ## Patterns
 
 - **One staging format for every recorder.** The extension (through

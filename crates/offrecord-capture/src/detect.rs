@@ -52,7 +52,8 @@ impl Default for Timing {
 #[derive(Debug, Clone, Copy)]
 pub struct Observation<'a> {
     pub now_ms: u64,
-    /// Ids of call apps that are capturing from a microphone right now.
+    /// Ids of call apps that are in a call right now (see
+    /// [`crate::apps_in_call`]: recording from a microphone and playing).
     pub using_mic: &'a [&'static str],
     /// Call detection is turned on in Settings.
     pub enabled: bool,

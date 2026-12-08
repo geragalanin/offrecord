@@ -97,9 +97,13 @@ listed in `offrecord_capture::apps` and work the same way).
 1. **Detection.** While Offrecord runs (also hidden in the menu bar), a thread
    in `apps/desktop/src-tauri/src/calls.rs` polls Core Audio's process list
    once a second (`kAudioHardwarePropertyProcessObjectList`,
-   `kAudioProcessPropertyIsRunningInput`): a call app whose process (or helper,
-   e.g. `com.microsoft.teams2.modulehost`) records from a microphone for 2 s is
-   in a call. Browsers are never matched (the extension covers them). The
+   `kAudioProcessPropertyIsRunningInput` / `IsRunningOutput`): a call app
+   with a process (or helper, e.g. `com.microsoft.teams2.modulehost`) that
+   records from a microphone and plays audio for 2 s is in a call. Recording
+   alone is not enough: Teams keeps the microphone on its join screen after a
+   call ends, but stops playing there. With the Screen Recording permission,
+   a join screen is also recognized by its window title (Teams: "Meeting join
+   | …", English UI so far) and not offered until the user has joined. Browsers are never matched (the extension covers them). The
    rules live in a pure state machine (`offrecord_capture::detect`): one prompt
    at a time, nothing while another recording runs, quiet for the rest of a
    call after "Not now", and the call ends when the microphone stays off for

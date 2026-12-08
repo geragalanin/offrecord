@@ -233,10 +233,13 @@ fn top_right(app: &AppHandle, size: (f64, f64)) -> Option<PhysicalPosition<i32>>
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
     let margin = (12.0 * scale) as i32;
+    // Below the top strip where call apps keep their controls (Teams puts
+    // Leave in the top-right corner of a maximized meeting window).
+    let top = (64.0 * scale) as i32;
     let width = (size.0 * scale) as i32;
     Some(PhysicalPosition::new(
         area.position.x + area.size.width as i32 - width - margin,
-        area.position.y + margin,
+        area.position.y + top,
     ))
 }
 
@@ -280,17 +283,23 @@ fn present(app: &AppHandle, inner: &mut Inner) {
 
 /// Gives the keyboard back to the app the user was in (clicking the prompt
 /// activates Offrecord).
-fn return_focus(app: &AppHandle, inner: &Inner) {
-    let main_visible = app
-        .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
-    if main_visible {
-        return;
-    }
+/// Always, even with Offrecord's main window open: clicking the prompt
+/// activates Offrecord, which can raise that window over the call.
+fn return_focus(_app: &AppHandle, inner: &Inner) {
     if let Some(pid) = inner.return_focus_to {
         offrecord_capture::activate(pid);
     }
+}
+
+/// Call apps in a call now. Join screens don't count (when their window
+/// titles are readable), except for the call being recorded.
+fn active_calls(recording: Option<&str>) -> Vec<&'static str> {
+    let mut calls = offrecord_capture::apps_in_call();
+    if calls.iter().any(|a| Some(*a) != recording) {
+        let lobby = offrecord_capture::apps_in_lobby();
+        calls.retain(|a| Some(*a) == recording || !lobby.contains(a));
+    }
+    calls
 }
 
 // ---------- recording ----------
@@ -352,7 +361,7 @@ fn open_setup(app: &AppHandle) {
             .maximizable(false)
             .minimizable(false)
             .center()
-            .focused(true);
+            .visible(false);
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -367,6 +376,7 @@ fn open_setup(app: &AppHandle) {
                     mark_setup_done(&handle.state::<AppState>());
                 }
             });
+            let _ = w.show();
             let _ = w.set_focus();
         }
         Err(e) => tracing::error!("setup window: {e}"),
@@ -385,11 +395,25 @@ fn maybe_open_setup(app: &AppHandle) {
     {
         return;
     }
-    if setup_needed(&config) {
-        open_setup(app);
+    // Restarted from the setup (for Screen Recording): show it once more,
+    // so the user sees everything ticked and finishes it.
+    let resume = setup_resume_marker();
+    let resumed = resume.exists();
+    if resumed {
+        let _ = std::fs::remove_file(&resume);
+    }
+    if resumed || setup_needed(&config) {
+        // Build it on the main thread: a visible window built from this
+        // background thread came up without its webview.
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || open_setup(&handle));
     } else {
         mark_setup_done(&state);
     }
+}
+
+fn setup_resume_marker() -> std::path::PathBuf {
+    paths::app_data_dir().join(".setup-resume")
 }
 
 fn mark_setup_done(state: &AppState) {
@@ -601,12 +625,12 @@ fn tick(app: &AppHandle, tick_no: u64) {
     let state = app.state::<AppState>();
     let calls = app.state::<Calls>();
     let config = state.config();
-    let using_mic = offrecord_capture::apps_using_mic();
-
     if tick_no == 2 {
         maybe_open_setup(app);
     }
 
+    let recording_now = calls.lock().recording_app;
+    let using_mic = active_calls(recording_now);
     let mut inner = calls.lock();
     let busy = other_recording(&inner);
     let actions = inner.detector.observe(Observation {
@@ -895,7 +919,7 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
         recording: inner.recording_app,
         recordable: inner.detector.call_in_progress(),
         transcription: transcription(&mut inner, &config),
-        active: offrecord_capture::apps_using_mic(),
+        active: active_calls(inner.recording_app),
     }
 }
 
@@ -972,6 +996,9 @@ pub fn calls_open_app(app: AppHandle, section: String) {
 pub fn calls_restart(app: AppHandle) -> Result<(), String> {
     if app.state::<Calls>().lock().recording.is_some() {
         return Err("Stop the recording before restarting Offrecord.".into());
+    }
+    if app.get_webview_window(SETUP_WINDOW).is_some() {
+        let _ = std::fs::write(setup_resume_marker(), b"");
     }
     app.restart()
 }

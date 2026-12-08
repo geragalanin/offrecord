@@ -27,6 +27,59 @@ pub fn support() -> Result<(), String> {
     }
 }
 
+/// Call apps whose on-screen windows show their "join meeting" screen.
+pub fn lobby_apps() -> Vec<&'static str> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+
+    // Other apps' window titles are only readable with Screen Recording.
+    if !objc2_core_graphics::CGPreflightScreenCaptureAccess() {
+        return Vec::new();
+    }
+    let owners: Vec<(i32, &'static CallApp)> = audio_processes()
+        .into_iter()
+        .filter_map(|p| crate::apps::app_for_bundle(&p.bundle_id).map(|a| (p.pid, a)))
+        .filter(|(_, a)| !a.lobby_titles.is_empty())
+        .collect();
+    if owners.is_empty() {
+        return Vec::new();
+    }
+    let Some(list) = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    ) else {
+        return Vec::new();
+    };
+    // SAFETY: CGWindowListCopyWindowInfo returns a CFArray of CFDictionary,
+    // toll-free bridged to NSArray<NSDictionary>; `list` outlives the borrow.
+    let windows: &NSArray<NSDictionary<NSString, AnyObject>> =
+        unsafe { &*CFRetained::as_ptr(&list).as_ptr().cast() };
+    let pid_key = NSString::from_str("kCGWindowOwnerPID");
+    let name_key = NSString::from_str("kCGWindowName");
+    let mut out = Vec::new();
+    for w in windows.iter() {
+        let pid = w
+            .objectForKey(&pid_key)
+            .and_then(|v| Retained::downcast::<NSNumber>(v).ok())
+            .map(|n| n.intValue());
+        let name = w
+            .objectForKey(&name_key)
+            .and_then(|v| Retained::downcast::<NSString>(v).ok())
+            .map(|s| s.to_string());
+        if let (Some(pid), Some(name)) = (pid, name)
+            && let Some((_, app)) = owners.iter().find(|(p, _)| *p == pid)
+            && app.is_lobby_title(&name)
+            && !out.contains(&app.id)
+        {
+            out.push(app.id);
+        }
+    }
+    out
+}
+
 pub fn audio_processes() -> Vec<AudioProcess> {
     if !objc2::available!(macos = 14.0) {
         return Vec::new();

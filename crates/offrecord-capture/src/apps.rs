@@ -22,6 +22,10 @@ pub struct CallApp {
     pub call_noun: &'static str,
     /// Bundle ids of the app and its helpers (prefix match on `id.` too).
     pub bundle_ids: &'static [&'static str],
+    /// Window title prefixes of the app's "join meeting" screen. The app
+    /// already uses the microphone there, but the call has not started.
+    /// Only readable with the Screen Recording permission.
+    pub lobby_titles: &'static [&'static str],
 }
 
 pub const TEAMS: CallApp = CallApp {
@@ -32,6 +36,10 @@ pub const TEAMS: CallApp = CallApp {
     // `com.microsoft.teams2.modulehost` (media) and `.helper` (WebView) are
     // covered by the prefix rule.
     bundle_ids: &["com.microsoft.teams2"],
+    // "Meeting join | <meeting name>"; becomes "<meeting name>" once joined.
+    // Other UI languages are not known yet: there the offer comes on the
+    // join screen.
+    lobby_titles: &["Meeting join |"],
 };
 
 pub const ZOOM: CallApp = CallApp {
@@ -40,6 +48,7 @@ pub const ZOOM: CallApp = CallApp {
     short_name: "Zoom",
     call_noun: "meeting",
     bundle_ids: &["us.zoom.xos"],
+    lobby_titles: &[],
 };
 
 pub const WEBEX: CallApp = CallApp {
@@ -48,6 +57,7 @@ pub const WEBEX: CallApp = CallApp {
     short_name: "Webex",
     call_noun: "meeting",
     bundle_ids: &["Cisco-Systems.Spark", "com.webex.meetingmanager"],
+    lobby_titles: &[],
 };
 
 pub const SLACK: CallApp = CallApp {
@@ -56,6 +66,7 @@ pub const SLACK: CallApp = CallApp {
     short_name: "Slack",
     call_noun: "huddle",
     bundle_ids: &["com.tinyspeck.slackmacgap"],
+    lobby_titles: &[],
 };
 
 /// Every supported app, in the order Settings lists them.
@@ -91,6 +102,11 @@ impl CallApp {
     /// Whether a process with this bundle id belongs to the app.
     pub fn matches(&self, bundle_id: &str) -> bool {
         !is_browser(bundle_id) && self.bundle_ids.iter().any(|p| matches_prefix(bundle_id, p))
+    }
+
+    /// Whether a window title is the app's "join meeting" screen.
+    pub fn is_lobby_title(&self, title: &str) -> bool {
+        self.lobby_titles.iter().any(|p| title.starts_with(p))
     }
 }
 
@@ -133,6 +149,14 @@ mod tests {
         assert!(!is_browser("us.zoom.xos"));
         assert_eq!(app_for_bundle("us.zoom.xos").map(|a| a.id), Some("zoom"));
         assert!(app_for_bundle("com.google.Chrome").is_none());
+    }
+
+    #[test]
+    fn teams_join_screen_is_recognized_by_its_title() {
+        assert!(TEAMS.is_lobby_title("Meeting join | Weekly sync"));
+        assert!(!TEAMS.is_lobby_title("Weekly sync"));
+        assert!(!TEAMS.is_lobby_title("Chat | Microsoft Teams"));
+        assert!(!ZOOM.is_lobby_title("Meeting join | Weekly sync"));
     }
 
     #[test]

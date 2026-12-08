@@ -90,17 +90,25 @@ pub fn audio_processes() -> Vec<AudioProcess> {
     platform::audio_processes()
 }
 
-/// Call apps that are recording from a microphone right now.
-pub fn apps_using_mic() -> Vec<&'static str> {
+/// Call apps in a call right now: one of their processes both records from
+/// a microphone and plays audio. Recording alone is not enough: Teams keeps
+/// the microphone on its join screen after leaving a call, but stops playing.
+pub fn apps_in_call() -> Vec<&'static str> {
     let mut ids: Vec<&'static str> = audio_processes()
         .iter()
-        .filter(|p| p.input)
+        .filter(|p| p.input && p.output)
         .filter_map(|p| apps::app_for_bundle(&p.bundle_id))
         .map(|a| a.id)
         .collect();
     ids.sort_unstable();
     ids.dedup();
     ids
+}
+
+/// Call apps showing their "join meeting" screen (from window titles, which
+/// need the Screen Recording permission; empty without it).
+pub fn apps_in_lobby() -> Vec<&'static str> {
+    platform::lobby_apps()
 }
 
 pub fn permission(kind: PermissionKind) -> Permission {

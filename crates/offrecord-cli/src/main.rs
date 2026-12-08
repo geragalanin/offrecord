@@ -117,7 +117,7 @@ async fn main() -> Result<()> {
             println!("config:    {}", paths::config_file().display());
             println!("index:     {}", paths::index_db().display());
             println!("staging:   {}", paths::staging_dir().display());
-            let has_key = |p: &str| secrets::get_api_key(p).ok().flatten().is_some();
+            let has_key = secrets::has_api_key;
             let chain = |c: Vec<providers::Resolved>| {
                 c.iter()
                     .map(|r| format!("{} ({})", r.provider.name, r.model))

@@ -332,8 +332,7 @@ fn transcription(inner: &mut Inner, config: &Config) -> Option<&'static str> {
     {
         return name;
     }
-    let has_key = |p: &str| secrets::get_api_key(p).ok().flatten().is_some();
-    let name = providers::stt_candidates(config, &has_key)
+    let name = providers::stt_candidates(config, &secrets::has_api_key)
         .ok()
         .and_then(|v| v.first().map(|r| r.provider.name));
     inner.stt = Some((Instant::now(), name));

@@ -54,15 +54,21 @@ bundle, not `bun run dev`:
 cd apps/desktop
 bun run tauri build --debug --bundles app --config '{"build":{"beforeBuildCommand":"bash ../../scripts/prepare-sidecars.sh debug && bun run build"}}'
 cd ../..
-codesign --force --deep -s - target/debug/bundle/macos/Offrecord.app
+bash scripts/sign-dev-app.sh
 open -n --env OFFRECORD_HOME=/tmp/offrecord-test --env OFFRECORD_SKIP_HELPER_INSTALL=1 \
   --env OFFRECORD_LOG=info,offrecord_capture=debug target/debug/bundle/macos/Offrecord.app
 ```
 
-- An ad-hoc signature changes with every build, so macOS may ask for System
-  Audio Recording and the microphone again, Screen Recording has to be
-  allowed again (then restart the app), and the keychain may ask whether the
-  new build may read the API keys.
+- `scripts/sign-dev-app.sh` signs with your Developer ID Application or
+  Apple Development certificate if the keychain has one (or
+  `OFFRECORD_SIGN_IDENTITY`). That signature stays the same across builds, so
+  macOS keeps the permissions and, after one **Always Allow**, lets every
+  build read the API keys. The first time, macOS may ask to let `codesign`
+  use the certificate's key. Without a certificate the script signs ad hoc,
+  which changes with every build: macOS asks for System Audio Recording and
+  the microphone again, Screen Recording has to be allowed again (then
+  restart the app), and the keychain asks before the build first uses an API
+  key.
 - A solo "Meet now" in Teams is enough to test detection, recording and the
   automatic stop when you leave.
 - A debug bundle needs several GB in `target/`.

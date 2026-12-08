@@ -37,7 +37,13 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
 ```
 
 API keys live in the OS keychain (macOS Keychain, Windows Credential Manager,
-Secret Service on Linux).
+Secret Service on Linux). On macOS, reading a key's secret asks for the
+keychain password whenever the app's code signature is not one the item
+trusts: every build of an ad-hoc signed app counts as a new app. So
+`secrets::has_api_key` answers "is there a key?" from the item's attributes,
+which never asks, and a key is read only when a request needs it, then kept
+in memory for the rest of the process. A build signed with a certificate
+keeps the same identity across builds and updates, so "Always Allow" sticks.
 
 ## Library
 

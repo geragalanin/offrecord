@@ -201,7 +201,7 @@ pub fn render_markdown(notes: &Notes) -> String {
 }
 
 fn has_key(provider: &str) -> bool {
-    secrets::get_api_key(provider).ok().flatten().is_some()
+    secrets::has_api_key(provider)
 }
 
 /// Writes notes for a transcribed meeting with the given (or default) template.

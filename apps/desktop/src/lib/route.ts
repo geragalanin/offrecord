@@ -12,6 +12,7 @@ export type SettingsSection =
   | "transcription"
   | "notes"
   | "templates"
+  | "calls"
   | "extension"
   | "agents"
   | "about";

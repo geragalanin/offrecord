@@ -1,0 +1,746 @@
+//! Calls in desktop apps (Microsoft Teams first): notices a call starting
+//! while Offrecord runs (also hidden in the menu bar), offers to record it in
+//! a small floating window, records it, and stops when the call ends.
+//!
+//! Detection rules live in `offrecord_capture::detect`; recording writes a
+//! normal staging session, which the staging watcher in `jobs.rs` finalizes
+//! like a recording from the browser extension.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use offrecord_capture::apps::{self, CallApp};
+use offrecord_capture::detect::{Action, Detector, Observation, Timing};
+use offrecord_capture::recorder::{AudioCodec, Levels};
+use offrecord_capture::{CallRecording, Permission, PermissionKind, StartOptions};
+use offrecord_core::paths;
+use offrecord_core::staging::{SessionState, list_sessions};
+use serde::{Deserialize, Serialize};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+
+use crate::state::AppState;
+
+pub const WINDOW: &str = "call-prompt";
+const POLL: Duration = Duration::from_secs(1);
+/// How long "Saved" stays on screen after a recording ends.
+const SAVED_FOR: Duration = Duration::from_secs(4);
+/// How long an error stays on screen without an answer.
+const ERROR_FOR: Duration = Duration::from_secs(30);
+
+// ---------- what the prompt window shows ----------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppView {
+    id: &'static str,
+    name: &'static str,
+    short_name: &'static str,
+    call_noun: &'static str,
+    icon: Option<String>,
+}
+
+/// State of the floating window, sent to it as the `call-ui` event.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum CallUi {
+    Hidden,
+    /// "Record this Teams call?"
+    Prompt {
+        app: AppView,
+        shown_at_ms: i64,
+        expires_at_ms: i64,
+        record_mic: bool,
+    },
+    /// Asking for permissions and starting the capture.
+    Starting {
+        app: AppView,
+    },
+    Recording {
+        app: AppView,
+        started_at_ms: i64,
+        /// Name of the recorded microphone; `None` = not recorded.
+        mic: Option<String>,
+        /// Why the microphone is not recorded, if it is not.
+        mic_note: Option<String>,
+    },
+    Saved {
+        app: AppView,
+    },
+    Error {
+        app: Option<AppView>,
+        message: String,
+        /// Permission whose System Settings pane would fix it.
+        permission: Option<PermissionKind>,
+    },
+}
+
+impl CallUi {
+    /// Window size in points.
+    fn size(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::Hidden => None,
+            Self::Prompt { .. } | Self::Error { .. } => Some((360.0, 128.0)),
+            Self::Starting { .. } | Self::Recording { .. } | Self::Saved { .. } => {
+                Some((300.0, 48.0))
+            }
+        }
+    }
+
+    /// The small indicator (as opposed to the prompt card).
+    fn compact(&self) -> bool {
+        matches!(
+            self,
+            Self::Starting { .. } | Self::Recording { .. } | Self::Saved { .. }
+        )
+    }
+}
+
+// ---------- state ----------
+
+struct Inner {
+    detector: Detector,
+    recording: Option<CallRecording>,
+    recording_app: Option<&'static str>,
+    recording_started_ms: i64,
+    mic_note: Option<String>,
+    ui: CallUi,
+    /// App that was in front when the prompt appeared, to give focus back.
+    return_focus_to: Option<i32>,
+    icons: HashMap<&'static str, Option<String>>,
+    hide_at: Option<Instant>,
+    /// What the window showed last (to keep a dragged indicator in place).
+    shown: Option<bool>,
+    styled: bool,
+}
+
+pub struct Calls {
+    inner: Mutex<Inner>,
+}
+
+impl Calls {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                detector: Detector::new(Timing::default()),
+                recording: None,
+                recording_app: None,
+                recording_started_ms: 0,
+                mic_note: None,
+                ui: CallUi::Hidden,
+                return_focus_to: None,
+                icons: HashMap::new(),
+                hide_at: None,
+                shown: None,
+                styled: false,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn app_view(inner: &mut Inner, app: &'static CallApp) -> AppView {
+    let icon = inner
+        .icons
+        .entry(app.id)
+        .or_insert_with(|| offrecord_capture::app_icon_data_url(app))
+        .clone();
+    AppView {
+        id: app.id,
+        name: app.name,
+        short_name: app.short_name,
+        call_noun: app.call_noun,
+        icon,
+    }
+}
+
+// ---------- the floating window ----------
+
+fn prompt_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        return Some(w);
+    }
+    let built = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("prompt.html".into()))
+        .title("Offrecord")
+        .inner_size(360.0, 128.0)
+        .decorations(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .focused(false)
+        .focusable(false)
+        .accept_first_mouse(true)
+        .visible(false)
+        .build();
+    match built {
+        Ok(w) => Some(w),
+        Err(e) => {
+            tracing::error!("call prompt window: {e}");
+            None
+        }
+    }
+}
+
+/// Top-left corner for a window of `size` points in the top-right corner of
+/// the screen the pointer is on.
+fn top_right(app: &AppHandle, size: (f64, f64)) -> Option<PhysicalPosition<i32>> {
+    let monitor = app
+        .cursor_position()
+        .ok()
+        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let margin = (12.0 * scale) as i32;
+    let width = (size.0 * scale) as i32;
+    Some(PhysicalPosition::new(
+        area.position.x + area.size.width as i32 - width - margin,
+        area.position.y + margin,
+    ))
+}
+
+/// Shows, resizes or hides the window for `ui` and tells it what to show.
+///
+/// Called from the monitor thread and from commands, never from the main
+/// thread while holding the lock (commands are async for that reason).
+fn present(app: &AppHandle, inner: &mut Inner) {
+    let ui = inner.ui.clone();
+    let _ = app.emit("call-ui", &ui);
+    let was_compact = inner.shown;
+    let Some(size) = ui.size() else {
+        inner.shown = None;
+        if let Some(w) = app.get_webview_window(WINDOW) {
+            let _ = w.hide();
+        }
+        return;
+    };
+    inner.shown = Some(ui.compact());
+    if matches!(ui, CallUi::Error { .. }) {
+        inner.hide_at = Some(Instant::now() + ERROR_FOR);
+    }
+    let Some(w) = prompt_window(app) else {
+        return;
+    };
+    if !inner.styled {
+        inner.styled = true;
+        let w2 = w.clone();
+        let _ = app.run_on_main_thread(move || {
+            offrecord_capture::style_floating_window(&w2, 12.0);
+        });
+    }
+    // The indicator stays where the user dragged it until it hides.
+    let keep_place = was_compact == Some(true) && ui.compact();
+    let _ = w.set_size(LogicalSize::new(size.0, size.1));
+    if !keep_place && let Some(p) = top_right(app, size) {
+        let _ = w.set_position(p);
+    }
+    let _ = w.show();
+}
+
+/// Gives the keyboard back to the app the user was in (clicking the prompt
+/// activates Offrecord).
+fn return_focus(app: &AppHandle, inner: &Inner) {
+    let main_visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if main_visible {
+        return;
+    }
+    if let Some(pid) = inner.return_focus_to {
+        offrecord_capture::activate(pid);
+    }
+}
+
+// ---------- recording ----------
+
+/// A recording from the extension (or any session we did not start).
+fn other_recording(inner: &Inner) -> bool {
+    let ours = inner.recording.as_ref().map(|r| r.session_id().to_string());
+    list_sessions(&paths::staging_dir())
+        .unwrap_or_default()
+        .iter()
+        .any(|s| s.state == SessionState::Recording && Some(&s.id) != ours.as_ref())
+}
+
+/// Asks for a permission if macOS has not asked yet; waits for the answer.
+fn ensure(kind: PermissionKind) -> Permission {
+    let status = offrecord_capture::permission(kind);
+    if status != Permission::NotDetermined {
+        return status;
+    }
+    let (tx, rx) = mpsc::channel();
+    offrecord_capture::request_permission(
+        kind,
+        Box::new(move |p| {
+            let _ = tx.send(p);
+        }),
+    );
+    rx.recv_timeout(Duration::from_secs(120))
+        .unwrap_or(Permission::NotDetermined)
+}
+
+fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
+    let state = app.state::<AppState>();
+    let calls = app.state::<Calls>();
+    let config = state.config();
+    let fail = |message: String, permission: Option<PermissionKind>| {
+        let mut inner = calls.lock();
+        inner.detector.recording_stopped(call_app.id);
+        let view = app_view(&mut inner, call_app);
+        inner.ui = CallUi::Error {
+            app: Some(view),
+            message,
+            permission,
+        };
+        inner.hide_at = None;
+        present(app, &mut inner);
+    };
+
+    let ffmpeg = match state.ffmpeg() {
+        Ok(f) => f.clone(),
+        Err(e) => return fail(e, None),
+    };
+    if state.library().is_none() {
+        return fail("Choose a library folder in Offrecord first.".into(), None);
+    }
+    if ensure(PermissionKind::SystemAudio) == Permission::Denied {
+        return fail(
+            format!(
+                "Offrecord can't hear {}. Allow it under System Audio Recording.",
+                call_app.short_name
+            ),
+            Some(PermissionKind::SystemAudio),
+        );
+    }
+    let mut mic_note = None;
+    let record_mic = if config.calls.record_mic {
+        match ensure(PermissionKind::Microphone) {
+            Permission::Granted | Permission::Unknown => true,
+            _ => {
+                mic_note = Some("Your mic isn't recorded: no permission.".to_string());
+                false
+            }
+        }
+    } else {
+        mic_note = Some("Your mic isn't recorded (Settings → Calls).".to_string());
+        false
+    };
+
+    let result = CallRecording::start(
+        call_app,
+        StartOptions {
+            staging_root: paths::staging_dir(),
+            ffmpeg: ffmpeg.ffmpeg.clone(),
+            codec: AudioCodec::pick(&ffmpeg),
+            record_mic,
+            language: config.transcription.language.clone(),
+            client: format!("Offrecord {}", env!("CARGO_PKG_VERSION")),
+        },
+    );
+    let mut inner = calls.lock();
+    match result {
+        Ok(rec) => {
+            tracing::info!(
+                app = call_app.id,
+                session = rec.session_id(),
+                "call recording started"
+            );
+            if record_mic && rec.mic().is_none() {
+                mic_note = Some("Your mic isn't recorded: no microphone found.".into());
+            }
+            let view = app_view(&mut inner, call_app);
+            inner.ui = CallUi::Recording {
+                app: view,
+                started_at_ms: now_ms(),
+                mic: rec.mic().map(str::to_string),
+                mic_note: mic_note.clone(),
+            };
+            inner.recording_started_ms = now_ms();
+            inner.mic_note = mic_note;
+            inner.recording_app = Some(call_app.id);
+            inner.recording = Some(rec);
+            present(app, &mut inner);
+            drop(inner);
+            crate::tray::set_call_recording(app, Some(call_app.short_name));
+            let _ = app.emit("library-changed", serde_json::json!({ "id": null }));
+        }
+        Err(e) => {
+            drop(inner);
+            tracing::warn!(app = call_app.id, "call recording failed to start: {e}");
+            let permission = e.contains("tap").then_some(PermissionKind::SystemAudio);
+            fail(e, permission);
+        }
+    }
+}
+
+/// Stops the current recording (call ended, Stop pressed, or an error).
+fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
+    let calls = app.state::<Calls>();
+    let (rec, call_app) = {
+        let mut inner = calls.lock();
+        let Some(rec) = inner.recording.take() else {
+            return;
+        };
+        inner.recording_app = None;
+        let call_app = rec.app();
+        if reason != "call_ended" {
+            inner.detector.recording_stopped(call_app.id);
+        }
+        let view = app_view(&mut inner, call_app);
+        inner.ui = if show_saved {
+            CallUi::Saved { app: view }
+        } else {
+            CallUi::Hidden
+        };
+        inner.hide_at = show_saved.then(|| Instant::now() + SAVED_FOR);
+        present(app, &mut inner);
+        (rec, call_app)
+    };
+    crate::tray::set_call_recording(app, None);
+    match rec.stop(reason) {
+        Ok(dir) => {
+            tracing::info!(app = call_app.id, dir = %dir.display(), reason, "call recording stopped")
+        }
+        Err(e) => tracing::error!(app = call_app.id, "stopping the call recording failed: {e}"),
+    }
+    let _ = app.emit("library-changed", serde_json::json!({ "id": null }));
+}
+
+// ---------- the monitor loop ----------
+
+fn tick(app: &AppHandle, tick_no: u64) {
+    let state = app.state::<AppState>();
+    let calls = app.state::<Calls>();
+    let config = state.config();
+    let using_mic = offrecord_capture::apps_using_mic();
+
+    let mut inner = calls.lock();
+    let busy = other_recording(&inner);
+    let actions = inner.detector.observe(Observation {
+        now_ms: now_ms().max(0) as u64,
+        using_mic: &using_mic,
+        enabled: config.calls.detect
+            && state.library().is_some()
+            && offrecord_capture::support().is_ok(),
+        ignored: &config.calls.ignored_apps,
+        busy,
+    });
+    let mut stop = false;
+    for action in actions {
+        match action {
+            Action::Prompt(id) => {
+                let Some(call_app) = apps::app_by_id(id) else {
+                    continue;
+                };
+                let me = std::process::id() as i32;
+                inner.return_focus_to = offrecord_capture::frontmost_pid().filter(|p| *p != me);
+                let view = app_view(&mut inner, call_app);
+                let shown = now_ms();
+                inner.ui = CallUi::Prompt {
+                    app: view,
+                    shown_at_ms: shown,
+                    expires_at_ms: shown + Timing::default().prompt_for_ms as i64,
+                    record_mic: config.calls.record_mic,
+                };
+                inner.hide_at = None;
+                tracing::info!(app = id, "call detected");
+                present(app, &mut inner);
+            }
+            Action::HidePrompt(id) => {
+                if matches!(&inner.ui, CallUi::Prompt { app, .. } if app.id == id) {
+                    inner.ui = CallUi::Hidden;
+                    present(app, &mut inner);
+                }
+            }
+            Action::Stop(id) => {
+                if inner.recording_app == Some(id) {
+                    stop = true;
+                }
+            }
+            Action::Record(_) => {}
+        }
+    }
+
+    // Keep the capture following the call app; stop on errors.
+    let mut failed = None;
+    if tick_no.is_multiple_of(2)
+        && let Some(rec) = inner.recording.as_mut()
+    {
+        failed = rec.maintain();
+    }
+    if let Some(rec) = &inner.recording {
+        let Levels {
+            mic,
+            remote,
+            seconds,
+        } = rec.levels();
+        let _ = app.emit_to(
+            WINDOW,
+            "call-levels",
+            serde_json::json!({ "mic": mic, "remote": remote, "seconds": seconds }),
+        );
+    }
+    if inner.hide_at.is_some_and(|t| Instant::now() >= t) {
+        inner.hide_at = None;
+        inner.ui = CallUi::Hidden;
+        present(app, &mut inner);
+    }
+    drop(inner);
+
+    if stop {
+        stop_recording(app, "call_ended", true);
+    } else if let Some(e) = failed {
+        tracing::error!("call recording failed: {e}");
+        stop_recording(app, "error", false);
+        let mut inner = calls.lock();
+        inner.ui = CallUi::Error {
+            app: None,
+            message: format!("Recording stopped: {e}"),
+            permission: None,
+        };
+        present(app, &mut inner);
+    }
+}
+
+pub fn setup(app: &AppHandle) {
+    app.manage(Calls::new());
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("offrecord-calls".into())
+        .spawn(move || {
+            let mut n = 0u64;
+            loop {
+                std::thread::sleep(POLL);
+                n += 1;
+                tick(&handle, n);
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::error!("call detection could not start: {e}");
+    }
+}
+
+/// Stops a running call recording before the app quits, so it is saved.
+pub fn shutdown(app: &AppHandle) {
+    if app.try_state::<Calls>().is_some() {
+        stop_recording(app, "app_quit", false);
+    }
+}
+
+// ---------- commands ----------
+
+// Commands run off the main thread (`async`): window getters used while
+// holding the lock wait for the main thread.
+
+#[tauri::command(async)]
+pub fn call_ui_state(app: AppHandle) -> CallUi {
+    app.state::<Calls>().lock().ui.clone()
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Record,
+    NotNow,
+    DontAsk,
+}
+
+/// The user's answer in the prompt.
+#[tauri::command(async)]
+pub fn call_respond(app: AppHandle, answer: Answer) {
+    let calls = app.state::<Calls>();
+    let mut inner = calls.lock();
+    let CallUi::Prompt { app: view, .. } = &inner.ui else {
+        return;
+    };
+    let id = view.id;
+    let Some(call_app) = apps::app_by_id(id) else {
+        return;
+    };
+    match answer {
+        Answer::Record => {
+            if inner.detector.record(id).is_none() {
+                inner.ui = CallUi::Hidden;
+                present(&app, &mut inner);
+                return;
+            }
+            let view = app_view(&mut inner, call_app);
+            inner.ui = CallUi::Starting { app: view };
+            present(&app, &mut inner);
+            return_focus(&app, &inner);
+            drop(inner);
+            let handle = app.clone();
+            std::thread::spawn(move || start_recording(&handle, call_app));
+        }
+        Answer::NotNow | Answer::DontAsk => {
+            inner.detector.dismiss(id);
+            inner.ui = CallUi::Hidden;
+            present(&app, &mut inner);
+            return_focus(&app, &inner);
+            drop(inner);
+            if matches!(answer, Answer::DontAsk) {
+                let state = app.state::<AppState>();
+                let mut config = state.config.write().expect("config lock");
+                if !config.calls.ignored_apps.iter().any(|a| a == id) {
+                    config.calls.ignored_apps.push(id.to_string());
+                }
+                if let Err(e) = config.save() {
+                    tracing::warn!("saving config: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// Stop in the recording indicator or the menu bar menu.
+#[tauri::command(async)]
+pub fn call_stop(app: AppHandle) {
+    std::thread::spawn(move || stop_recording(&app, "user", true));
+}
+
+/// Closes an error or "Saved" message.
+#[tauri::command(async)]
+pub fn call_close(app: AppHandle) {
+    let calls = app.state::<Calls>();
+    let mut inner = calls.lock();
+    if matches!(inner.ui, CallUi::Error { .. } | CallUi::Saved { .. }) {
+        inner.ui = CallUi::Hidden;
+        present(&app, &mut inner);
+        return_focus(&app, &inner);
+    }
+}
+
+#[derive(Serialize)]
+pub struct AppStatus {
+    id: &'static str,
+    name: &'static str,
+    short_name: &'static str,
+    ask: bool,
+    installed: bool,
+    icon: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Permissions {
+    microphone: Permission,
+    system_audio: Permission,
+    screen_recording: Permission,
+}
+
+#[derive(Serialize)]
+pub struct CallsStatus {
+    /// `None` when supported, else why not.
+    unsupported: Option<String>,
+    detect: bool,
+    record_mic: bool,
+    apps: Vec<AppStatus>,
+    permissions: Permissions,
+    /// App id being recorded right now.
+    recording: Option<&'static str>,
+    /// Call apps using the microphone right now.
+    active: Vec<&'static str>,
+}
+
+#[tauri::command(async)]
+pub fn calls_status(app: AppHandle) -> CallsStatus {
+    let state = app.state::<AppState>();
+    let calls = app.state::<Calls>();
+    let config = state.config();
+    let mut inner = calls.lock();
+    let apps = offrecord_capture::CALL_APPS
+        .iter()
+        .map(|a| {
+            let view = app_view(&mut inner, a);
+            AppStatus {
+                id: a.id,
+                name: a.name,
+                short_name: a.short_name,
+                ask: !config.calls.ignored_apps.iter().any(|i| i == a.id),
+                installed: view.icon.is_some(),
+                icon: view.icon,
+            }
+        })
+        .collect();
+    CallsStatus {
+        unsupported: offrecord_capture::support().err(),
+        detect: config.calls.detect,
+        record_mic: config.calls.record_mic,
+        apps,
+        permissions: Permissions {
+            microphone: offrecord_capture::permission(PermissionKind::Microphone),
+            system_audio: offrecord_capture::permission(PermissionKind::SystemAudio),
+            screen_recording: offrecord_capture::permission(PermissionKind::ScreenRecording),
+        },
+        recording: inner.recording_app,
+        active: offrecord_capture::apps_using_mic(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CallsPatch {
+    detect: Option<bool>,
+    record_mic: Option<bool>,
+    /// `(app id, ask)`: whether to offer recording calls in that app.
+    app: Option<(String, bool)>,
+}
+
+#[tauri::command(async)]
+pub fn calls_update(app: AppHandle, patch: CallsPatch) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut config = state.config.write().expect("config lock");
+    if let Some(v) = patch.detect {
+        config.calls.detect = v;
+    }
+    if let Some(v) = patch.record_mic {
+        config.calls.record_mic = v;
+    }
+    if let Some((id, ask)) = patch.app {
+        if apps::app_by_id(&id).is_none() {
+            return Err(format!("Unknown app {id}"));
+        }
+        config.calls.ignored_apps.retain(|a| *a != id);
+        if !ask {
+            config.calls.ignored_apps.push(id);
+        }
+    }
+    config.save().map_err(|e| e.to_string())
+}
+
+/// Shows the macOS permission dialog (or reports the current status when
+/// macOS already asked once; then only System Settings can change it).
+#[tauri::command]
+pub async fn calls_request_permission(kind: PermissionKind) -> Permission {
+    tauri::async_runtime::spawn_blocking(move || ensure(kind))
+        .await
+        .unwrap_or(Permission::Unknown)
+}
+
+#[tauri::command(async)]
+pub fn calls_open_settings(kind: PermissionKind) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg(kind.settings_url())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// For the menu bar menu.
+pub fn stop_from_menu(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || stop_recording(&handle, "user", true));
+}

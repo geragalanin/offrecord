@@ -1,3 +1,4 @@
+mod calls;
 mod commands;
 mod jobs;
 mod state;
@@ -108,6 +109,7 @@ pub fn run() {
             jobs::spawn_worker(app.handle().clone(), rx);
             jobs::resume_interrupted(&app.state::<AppState>());
             jobs::spawn_staging_watcher(app.handle().clone());
+            calls::setup(app.handle());
             // Started at login: stay in the menu bar until the user opens the window.
             if std::env::args().any(|a| a == tray::BACKGROUND_ARG) {
                 tray::hide_main(app.handle());
@@ -148,6 +150,14 @@ pub fn run() {
             commands::delete_template,
             commands::get_launch_at_login,
             commands::set_launch_at_login,
+            calls::call_ui_state,
+            calls::call_respond,
+            calls::call_stop,
+            calls::call_close,
+            calls::calls_status,
+            calls::calls_update,
+            calls::calls_request_permission,
+            calls::calls_open_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Offrecord");
@@ -156,6 +166,10 @@ pub fn run() {
         // Clicking the Dock icon (or opening the app again) shows the window.
         if let tauri::RunEvent::Reopen { .. } = event {
             tray::show_main(handle);
+        }
+        // Quitting mid-call saves what was recorded.
+        if let tauri::RunEvent::Exit = event {
+            calls::shutdown(handle);
         }
     });
 }

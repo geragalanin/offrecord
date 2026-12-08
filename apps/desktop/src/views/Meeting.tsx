@@ -47,6 +47,7 @@ import {
   parseTimestamp,
   speakerColor,
 } from "../lib/format";
+import { platformName } from "../lib/platforms";
 import type { Router } from "../lib/route";
 
 type Seek = (ms: number) => void;
@@ -746,7 +747,11 @@ export function MeetingView({
                   {participants.length}
                 </span>
               ) : null}
-              <Badge>{meeting.source === "imported" ? "Imported" : "Google Meet"}</Badge>
+              <Badge>
+                {meeting.source === "imported"
+                  ? "Imported"
+                  : (platformName(meeting.platform) ?? "Recorded")}
+              </Badge>
               {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
               {meeting.recording && meeting.recording.mic_captured === false ? (
                 <Badge>Without your microphone</Badge>

@@ -76,6 +76,28 @@ impl Default for SummaryConfig {
     }
 }
 
+/// Calls in desktop apps (Microsoft Teams...), noticed while Offrecord runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallsConfig {
+    /// Offer to record when a call app starts a call.
+    pub detect: bool,
+    /// Call app ids the user asked not to be asked about ("Don't ask for Teams").
+    pub ignored_apps: Vec<String>,
+    /// Record the microphone too (left channel). Off records only the others.
+    pub record_mic: bool,
+}
+
+impl Default for CallsConfig {
+    fn default() -> Self {
+        Self {
+            detect: true,
+            ignored_apps: Vec::new(),
+            record_mic: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -90,6 +112,7 @@ pub struct Config {
     /// Custom API base URLs per provider id (proxies, self-hosted servers).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub endpoints: BTreeMap<String, String>,
+    pub calls: CallsConfig,
 }
 
 impl Default for Config {
@@ -103,6 +126,7 @@ impl Default for Config {
             transcription: TranscriptionConfig::default(),
             summary: SummaryConfig::default(),
             endpoints: BTreeMap::new(),
+            calls: CallsConfig::default(),
         }
     }
 }
@@ -147,5 +171,11 @@ mod tests {
         assert!(c.auto_transcribe);
         assert_eq!(c.transcription.provider, None);
         assert!(c.transcription.fallback && c.summary.fallback);
+        assert!(c.calls.detect && c.calls.record_mic && c.calls.ignored_apps.is_empty());
+
+        std::fs::write(&p, r#"{"calls": {"ignored_apps": ["microsoft-teams"]}}"#).unwrap();
+        let c = Config::load_from(&p).unwrap();
+        assert_eq!(c.calls.ignored_apps, ["microsoft-teams"]);
+        assert!(c.calls.detect);
     }
 }

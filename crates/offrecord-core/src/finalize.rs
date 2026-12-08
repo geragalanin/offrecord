@@ -14,7 +14,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::library::{incoming_dir, meeting_folder_path};
 use crate::meeting::{Media, MediaKind, Meeting, RecordingInfo, Source, Stage, Tracks};
-use crate::protocol::RecordingMode;
+use crate::protocol::{RecordingMode, StartInfo};
 use crate::staging::{FINALIZE_ERROR_FILE, HINTS_FILE, SessionState, StagedSession, TIMELINE_FILE};
 
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +57,44 @@ pub fn title_from_page(title: Option<&str>, meeting_code: Option<&str>) -> Strin
         || t.eq_ignore_ascii_case("Google Meet")
     {
         DEFAULT_MEET_TITLE.to_string()
+    } else {
+        stripped.to_string()
+    }
+}
+
+/// Title used when a call app gave no meaningful one.
+pub fn default_title(platform: &str) -> &'static str {
+    match platform {
+        "google-meet" => DEFAULT_MEET_TITLE,
+        "microsoft-teams" => "Microsoft Teams call",
+        "zoom" => "Zoom meeting",
+        "webex" => "Webex meeting",
+        "slack" => "Slack huddle",
+        _ => "Call",
+    }
+}
+
+/// Meeting title from what the recorder reported: Meet page titles are
+/// cleaned up; other apps' titles lose an " | App name" suffix.
+pub fn meeting_title(info: &StartInfo) -> String {
+    if info.platform == "google-meet" {
+        return title_from_page(info.title.as_deref(), info.meeting_code.as_deref());
+    }
+    let fallback = default_title(&info.platform);
+    let Some(t) = info
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    else {
+        return fallback.to_string();
+    };
+    let stripped = t
+        .rsplit_once(" | ")
+        .filter(|(_, app)| ["Microsoft Teams", "Zoom", "Webex", "Slack"].contains(&app.trim()))
+        .map_or(t, |(rest, _)| rest.trim());
+    if stripped.is_empty() || ["Microsoft Teams", "Zoom", "Webex", "Slack"].contains(&stripped) {
+        fallback.to_string()
     } else {
         stripped.to_string()
     }
@@ -322,7 +360,7 @@ fn build(
 
     // 6. meeting.json.
     let started_at = ms_to_datetime(info.started_at_ms);
-    let title = title_from_page(info.title.as_deref(), info.meeting_code.as_deref());
+    let title = meeting_title(info);
     let mut meeting = Meeting::new(title.clone(), Source::Recorded, started_at);
     meeting.id = session.id.clone();
     meeting.platform = Some(info.platform.clone());
@@ -387,5 +425,42 @@ mod tests {
             "Weekly sync"
         );
         assert_eq!(title_from_page(Some("Планёрка"), None), "Планёрка");
+    }
+
+    #[test]
+    fn app_titles() {
+        let info = |platform: &str, title: Option<&str>| StartInfo {
+            platform: platform.into(),
+            meeting_url: None,
+            meeting_code: None,
+            title: title.map(Into::into),
+            started_at_ms: 0,
+            mode: RecordingMode::Audio,
+            mime_type: "audio/webm".into(),
+            language: None,
+            mic_captured: true,
+            client: None,
+        };
+        assert_eq!(
+            meeting_title(&info("microsoft-teams", None)),
+            "Microsoft Teams call"
+        );
+        assert_eq!(
+            meeting_title(&info(
+                "microsoft-teams",
+                Some("Weekly sync | Microsoft Teams")
+            )),
+            "Weekly sync"
+        );
+        assert_eq!(
+            meeting_title(&info("microsoft-teams", Some("Microsoft Teams"))),
+            "Microsoft Teams call"
+        );
+        assert_eq!(meeting_title(&info("zoom", Some("  "))), "Zoom meeting");
+        assert_eq!(
+            meeting_title(&info("google-meet", None)),
+            DEFAULT_MEET_TITLE
+        );
+        assert_eq!(meeting_title(&info("something-new", None)), "Call");
     }
 }

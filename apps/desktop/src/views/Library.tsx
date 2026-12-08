@@ -189,8 +189,8 @@ function EmptyLibrary({ router, onImport }: { router: Router; onImport: () => vo
       </div>
       <h2 className="text-[15px] font-semibold">No recordings yet</h2>
       <p className="mt-1 text-[13px] text-fg-muted">
-        Record a Google Meet call with the Chrome extension, or import audio and video files you
-        already have.
+        Record a Google Meet call with the Chrome extension or a call in the Microsoft Teams app, or
+        import audio and video files you already have.
       </p>
       <div className="mt-5 flex gap-2">
         <Button onClick={() => router.go({ view: "settings", section: "extension" })}>

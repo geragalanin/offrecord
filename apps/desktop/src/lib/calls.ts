@@ -1,0 +1,85 @@
+import { invoke } from "@tauri-apps/api/core";
+
+// Mirrors apps/desktop/src-tauri/src/calls.rs and crates/offrecord-capture.
+
+export type Permission = "granted" | "denied" | "not_determined" | "unknown" | "unsupported";
+export type PermissionKind = "microphone" | "system_audio" | "screen_recording";
+
+export interface CallAppView {
+  id: string;
+  name: string;
+  short_name: string;
+  call_noun: string;
+  /** PNG data URL of the installed app's icon. */
+  icon: string | null;
+}
+
+/** What the floating call window shows (`call-ui` event). */
+export type CallUi =
+  | { mode: "hidden" }
+  | {
+      mode: "prompt";
+      app: CallAppView;
+      shown_at_ms: number;
+      expires_at_ms: number;
+      record_mic: boolean;
+    }
+  | { mode: "starting"; app: CallAppView }
+  | {
+      mode: "recording";
+      app: CallAppView;
+      started_at_ms: number;
+      mic: string | null;
+      mic_note: string | null;
+    }
+  | { mode: "saved"; app: CallAppView }
+  | {
+      mode: "error";
+      app: CallAppView | null;
+      message: string;
+      permission: PermissionKind | null;
+    };
+
+export interface CallLevels {
+  mic: number;
+  remote: number;
+  seconds: number;
+}
+
+export interface CallAppStatus {
+  id: string;
+  name: string;
+  short_name: string;
+  ask: boolean;
+  installed: boolean;
+  icon: string | null;
+}
+
+export interface CallsStatus {
+  unsupported: string | null;
+  detect: boolean;
+  record_mic: boolean;
+  apps: CallAppStatus[];
+  permissions: Record<PermissionKind, Permission>;
+  recording: string | null;
+  active: string[];
+}
+
+export type CallsPatch = Partial<{
+  detect: boolean;
+  record_mic: boolean;
+  /** [app id, ask] */
+  app: [string, boolean];
+}>;
+
+export const callsApi = {
+  uiState: () => invoke<CallUi>("call_ui_state"),
+  respond: (answer: "record" | "not_now" | "dont_ask") => invoke<void>("call_respond", { answer }),
+  stop: () => invoke<void>("call_stop"),
+  close: () => invoke<void>("call_close"),
+  status: () => invoke<CallsStatus>("calls_status"),
+  update: (patch: CallsPatch) => invoke<void>("calls_update", { patch }),
+  requestPermission: (kind: PermissionKind) =>
+    invoke<Permission>("calls_request_permission", { kind }),
+  openSettings: (kind: PermissionKind) => invoke<void>("calls_open_settings", { kind }),
+};

@@ -12,6 +12,7 @@ model provider, using the user's own API keys.
 | Desktop app (`apps/desktop`) | Tauri v2, Rust + React 19 | Library UI, settings, onboarding, finalization and processing pipeline, installs helper binaries |
 | Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button in Meet, tab + microphone capture, speaker hints, streams chunks to the host |
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
+| Capture (`crates/offrecord-capture`) | Rust, Core Audio (macOS) | Notices calls in desktop apps (Microsoft Teams...) and records them into the same staging format |
 | Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, library scan/import, SQLite index, ffmpeg, providers, attribution, templates |
 | MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Read-only stdio MCP server over the index and library files |
 | CLI (`crates/offrecord-cli`) | Rust | Developer entry point to run the pipeline without the UI |
@@ -86,6 +87,58 @@ Rules:
    `mic.opus` and `remote.opus`, writes a mono mix for playback, creates a
    thumbnail and moves the folder into the library.
 5. The pipeline then transcribes, attributes speakers, summarizes and indexes.
+
+## Recording flow (desktop call apps)
+
+Calls in desktop apps are noticed and recorded by the app itself, with no
+extension (macOS 14.2+; Microsoft Teams first, Zoom, Webex and Slack are
+listed in `offrecord_capture::apps` and work the same way).
+
+1. **Detection.** While Offrecord runs (also hidden in the menu bar), a thread
+   in `apps/desktop/src-tauri/src/calls.rs` polls Core Audio's process list
+   once a second (`kAudioHardwarePropertyProcessObjectList`,
+   `kAudioProcessPropertyIsRunningInput`): a call app whose process (or helper,
+   e.g. `com.microsoft.teams2.modulehost`) records from a microphone for 2 s is
+   in a call. Browsers are never matched (the extension covers them). The
+   rules live in a pure state machine (`offrecord_capture::detect`): one prompt
+   at a time, nothing while another recording runs, quiet for the rest of a
+   call after "Not now", and the call ends when the microphone stays off for
+   6 s (device switches are ridden out). No permission is needed for this.
+2. **Prompt.** A small always-on-top window (`prompt.html`, label
+   `call-prompt`) appears in the top-right corner without taking focus:
+   app icon, "Record this Teams call?", **Record**, **Not now** and **Don't
+   ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It hides
+   after 20 s or when the call ends. After **Record** it turns into a small,
+   draggable recording indicator with **Stop**; the menu bar menu has **Stop
+   Recording** too.
+3. **Capture.** A Core Audio process tap (`CATapDescription`, stereo mixdown of
+   all the app's processes, private, unmuted) inside a private tap-only
+   aggregate device records what the call app plays: everyone else. A HAL
+   IOProc records the microphone the call app uses (or the default input).
+   Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
+   aligns them by host time, resamples to 48 kHz, fixes drift and gaps, and
+   writes stereo PCM (left = microphone, right = call app) into ffmpeg, which
+   encodes Opus into a streaming WebM.
+4. **Staging.** ffmpeg's output is appended to `staging/<id>/segment-000.webm`
+   through the same `SessionWriter` the native host uses (`session.json` with
+   `platform: "microsoft-teams"`, `progress.json`, `timeline.jsonl`, the
+   session lock held while recording). Stopping marks the session complete;
+   if the app dies mid-call the lock is released and the session is finalized
+   as interrupted. From here on nothing differs from a Meet recording: the
+   staging watcher finalizes it (tracks/mic + tracks/remote), then the pipeline
+   transcribes, summarizes and indexes it.
+
+The call app's mute state is not read, so the microphone is recorded for the
+whole call (the prompt and Settings say so); **Settings → Calls → Record my
+microphone** turns it off. Permissions: System Audio Recording (taps) and
+Microphone; Settings → Calls shows their status and opens the right System
+Settings pane. Video of the call window (ScreenCaptureKit, Screen Recording
+permission) is not recorded yet.
+
+All macOS code (Core Audio, AVFoundation, AppKit through `objc2`) is in
+`crates/offrecord-capture/src/macos/`, the only place in the workspace where
+`unsafe` is allowed; other platforms compile stubs that report "not
+supported".
 
 ## Transcription and speakers
 

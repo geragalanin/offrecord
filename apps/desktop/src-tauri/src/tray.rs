@@ -17,6 +17,8 @@ pub const BACKGROUND_ARG: &str = "--background";
 /// Menu items whose state changes at runtime.
 pub struct TrayItems {
     status: MenuItem<Wry>,
+    /// Stops a call recorded from a desktop app (see `calls.rs`).
+    stop_call: MenuItem<Wry>,
     login: CheckMenuItem<Wry>,
     recording: Mutex<bool>,
 }
@@ -54,6 +56,7 @@ fn open_and_emit(app: &AppHandle, action: &'static str) {
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Not recording", false, None::<&str>)?;
+    let stop_call = MenuItem::with_id(app, "stop-call", "Stop Recording", false, None::<&str>)?;
     let login_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let login = CheckMenuItem::with_id(
         app,
@@ -68,6 +71,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         &[
             &MenuItem::with_id(app, "open", "Open Offrecord", true, None::<&str>)?,
             &status,
+            &stop_call,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "import", "Import Recordings…", true, None::<&str>)?,
             &MenuItem::with_id(app, "usage", "Usage and Costs", true, None::<&str>)?,
@@ -106,6 +110,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                         .set_checked(manager.is_enabled().unwrap_or(false));
                 }
             }
+            "stop-call" => crate::calls::stop_from_menu(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -113,6 +118,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 
     app.manage(TrayItems {
         status,
+        stop_call,
         login,
         recording: Mutex::new(false),
     });
@@ -149,6 +155,17 @@ pub fn set_recording(app: &AppHandle, recording: bool) {
         if let Err(e) = result {
             tracing::warn!("tray icon: {e}");
         }
+    }
+}
+
+/// Enables "Stop Recording" while a call in a desktop app is recorded.
+pub fn set_call_recording(app: &AppHandle, app_name: Option<&str>) {
+    if let Some(items) = app.try_state::<TrayItems>() {
+        let _ = items.stop_call.set_enabled(app_name.is_some());
+        let _ = items.stop_call.set_text(match app_name {
+            Some(name) => format!("Stop Recording {name} Call"),
+            None => "Stop Recording".to_string(),
+        });
     }
 }
 

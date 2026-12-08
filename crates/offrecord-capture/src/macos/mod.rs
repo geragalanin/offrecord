@@ -1,0 +1,137 @@
+//! macOS implementation: Core Audio process objects (macOS 14+) for
+//! detection, Core Audio process taps (macOS 14.2+) and a HAL IOProc on the
+//! microphone for recording.
+
+mod audio;
+mod hal;
+mod system;
+
+use objc2_core_audio::{AudioObjectID, kAudioHardwarePropertyDevices};
+
+pub use audio::host_now_ns;
+pub use system::{
+    activate, app_icon_png, frontmost_pid, permission, request_permission, style_floating_window,
+};
+
+use crate::AudioProcess;
+use crate::apps::CallApp;
+use crate::mixer::{MIC, REMOTE};
+use crate::recorder::BlockSink;
+
+pub fn support() -> Result<(), String> {
+    if objc2::available!(macos = 14.2) {
+        Ok(())
+    } else {
+        Err("Recording calls from desktop apps needs macOS 14.2 or later.".into())
+    }
+}
+
+pub fn audio_processes() -> Vec<AudioProcess> {
+    if !objc2::available!(macos = 14.0) {
+        return Vec::new();
+    }
+    hal::processes().into_iter().map(|(_, p)| p).collect()
+}
+
+/// Process objects of `app`, and the microphone it is using (if one of its
+/// processes records from a device other apps can open too).
+fn app_audio(app: &CallApp) -> (Vec<AudioObjectID>, Option<AudioObjectID>) {
+    let public: Vec<AudioObjectID> =
+        hal::get_vec(hal::SYSTEM, hal::global(kAudioHardwarePropertyDevices));
+    let mut ids = Vec::new();
+    let mut mic = None;
+    for (id, p) in hal::processes() {
+        if !app.matches(&p.bundle_id) {
+            continue;
+        }
+        ids.push(id);
+        if p.input && mic.is_none() {
+            // Voice-processing apps record through a private aggregate device
+            // that only they can open; those are skipped.
+            mic = hal::process_devices(id)
+                .into_iter()
+                .find(|d| public.contains(d) && !hal::input_streams(*d).is_empty());
+        }
+    }
+    ids.sort_unstable();
+    (ids, mic)
+}
+
+/// Captures one call: the app's output and the microphone it uses.
+pub struct CallCapture {
+    app: &'static CallApp,
+    sink: BlockSink,
+    tap: audio::ProcessTap,
+    mic: Option<audio::MicCapture>,
+    want_mic: bool,
+}
+
+impl CallCapture {
+    pub fn start(app: &'static CallApp, want_mic: bool, sink: BlockSink) -> Result<Self, String> {
+        support()?;
+        let (processes, app_mic) = app_audio(app);
+        if processes.is_empty() {
+            return Err(format!("{} is not running.", app.name));
+        }
+        let tap = audio::ProcessTap::start(&processes, sink.clone(), REMOTE)?;
+        let mic = if want_mic {
+            let device = app_mic.or_else(hal::default_input_device);
+            match device.map(|d| audio::MicCapture::start(d, sink.clone(), MIC)) {
+                Some(Ok(m)) => Some(m),
+                Some(Err(e)) => return Err(e),
+                None => return Err("No microphone was found.".into()),
+            }
+        } else {
+            None
+        };
+        Ok(Self {
+            app,
+            sink,
+            tap,
+            mic,
+            want_mic,
+        })
+    }
+
+    pub fn mic_name(&self) -> Option<String> {
+        self.mic.as_ref().map(|m| m.name.clone())
+    }
+
+    /// Follows the call app: new helper processes, sample rate changes, and
+    /// a different microphone. Returns timeline events for what changed.
+    pub fn maintain(&mut self) -> Vec<serde_json::Value> {
+        let mut events = Vec::new();
+        let (processes, app_mic) = app_audio(self.app);
+        if !processes.is_empty()
+            && let Err(e) = self.tap.set_processes(&processes)
+        {
+            tracing::warn!("call audio: {e}");
+        }
+        self.tap.refresh();
+        if !self.want_mic {
+            return events;
+        }
+        let wanted = app_mic.or_else(hal::default_input_device);
+        match (&self.mic, wanted) {
+            (Some(m), Some(w)) if m.device == w => m.refresh(),
+            (_, Some(w)) => {
+                // Stop the old device first: two IOProcs would double the mic.
+                self.mic = None;
+                match audio::MicCapture::start(w, self.sink.clone(), MIC) {
+                    Ok(m) => {
+                        tracing::info!(device = %m.name, "microphone changed");
+                        events.push(serde_json::json!({
+                            "kind": "mic_device",
+                            "t": chrono::Utc::now().timestamp_millis(),
+                            "name": m.name,
+                        }));
+                        self.mic = Some(m);
+                    }
+                    Err(e) => tracing::warn!("microphone: {e}"),
+                }
+            }
+            (_, None) => {}
+        }
+        events
+    }
+}

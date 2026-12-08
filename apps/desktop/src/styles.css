@@ -199,3 +199,14 @@ body {
 .prose-notes a {
   text-decoration: underline;
 }
+
+/* Floating call window (prompt.html): the card fills the window. */
+body.prompt-window {
+  background: transparent;
+  overflow: hidden;
+}
+@keyframes shrink {
+  to {
+    width: 0%;
+  }
+}

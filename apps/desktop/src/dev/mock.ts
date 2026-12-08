@@ -5,6 +5,7 @@
  */
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
+import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 
 const now = Date.now();
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -22,6 +23,18 @@ const cards: MeetingCard[] = [
     thumbnail: null,
     transcribe: "done",
     summarize: "done",
+  },
+  {
+    id: "m6",
+    title: "Microsoft Teams call",
+    started_at: iso(3 * H),
+    duration_ms: 18 * 60_000,
+    source: "recorded",
+    platform: "microsoft-teams",
+    media_kind: "audio",
+    thumbnail: null,
+    transcribe: "done",
+    summarize: "running",
   },
   {
     id: "m2",
@@ -288,6 +301,73 @@ const detail: MeetingDetail = {
   stt_provider: "xAI (Grok)",
 };
 
+const teams: CallAppView = {
+  id: "microsoft-teams",
+  name: "Microsoft Teams",
+  short_name: "Teams",
+  call_noun: "call",
+  icon: null,
+};
+
+/** Preview a call window state with `prompt.html?ui=prompt|recording|starting|saved|error`. */
+function callUi(): CallUi {
+  const mode = new URLSearchParams(location.search).get("ui") ?? "prompt";
+  switch (mode) {
+    case "recording":
+      return {
+        mode,
+        app: teams,
+        started_at_ms: now - 754_000,
+        mic: "MacBook Pro Microphone",
+        mic_note: null,
+      };
+    case "starting":
+    case "saved":
+      return { mode, app: teams };
+    case "error":
+      return {
+        mode,
+        app: teams,
+        message: "Offrecord can't hear Teams. Allow it under System Audio Recording.",
+        permission: "system_audio",
+      };
+    default:
+      return {
+        mode: "prompt",
+        app: teams,
+        shown_at_ms: now,
+        expires_at_ms: now + 20_000,
+        record_mic: true,
+      };
+  }
+}
+
+const callsStatus: CallsStatus = {
+  unsupported: null,
+  detect: true,
+  record_mic: true,
+  apps: [
+    {
+      id: "microsoft-teams",
+      name: "Microsoft Teams",
+      short_name: "Teams",
+      ask: true,
+      installed: true,
+      icon: null,
+    },
+    { id: "zoom", name: "Zoom", short_name: "Zoom", ask: true, installed: true, icon: null },
+    { id: "webex", name: "Webex", short_name: "Webex", ask: true, installed: false, icon: null },
+    { id: "slack", name: "Slack", short_name: "Slack", ask: false, installed: false, icon: null },
+  ],
+  permissions: {
+    microphone: "granted",
+    system_audio: "not_determined",
+    screen_recording: "not_determined",
+  },
+  recording: null,
+  active: [],
+};
+
 export function install() {
   mockWindows("main");
   mockConvertFileSrc("macos");
@@ -333,6 +413,12 @@ export function install() {
             snippet: "Only the «analytics» events for the new signup flow…",
           },
         ];
+      case "call_ui_state":
+        return callUi();
+      case "calls_status":
+        return callsStatus;
+      case "calls_request_permission":
+        return "granted";
       case "plugin:event|listen":
         return 1;
       default:

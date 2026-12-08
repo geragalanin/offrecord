@@ -232,7 +232,14 @@ pub async fn check(app: &AppHandle) -> UpdateStatus {
 }
 
 async fn find(app: &AppHandle) -> Result<Option<Update>, Error> {
-    let mut builder = app.updater_builder().timeout(Duration::from_secs(60));
+    // On Windows the updater ends the process as soon as the installer
+    // starts, past Tauri's own exit: clean up first (the tray icon, the
+    // single-instance lock).
+    let handle = app.clone();
+    let mut builder = app
+        .updater_builder()
+        .timeout(Duration::from_secs(60))
+        .on_before_exit(move || handle.cleanup_before_exit());
     if let Some(url) = std::env::var(URL_VAR).ok().filter(|u| !u.is_empty()) {
         builder = builder.endpoints(vec![url.parse()?])?;
     }

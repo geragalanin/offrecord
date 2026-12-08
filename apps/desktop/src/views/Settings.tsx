@@ -886,7 +886,7 @@ function Updates({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
         hint={
           status.unattended
             ? "Offrecord restarts to update when it is idle: never during a call, while it records or processes a meeting, or while its window is open."
-            : "Installing an update asks for your password here, so Offrecord waits for you to restart it."
+            : "Offrecord can't install updates by itself here (it would need your password, or a folder it can write to), so it waits for you to restart it."
         }
       >
         <Switch

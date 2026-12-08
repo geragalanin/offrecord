@@ -36,7 +36,8 @@ Download Offrecord from the
   too.
 - Anywhere else: download `Offrecord_<version>_amd64.AppImage`, make it
   executable (`chmod +x`), keep it in a folder of your own such as
-  `~/Applications` and start it. Install ffmpeg with your package manager.
+  `~/Applications` and start it. Install ffmpeg with your package manager
+  (not as a snap, which can't read Offrecord's files).
   The tray icon needs AppIndicator support (on GNOME, the AppIndicator
   extension).
 

@@ -134,8 +134,10 @@ pub fn run() {
     // (macOS reopens the running one): it would watch the same staging
     // folder. The second copy quits and the first shows its window, as the
     // Dock icon does on macOS (`tray::reopen`). First plugin, so the second
-    // copy quits before setting anything up.
-    #[cfg(not(target_os = "macos"))]
+    // copy quits before setting anything up. Release builds only: a
+    // development build shares the identifier and would hand over to an
+    // installed release instead of starting.
+    #[cfg(all(not(target_os = "macos"), not(debug_assertions)))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         tray::reopen(app);
     }));

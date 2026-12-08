@@ -84,12 +84,9 @@ fn candidates(name: &str, env_var: &str) -> Vec<PathBuf> {
     if cfg!(windows) {
         out.extend(windows_package_dirs().into_iter().map(|d| d.join(&exe)));
     } else {
-        for dir in [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/usr/bin",
-            "/snap/bin",
-        ] {
+        // Not /snap/bin: a snap's ffmpeg can't read hidden folders in home
+        // (the staging folder) or the system's /tmp.
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
             out.push(Path::new(dir).join(&exe));
         }
     }

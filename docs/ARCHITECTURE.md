@@ -370,6 +370,10 @@ show it as it is, on light and dark panels alike, so there it is a mid gray.
 Opening Offrecord again shows the running copy: macOS does that itself, and
 on Windows and Linux `tauri-plugin-single-instance` makes the second copy
 hand over and quit, so two copies never finalize the same staging folder.
+Only release builds do: a development build has the same identifier and
+would hand over to an installed release instead of starting. A Windows
+update ends the process from the updater, past Tauri's exit, so the app
+cleans up first (`on_before_exit`): the tray icon goes, the lock is freed.
 
 While anything records (a desktop call or the extension), the icon turns red
 and the running time shows next to it, in the system font with digits of

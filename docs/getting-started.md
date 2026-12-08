@@ -21,7 +21,8 @@ build it, see [development.md](development.md#building-from-source)).
   ./Offrecord_<version>_amd64.deb`, which brings ffmpeg along. Elsewhere,
   make `Offrecord_<version>_amd64.AppImage` executable, keep it in a folder
   of your own (such as `~/Applications`, where it can update itself) and
-  install ffmpeg with your package manager. On GNOME the tray icon needs the
+  install ffmpeg with your package manager (not as a snap: a snap's ffmpeg
+  can't read Offrecord's working folders). On GNOME the tray icon needs the
   AppIndicator extension (Ubuntu has it).
 
 Offrecord keeps running in the menu bar (the tray on Windows and Linux)

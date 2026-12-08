@@ -201,7 +201,7 @@ pub fn run() {
         // Clicking the Dock icon (or opening the app again) shows the window.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
-            tray::show_main(handle);
+            tray::reopen(handle);
         }
         // Quitting mid-call saves what was recorded.
         if let tauri::RunEvent::Exit = event {

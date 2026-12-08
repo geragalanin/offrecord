@@ -23,8 +23,11 @@ pub struct TrayItems {
     /// Opens the recording controls; in the menu only while a desktop call
     /// is recorded.
     controls: MenuItem<Wry>,
+    /// Installs a downloaded update; in the menu only while one waits.
+    update: MenuItem<Wry>,
     menu: Menu<Wry>,
     controls_shown: Mutex<bool>,
+    update_shown: Mutex<bool>,
     login: CheckMenuItem<Wry>,
     /// When the ongoing recording started (ms since the epoch).
     recording: Mutex<Option<i64>>,
@@ -36,6 +39,21 @@ struct TrayAction {
     action: &'static str,
 }
 
+/// The icon while nothing records. macOS colors it to match the menu bar
+/// (template); Windows and Linux show it as it is, on light and dark panels
+/// alike, so there it is a mid gray instead of black.
+fn idle_icon() -> tauri::Result<Image<'static>> {
+    let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+    if cfg!(target_os = "macos") {
+        return Ok(icon.to_owned());
+    }
+    let mut rgba = icon.rgba().to_vec();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel[..3].copy_from_slice(&[0x8c, 0x8c, 0x8c]);
+    }
+    Ok(Image::new_owned(rgba, icon.width(), icon.height()))
+}
+
 /// Shows the main window and the Dock icon.
 pub fn show_main(app: &AppHandle) {
     #[cfg(target_os = "macos")]
@@ -44,6 +62,19 @@ pub fn show_main(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    }
+}
+
+/// The Dock icon or Open Offrecord: the window, and the call setup in front
+/// of it while it is open (a step to finish first). Not for every
+/// `show_main`: the setup's own Add key opens Settings, which must not end up
+/// behind it.
+pub fn reopen(app: &AppHandle) {
+    show_main(app);
+    if let Some(setup) = app.get_webview_window(crate::calls::SETUP_WINDOW)
+        && setup.is_visible().unwrap_or(false)
+    {
+        let _ = setup.set_focus();
     }
 }
 
@@ -61,6 +92,33 @@ fn open_and_emit(app: &AppHandle, action: &'static str) {
     let _ = app.emit("tray-action", TrayAction { action });
 }
 
+/// The macOS menus while the window is open: Tauri's defaults (Edit keeps
+/// copy and paste working), with Check for Updates… and Settings… in the app
+/// menu, where Mac apps have them. Their clicks arrive in the tray's menu
+/// handler, which hears every menu.
+#[cfg(target_os = "macos")]
+pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::default(app)?;
+    if let Some(tauri::menu::MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        // Right after About Offrecord.
+        app_menu.insert_items(
+            &[
+                &MenuItem::with_id(
+                    app,
+                    "check-updates",
+                    "Check for Updates…",
+                    true,
+                    None::<&str>,
+                )?,
+                &PredefinedMenuItem::separator(app)?,
+                &MenuItem::with_id(app, "app-settings", "Settings…", true, Some("CmdOrCtrl+,"))?,
+            ],
+            1,
+        )?;
+    }
+    Ok(menu)
+}
+
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Not recording", false, None::<&str>)?;
     let call = MenuItem::with_id(app, "call", "Record Call", false, None::<&str>)?;
@@ -71,6 +129,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let update = MenuItem::with_id(app, "update", "Restart to Update", true, None::<&str>)?;
     let login_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let login = CheckMenuItem::with_id(
         app,
@@ -98,15 +157,16 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     let tray = TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .icon_templated(idle_icon()?)
         .tooltip("Offrecord")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show_main(app),
+            "open" => reopen(app),
             "import" => open_and_emit(app, "import"),
             "usage" => open_and_emit(app, "usage"),
-            "settings" => open_and_emit(app, "settings"),
+            "settings" | "app-settings" => open_and_emit(app, "settings"),
+            "check-updates" => crate::updates::check_from_menu(app),
             "login" => {
                 let manager = app.autolaunch();
                 let enabled = manager.is_enabled().unwrap_or(false);
@@ -126,6 +186,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             }
             "call" => crate::calls::menu_action(app),
             "controls" => crate::calls::show_controls(app),
+            "update" => crate::updates::menu_action(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -145,8 +206,10 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         status,
         call,
         controls,
+        update,
         menu,
         controls_shown: Mutex::new(false),
+        update_shown: Mutex::new(false),
         login,
         recording: Mutex::new(None),
     });
@@ -217,6 +280,8 @@ pub fn set_recording(app: &AppHandle, since_ms: Option<i64>) {
     } else {
         "Not recording"
     });
+    // Restarting would end the recording.
+    let _ = items.update.set_enabled(!recording);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         // The idle icon follows the menu bar color (template); the recording
         // icon keeps its red dot.
@@ -224,8 +289,7 @@ pub fn set_recording(app: &AppHandle, since_ms: Option<i64>) {
             Image::from_bytes(include_bytes!("../icons/tray-recording.png"))
                 .and_then(|i| tray.set_icon(Some(i)))
         } else {
-            Image::from_bytes(include_bytes!("../icons/tray.png"))
-                .and_then(|i| tray.set_icon_templated(Some(i)))
+            idle_icon().and_then(|i| tray.set_icon_templated(Some(i)))
         };
         if let Err(e) = result {
             tracing::warn!("tray icon: {e}");
@@ -267,6 +331,37 @@ pub fn set_call_item(app: &AppHandle, item: CallItem) {
             }
             *shown = recording;
         }
+    }
+}
+
+/// Whether anything records now (a desktop call or the extension).
+pub fn is_recording(app: &AppHandle) -> bool {
+    app.try_state::<TrayItems>()
+        .is_some_and(|items| items.recording.lock().expect("tray lock").is_some())
+}
+
+/// Shows Restart to Update right above Quit while a downloaded update waits.
+pub fn set_update_ready(app: &AppHandle, ready: bool) {
+    let Some(items) = app.try_state::<TrayItems>() else {
+        return;
+    };
+    let mut shown = items.update_shown.lock().expect("tray lock");
+    if ready == *shown {
+        return;
+    }
+    let result = if ready {
+        let _ = items.update.set_enabled(!is_recording(app));
+        items.menu.items().and_then(|all| {
+            items
+                .menu
+                .insert(&items.update, all.len().saturating_sub(1))
+        })
+    } else {
+        items.menu.remove(&items.update)
+    };
+    match result {
+        Ok(()) => *shown = ready,
+        Err(e) => tracing::warn!("tray menu: {e}"),
     }
 }
 

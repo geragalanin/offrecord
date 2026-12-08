@@ -814,6 +814,30 @@ mod tests {
         assert!(timeline.contains(r#""reason":"call_ended""#));
     }
 
+    /// The first H.264 encoder that encodes on this machine. GitHub's Intel
+    /// macOS runners are virtual machines without video encoding hardware:
+    /// ffmpeg lists `h264_videotoolbox` there but can't open it.
+    #[cfg(unix)]
+    fn working_h264_encoder(ff: &Ffmpeg) -> Option<&'static str> {
+        ["h264_videotoolbox", "libx264", "libopenh264", "h264_mf"]
+            .into_iter()
+            .filter(|e| ff.has_encoder(e))
+            .find(|e| {
+                ff.run([
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=320x180:rate=15:duration=0.2",
+                    "-c:v",
+                    e,
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .is_ok()
+            })
+    }
+
     /// Records two seconds of video (a frame that changes once) with audio,
     /// then finalizes it into `video.mp4` with a thumbnail and both tracks.
     #[cfg(unix)]
@@ -823,7 +847,7 @@ mod tests {
             eprintln!("ffmpeg not found, skipping");
             return;
         };
-        let Some(encoder) = ff.h264_encoder() else {
+        let Some(encoder) = working_h264_encoder(&ff) else {
             eprintln!("no H.264 encoder, skipping");
             return;
         };

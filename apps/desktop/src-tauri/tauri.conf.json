@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Offrecord",
-  "version": "0.1.0",
   "identifier": "app.offrecord.desktop",
   "build": {
     "beforeDevCommand": "bash ../../scripts/prepare-sidecars.sh debug && bun run dev",
@@ -53,7 +52,34 @@
     "shortDescription": "Local-first meeting recorder",
     "copyright": "Copyright (c) 2026 Offrecord contributors",
     "macOS": {
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "13.0",
+      "hardenedRuntime": true,
+      "entitlements": "./Entitlements.plist"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      },
+      "deb": {
+        "depends": ["ffmpeg"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMxRDgwMTA0MEE4NkQ0MTcKUldRWDFJWUtCQUhZd2ZpNzBLbW9xdFdEazl6Mk44WVVnVmtEV2JhbHVBQWQyd2x2SjU5THVVU0QK",
+      "endpoints": [
+        "https://github.com/geragalanin/offrecord/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

@@ -169,6 +169,13 @@ pub struct Config {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub endpoints: BTreeMap<String, String>,
     pub calls: CallsConfig,
+    /// Ask GitHub for a new version at launch and once a day (builds from
+    /// GitHub Releases only; see the desktop app's `updates.rs`).
+    pub check_for_updates: bool,
+    /// Install a downloaded update by restarting once Offrecord is idle (no
+    /// call, recording or processing, window closed). Off: the user picks
+    /// Restart to Update.
+    pub install_updates: bool,
 }
 
 impl Default for Config {
@@ -186,6 +193,8 @@ impl Default for Config {
             pause_when_over_budget: true,
             endpoints: BTreeMap::new(),
             calls: CallsConfig::default(),
+            check_for_updates: true,
+            install_updates: true,
         }
     }
 }
@@ -231,6 +240,7 @@ mod tests {
         assert_eq!(c.transcription.provider, None);
         assert!(c.transcription.fallback && c.summary.fallback);
         assert!(c.calls.detect && c.calls.record_mic && c.calls.ignored_apps.is_empty());
+        assert!(c.check_for_updates && c.install_updates);
 
         std::fs::write(&p, r#"{"calls": {"ignored_apps": ["microsoft-teams"]}}"#).unwrap();
         let c = Config::load_from(&p).unwrap();

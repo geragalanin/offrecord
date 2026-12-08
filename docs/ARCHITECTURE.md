@@ -28,13 +28,33 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
 
 ```
 <app data>/                    macOS: ~/Library/Application Support/Offrecord
+                               Windows: %APPDATA%\Offrecord
+                               Linux: ~/.local/share/offrecord
   config.json                  library path, provider/model choices, theme, budget (no secrets)
   usage.jsonl                  one line per billed AI request (see "Usage and costs")
   index.db                     SQLite index (WAL, FTS5) — rebuildable cache
   staging/<id>/                recordings in progress, written by offrecord-host
   bin/                         stable copies of offrecord-host and offrecord-mcp
+  NativeMessagingHosts/        Windows: the host manifest the registry points at
+  extension/                   Linux AppImage: a stable copy of the extension
   logs/
 ```
+
+**Registering the native host.** At every launch the app copies
+`offrecord-host` and `offrecord-mcp` from next to itself into `bin/`, so
+browser and agent configurations keep working when the app moves or
+updates; an unchanged binary is left alone, since Chrome keeps the host
+running while the extension is connected. Windows can't replace a running
+executable but can rename it, so there the old copy is moved aside and
+deleted at a later launch. Chrome finds native hosts through a manifest in
+each browser's `NativeMessagingHosts` folder on macOS and Linux, and on
+Windows through the registry: the default value of
+`HKEY_CURRENT_USER\Software\<browser>\NativeMessagingHosts\<host name>` is
+the manifest's path. Edge and Brave read only their own keys, so Chrome,
+Edge, Brave and Chromium each get one, whether or not the browser is
+installed yet (a browser installed later finds the host too). An AppImage is
+mounted at a new temporary path at every launch, so it shows Chrome a copy
+of the bundled extension in `extension/` instead of the one inside it.
 
 API keys live in the OS keychain (macOS Keychain, Windows Credential Manager,
 Secret Service on Linux). On macOS, reading a key's secret asks for the
@@ -99,7 +119,9 @@ microphone is recorded the whole time and the popup says so.
    protocol (`hello`, `chunk`, `ack`, `stop`). The host appends them to segment
    files in `staging/<id>/`, truncates to the last acknowledged chunk on reconnect,
    and marks a session `interrupted` (not finished) if the connection drops.
-4. On stop the host marks the session complete and wakes the app. The app joins
+4. On stop the host marks the session complete and wakes the app (macOS; on
+   Windows and Linux the app, which starts at login, notices it within
+   seconds, or at its next launch). The app joins
    segments, remuxes to MP4 with `faststart`, splits the stereo audio into
    `mic.opus` and `remote.opus`, writes a mono mix for playback, creates a
    thumbnail and moves the folder into the library.
@@ -366,10 +388,19 @@ meanwhile, so no transcription reads a file that is being replaced.
 
 ## Menu bar
 
-The app keeps running in the menu bar. Closing the window hides it and removes
-the Dock icon (macOS accessory activation policy); the menu bar icon reopens it
-and links to import, usage and settings. "Open at login" starts it hidden
-(`--background`).
+The app keeps running in the menu bar (the tray on Windows and Linux).
+Closing the window hides it and removes the Dock icon (macOS accessory
+activation policy); the menu bar icon reopens it and links to import, usage
+and settings. "Open at login" starts it hidden (`--background`). macOS draws
+the idle icon in the menu bar's color (a template image); Windows and Linux
+show it as it is, on light and dark panels alike, so there it is a mid gray.
+Opening Offrecord again shows the running copy: macOS does that itself, and
+on Windows and Linux `tauri-plugin-single-instance` makes the second copy
+hand over and quit, so two copies never finalize the same staging folder.
+Only release builds do: a development build has the same identifier and
+would hand over to an installed release instead of starting. A Windows
+update ends the process from the updater, past Tauri's exit, so the app
+cleans up first (`on_before_exit`): the tray icon goes, the lock is freed.
 
 While anything records (a desktop call or the extension), the icon turns red
 and the running time shows next to it, in the system font with digits of
@@ -377,6 +408,142 @@ equal width (`offrecord_capture::steady_status_item`) so the item does not
 shift every second; the status line in the menu runs the same time. During a
 desktop call recording the menu also has **Stop Recording Teams Call** and
 **Show Recording Controls**, an item added only while recording.
+
+## Releases and updates
+
+Releases are built by `.github/workflows/release.yml` from a version tag,
+one job per platform and a last one that puts them together:
+
+- **macOS** (`scripts/release-macos.sh`): one universal app (Apple silicon
+  and Intel) signed with a Developer ID certificate, notarized by Apple with
+  the ticket stapled, in a disk image that is notarized too. Every release is
+  signed with the same certificate, so updates keep the app's identity: macOS
+  keeps its permissions and the keychain keeps trusting it (see API keys
+  above).
+- **Windows** (`scripts/release-windows.sh`): an NSIS installer for the
+  current user, into `%LOCALAPPDATA%\Offrecord`, without administrator
+  rights, so updates never ask for them either. It is code-signed with Azure
+  Artifact Signing when the workflow has its secrets: the bundler calls
+  `scripts/sign-windows.ps1` for the helpers, the app, the uninstaller and
+  the installer, before the update signature is made. Without them it is
+  unsigned and SmartScreen warns once per download; updates are protected by
+  the updater key either way.
+- **Linux** (`scripts/release-linux.sh`): an AppImage, which runs on any
+  distribution with a glibc at least as new as Ubuntu 22.04's (the build
+  machine) and carries its libraries, the tray's included; and a `.deb` that
+  depends on ffmpeg and the system's WebKitGTK. Neither is signed beyond the
+  updater signature: Linux has no equivalent of SmartScreen or Gatekeeper.
+- **What works where.** The library, import, transcription, notes, search,
+  usage, the MCP server and recording calls in Chrome through the extension
+  and the native host work on all three. Recording calls in desktop apps is
+  macOS only: `offrecord-capture` compiles to stubs elsewhere, and Settings →
+  Calls says so. Windows would need WASAPI process loopback and Linux
+  PipeWire (ROADMAP).
+
+- **Hardened runtime.** Notarization requires it. Every executable in the
+  bundle (the app, `offrecord-host`, `offrecord-mcp`) is signed with it and
+  with `src-tauri/Entitlements.plist`, which grants audio input and nothing
+  else: a hardened app records silence from the microphone without it.
+  ScreenCaptureKit and the process tap need only their permissions. The app
+  sends no Apple Events: the Trash is used through NSFileManager, because
+  asking Finder needs another entitlement and an "Offrecord wants to control
+  Finder" prompt. `scripts/sign-dev-app.sh` signs test builds the same way,
+  so they are allowed exactly what a release is.
+- **The disk image** is laid out by dmgbuild (`scripts/dmg/`): the app on
+  the left, an Applications shortcut on the right, an arrow and "Drag
+  Offrecord to Applications" on a flat background drawn in code
+  (`background.swift`), and the app's icon on the mounted disk. dmgbuild
+  writes the window's settings into the image itself; the bundler's own disk
+  image arranges its window through Finder scripting, which CI skips, so it
+  came out as a bare folder. dmgbuild runs without the secrets in its
+  environment and with the signing keychain locked; the script checks the
+  app inside the image, then signs, notarizes and staples the image. In CI
+  the certificate sits in a keychain of the script's own for that time, so
+  both the bundler and codesign can sign with it.
+- **Move to Applications.** Opened straight from the disk image, or from the
+  read-only copy macOS makes of a fresh download (App Translocation),
+  Offrecord can't update itself and is gone with the disk. At launch from
+  such a place it offers to move itself to Applications
+  (`src-tauri/src/applications.rs`): it copies itself there under a hidden
+  name, and only once the copy is complete sends the copy already there to
+  the Trash (as Finder's Replace does) and renames its own into place, so a
+  failed copy changes nothing. It drops the quarantine flag the user already
+  went past, quits, opens the new copy once the old process is gone and
+  ejects the disk image.
+- **Secrets apart from the build.** Each platform job compiles in one step
+  and signs in the next, so dependencies' build scripts never see the keys.
+  The macOS script checks that every executable has the hardened runtime,
+  the Developer ID signature, a secure timestamp and both architectures, and
+  that Gatekeeper accepts the app and the disk image as notarized. The Linux
+  script unpacks the AppImage and the `.deb` and checks the helpers, the
+  extension, the ffmpeg dependency and the package type the bundler writes
+  into the executable (the updater reads it to choose how to install); the
+  Windows script checks the Authenticode signatures when it signs. The last
+  job checks every update file against the public key in tauri.conf.json and
+  the version, writes `latest.json` (`scripts/release-manifest.sh`) and
+  creates the release, which stays a draft until a maintainer publishes it.
+  If any platform fails, there is no release: a release without one platform
+  would leave that platform's installed apps on the old version without
+  anyone noticing.
+- **Dry runs.** A pull request that touches the release runs the workflow
+  without secrets: Windows and Linux are built, packaged and their updates
+  signed with a throwaway key made for the run, and `latest.json` is written
+  and kept as an artifact. macOS is left out (it can't be packaged without
+  the Apple certificate).
+- **Updates** (`tauri-plugin-updater`, `src-tauri/src/updates.rs`). A release
+  carries `latest.json` (version, and a URL and signature per platform:
+  `darwin-aarch64` and `darwin-x86_64` share the universal archive,
+  `windows-x86_64` is the installer, `linux-x86_64` the AppImage and
+  `linux-x86_64-deb` the `.deb`; the updater looks for
+  `<os>-<arch>-<package>` first, so only a `.deb` install gets the `.deb`). The app reads it
+  from `releases/latest/download/latest.json`, which GitHub serves from the
+  newest published full release, so pre-releases reach only testers
+  (`OFFRECORD_UPDATE_URL` points an app at one). The archive is verified with
+  the public key in tauri.conf.json, and `requireSignedVersion` rejects an
+  archive signed for another version than `latest.json` announces, so a
+  tampered manifest cannot install an older release. Checks run at launch
+  and once a day while `config.json` → `check_for_updates` is on; Settings →
+  About and Offrecord → **Check for Updates…** in the app menu check on
+  demand. [PRIVACY.md](PRIVACY.md) says what GitHub sees. A new version
+  downloads in the background and is installed by a restart, never during a
+  recording: when the user picks **Restart to Update** (About, or the menu
+  bar menu), or, with `install_updates` on (the default, as in most apps), at
+  the first quiet moment: no call going on (its prompt would come back after a
+  restart), nothing recorded, saved or processed, no window open, and an app
+  folder the user can write to (an automatic update must never ask for an
+  administrator password). A restart keeps the launch arguments but not the
+  window, so a marker file says whether to show it again (ignored after ten
+  minutes, so an install that never restarted doesn't hide the window at the
+  user's next launch). How the new version replaces the old one depends on
+  the package, which the bundler writes into the executable:
+  - macOS: the archive replaces Offrecord.app, then Offrecord restarts. The
+    updater swaps the bundle for the new one, so both Offrecord.app and the
+    folder holding it must be writable; where they aren't (an Offrecord.app
+    another user installed, say), the swap needs an administrator password.
+    Write access is asked of the system (`access`), not tried, so nothing is
+    written into /Applications to find out.
+  - Windows: the downloaded installer runs in passive mode (a progress bar,
+    no questions), closes Offrecord, replaces the files in the install
+    folder and starts the new version with the same arguments. The marker is
+    written before, since Offrecord never gets to restart itself.
+  - Linux AppImage: the new AppImage is written over the old file (moved
+    aside first, so a failed write puts it back), then Offrecord restarts
+    from the same path. Its folder must be writable.
+  - Linux `.deb`: dpkg installs it as root through `pkexec`, which asks for
+    the user's password, so it never installs by itself: Settings → About
+    says so and waits for **Restart to update**. Downloads and
+  updates need a public repository: GitHub serves release files without
+  sign-in only then (a private repository still builds releases, for its
+  members to download).
+- **Builds from source don't update.** Only the release workflow compiles
+  with `OFFRECORD_UPDATES=1`. Otherwise a build someone made, and maybe signed
+  with their own certificate, would replace itself with ours and lose its
+  macOS permissions with the change of signature.
+- **One version.** `[workspace.package] version` in Cargo.toml is the app's
+  version (tauri.conf.json has none), and the tag must be `v<version>`. The
+  Chrome extension ships inside the app and takes it too (`wxt.config.ts`):
+  Chrome's `version` holds only numbers (0.2.0), `version_name` the whole
+  (0.2.0-rc.1).
 
 ## MCP
 

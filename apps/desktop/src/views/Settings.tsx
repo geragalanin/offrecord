@@ -29,8 +29,9 @@ import {
   type Theme,
 } from "../lib/api";
 import { keys } from "../lib/data";
-import { LANGUAGES } from "../lib/format";
+import { formatDateTime, LANGUAGES } from "../lib/format";
 import type { Router, SettingsSection } from "../lib/route";
+import { RELEASES_URL, type UpdateStatus, updatesApi, useUpdateStatus } from "../lib/updates";
 import { CallsSettings } from "./CallsSettings";
 import { StorageSettings } from "./StorageSettings";
 
@@ -705,15 +706,21 @@ export function ExtensionGuide({ info }: { info: AppInfo }) {
       <Step n={2} title="Turn on Developer mode">
         The switch is in the top-right corner of that page.
       </Step>
-      <Step n={3} title="Click “Load unpacked” and choose the Offrecord extension folder">
+      <Step n={3} title="Drag the Offrecord extension folder onto that page">
         {info.extension_dir ? (
-          <Button
-            size="sm"
-            className="mt-1"
-            onClick={() => void api.revealPath(info.extension_dir as string)}
-          >
-            <FolderOpen className="h-3.5 w-3.5" /> Show extension folder
-          </Button>
+          <>
+            Show in Finder opens it inside the app. Or click “Load unpacked”, press ⌘⇧G, paste the
+            path, press Return and click Select: that window doesn't look inside apps on its own.
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button size="sm" onClick={() => void api.revealPath(info.extension_dir as string)}>
+                <FolderOpen className="h-3.5 w-3.5" /> Show in Finder
+              </Button>
+              <CopyButton text={info.extension_dir} label="Copy path" />
+            </div>
+            <code className="selectable mt-2 block truncate text-[12px] text-fg-subtle">
+              {info.extension_dir}
+            </code>
+          </>
         ) : (
           <span>The extension folder was not found in this build.</span>
         )}
@@ -795,12 +802,114 @@ function Agents({ info }: { info: AppInfo }) {
   );
 }
 
-function About({ info }: { info: AppInfo }) {
+function updateHint(status: UpdateStatus, info: AppInfo): ReactNode {
+  switch (status.state) {
+    case "checking":
+      return "Checking GitHub…";
+    case "downloading":
+      return `Downloading version ${status.version}…`;
+    case "ready":
+      if (info.recording) {
+        return `Version ${status.version} is ready. Restart after the recording ends.`;
+      }
+      return info.config.check_for_updates && info.config.install_updates && status.unattended
+        ? `Version ${status.version} is ready. It installs itself when Offrecord is idle.`
+        : `Version ${status.version} is ready.`;
+    case "installing":
+      return `Installing version ${status.version}…`;
+    case "failed":
+      return <span className="text-danger">{status.error}</span>;
+    default:
+      return status.checked_at_ms
+        ? `Up to date. Checked ${formatDateTime(new Date(status.checked_at_ms).toISOString())}.`
+        : "Not checked yet.";
+  }
+}
+
+function Updates({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void }) {
+  const status = useUpdateStatus();
+  const [error, setError] = useState<string | null>(null);
+  if (!status) return null;
+  if (!status.enabled) {
+    return (
+      <Field
+        label="Updates"
+        hint="This copy was built from source, so it does not update itself. New versions are on GitHub."
+      >
+        <Button size="sm" onClick={() => void openUrl(RELEASES_URL)}>
+          Releases <ExternalLink className="h-3 w-3" />
+        </Button>
+      </Field>
+    );
+  }
+  const run = (action: () => Promise<unknown>) => {
+    setError(null);
+    action().catch((e) => setError(errorText(e)));
+  };
+  const busy = status.state === "downloading" || status.state === "installing";
+  return (
+    <>
+      <Field
+        label="Updates"
+        hint={error ? <span className="text-danger">{error}</span> : updateHint(status, info)}
+      >
+        {status.state === "ready" || status.state === "installing" ? (
+          <Button
+            size="sm"
+            variant="primary"
+            loading={status.state === "installing"}
+            disabled={info.recording}
+            onClick={() => run(updatesApi.install)}
+          >
+            Restart to update
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            loading={status.state === "checking"}
+            disabled={busy}
+            onClick={() => run(updatesApi.check)}
+          >
+            Check for updates
+          </Button>
+        )}
+      </Field>
+      <Field
+        label="Check for updates automatically"
+        hint="At launch and once a day, Offrecord asks GitHub whether a new version is out. Nothing about you or your recordings is sent."
+      >
+        <Switch
+          checked={info.config.check_for_updates}
+          onChange={(v) => patch({ check_for_updates: v })}
+          label="Check for updates automatically"
+        />
+      </Field>
+      <Field
+        label="Install updates automatically"
+        hint={
+          status.unattended
+            ? "Offrecord restarts to update when it is idle: never during a call, while it records or processes a meeting, or while its window is open."
+            : "Offrecord can't install updates by itself here (it would need your password, or a folder it can write to), so it waits for you to restart it."
+        }
+      >
+        <Switch
+          checked={info.config.install_updates && status.unattended}
+          disabled={!info.config.check_for_updates || !status.unattended}
+          onChange={(v) => patch({ install_updates: v })}
+          label="Install updates automatically"
+        />
+      </Field>
+    </>
+  );
+}
+
+function About({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void }) {
   return (
     <Section title="About">
       <Field label="Offrecord" hint="Local-first meeting recorder. MIT licensed.">
         <span className="tabular text-[13px] text-fg-muted">v{info.version}</span>
       </Field>
+      <Updates info={info} patch={patch} />
       <Field
         label="Privacy"
         hint="Recordings, transcripts and notes stay in your library folder. Audio goes only to the transcription provider you chose, and transcripts only to your notes provider."
@@ -851,7 +960,7 @@ export function SettingsView({
     calls: <CallsSettings />,
     extension: <Extension info={info} />,
     agents: <Agents info={info} />,
-    about: <About info={info} />,
+    about: <About info={info} patch={patch} />,
   }[section];
 
   return (

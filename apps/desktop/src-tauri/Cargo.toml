@@ -23,8 +23,8 @@ tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"]
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-offrecord-core = { version = "0.1.0", path = "../../../crates/offrecord-core" }
-offrecord-capture = { version = "0.1.0", path = "../../../crates/offrecord-capture" }
+offrecord-core = { path = "../../../crates/offrecord-core" }
+offrecord-capture = { path = "../../../crates/offrecord-capture" }
 tauri-plugin-dialog = "2.9.0"
 trash = "5.4.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
@@ -33,3 +33,18 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 chrono = "0.4.45"
 anyhow = "1.0.105"
 tauri-plugin-autostart = "2.7.0"
+tauri-plugin-updater = "2.14.1"
+
+# Windows and Linux start a second copy when Offrecord is opened again.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2"
+
+# Asks whether a folder is writable without writing into it (updates.rs).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1.6", features = ["process"] }

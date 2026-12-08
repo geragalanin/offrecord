@@ -27,6 +27,10 @@ export interface Config {
     language: string | null;
     fallback: boolean;
   };
+  /** Ask GitHub for a new version at launch and once a day. */
+  check_for_updates: boolean;
+  /** Install a downloaded update by restarting when Offrecord is idle. */
+  install_updates: boolean;
 }
 
 export interface ProviderView {
@@ -268,6 +272,8 @@ export type ConfigPatch = Partial<{
   summary_template: string;
   summary_language: string | null;
   summary_fallback: boolean;
+  check_for_updates: boolean;
+  install_updates: boolean;
 }>;
 
 export const api = {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { newSessionId } from "@/lib/ids";
-import { formatDuration, pickMimeType } from "@/lib/media";
+import { blobToBase64, formatDuration, pickMimeType } from "@/lib/media";
 
 describe("media helpers", () => {
   it("prefers MP4 and falls back to WebM", () => {
@@ -10,6 +10,18 @@ describe("media helpers", () => {
     );
     expect(pickMimeType("audio", (t) => t.includes("opus"))).toBe("audio/webm;codecs=opus");
     expect(() => pickMimeType("audio", () => false)).toThrow();
+  });
+
+  it("encodes chunks whose type has commas in it", async () => {
+    const bytes = new Uint8Array([0, 1, 2, 250, 251, 252, 253]);
+    const expected = btoa(String.fromCharCode(...bytes));
+    for (const type of [
+      "video/mp4;codecs=avc1.42E01F,mp4a.40.2",
+      "video/webm;codecs=vp9,opus",
+      "",
+    ]) {
+      expect(await blobToBase64(new Blob([bytes], { type }))).toBe(expected);
+    }
   });
 
   it("formats durations", () => {

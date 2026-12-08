@@ -19,7 +19,7 @@ extension and Rust crates. Read these before changing behavior:
   Write files through write-to-temp + rename (`offrecord_core::fsutil`).
 - `unsafe` is forbidden in the workspace except in `crates/offrecord-capture`
   (`src/macos/` plus one `pre_exec`). Platform code compiles stubs on other
-  platforms, so the workspace builds and tests on Linux CI.
+  platforms, so the workspace builds and tests on Linux and Windows CI.
 - UI: flat (no shadows or gradients), neutral palette with a monochrome
   accent, red only for recording, Lucide icons, light and dark themes. Short,
   plain UI copy.
@@ -38,6 +38,9 @@ bun run lint
 bun run typecheck
 bun run test
 ```
+
+Run them on the Mac before every push: CI checks pull requests on Linux
+and Windows only, and macOS after a merge to main (or from Run workflow).
 
 ## Pull requests and review comments
 
@@ -88,6 +91,11 @@ when it has nothing to say); pushes do not trigger it again, a
   call app when clicked.
 - **Permissions ahead of time.** First-launch setup asks for them; Screen
   Recording is never requested mid-call (that call is recorded as audio).
+- **Releases run with the hardened runtime.** A new protected resource
+  (camera, Apple Events...) needs its entitlement in
+  `apps/desktop/src-tauri/Entitlements.plist`, or a notarized build is
+  silently refused it; `scripts/sign-dev-app.sh` signs test builds the same
+  way. Only release builds (`OFFRECORD_UPDATES=1`) update themselves.
 - **Providers declare capabilities** (diarization, size and length limits)
   and the pipeline adapts: long audio is cut at pauses into overlapping
   parts, rejected parts are halved, parts are stitched so a speaker keeps one

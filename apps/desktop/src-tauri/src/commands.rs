@@ -185,6 +185,8 @@ pub struct ConfigPatch {
     summary_template: Option<String>,
     summary_language: Option<Option<String>>,
     summary_fallback: Option<bool>,
+    check_for_updates: Option<bool>,
+    install_updates: Option<bool>,
 }
 
 #[tauri::command]
@@ -232,6 +234,12 @@ pub fn update_config(state: State<'_, AppState>, patch: ConfigPatch) -> CmdResul
     }
     if let Some(v) = patch.summary_fallback {
         config.summary.fallback = v;
+    }
+    if let Some(v) = patch.check_for_updates {
+        config.check_for_updates = v;
+    }
+    if let Some(v) = patch.install_updates {
+        config.install_updates = v;
     }
     config.save().map_err(err)?;
     Ok(config.clone())
@@ -535,12 +543,29 @@ pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<()> {
         return Err("Wait until processing finishes.".into());
     }
     let dir = meeting_dir(&state, &id)?;
-    trash::delete(&dir).map_err(|e| format!("Could not move to the Trash: {e}"))?;
+    move_to_trash(&dir).map_err(|e| format!("Could not move to the Trash: {e}"))?;
     let conn = state.index.lock().expect("index lock");
     index::remove_meeting(&conn, &id).map_err(err)?;
     drop(conn);
     changed(&app, None);
     Ok(())
+}
+
+/// Moves a file or folder to the Trash with NSFileManager. The trash crate's
+/// default asks Finder through Apple Events, which a notarized app (hardened
+/// runtime) may not send without another entitlement and an "Offrecord wants
+/// to control Finder" prompt. The price: Finder offers no Put Back for it.
+pub(crate) fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
+    #[cfg(target_os = "macos")]
+    let trash = {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut trash = trash::TrashContext::new();
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+        trash
+    };
+    #[cfg(not(target_os = "macos"))]
+    let trash = trash::TrashContext::new();
+    trash.delete(path)
 }
 
 #[tauri::command]

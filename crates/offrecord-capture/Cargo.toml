@@ -18,7 +18,7 @@ unsafe_code = "allow"
 all = { level = "warn", priority = -1 }
 
 [dependencies]
-offrecord-core = { version = "0.1.0", path = "../offrecord-core" }
+offrecord-core = { path = "../offrecord-core" }
 base64 = "0.23.1"
 chrono = "0.4.45"
 serde = { version = "1.0.229", features = ["derive"] }

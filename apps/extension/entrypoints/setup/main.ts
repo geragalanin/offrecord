@@ -41,6 +41,13 @@ function render(): void {
           "So your own voice is part of the recording. In Meet and Teams it is recorded only while you are unmuted.",
         ),
         micState === "granted"
+          ? null
+          : h(
+              "p",
+              {},
+              "When Chrome asks, choose “Allow while visiting the site”. The site is Offrecord itself, so that covers every call, and Chrome won't ask again.",
+            ),
+        micState === "granted"
           ? h("div", { class: "ok" }, "Microphone allowed")
           : h(
               "button",

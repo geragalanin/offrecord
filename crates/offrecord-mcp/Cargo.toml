@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 anyhow = "1.0.105"
 chrono = "0.4.45"
-offrecord-core = { version = "0.1.0", path = "../offrecord-core" }
+offrecord-core = { path = "../offrecord-core" }
 rmcp = { version = "3.12.1", features = ["server", "transport-io", "macros"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }

@@ -2,7 +2,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 
@@ -261,7 +261,7 @@ pub fn encode_part(
 
 /// RMS loudness per 50 ms frame (linear, 0..1) of the first audio stream.
 pub fn loudness_envelope(ff: &Ffmpeg, input: &Path) -> Result<Vec<f32>, FfmpegError> {
-    let mut child = Command::new(&ff.ffmpeg)
+    let mut child = crate::ffmpeg::command(&ff.ffmpeg)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
         .arg(input)
         .args([

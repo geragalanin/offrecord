@@ -2,18 +2,51 @@
 
 ## 1. Install the app
 
-Download `Offrecord.dmg` from the releases page (or build it, see
-[development.md](development.md)), open it and drag Offrecord to
-Applications.
+Download Offrecord from the
+[releases page](https://github.com/geragalanin/offrecord/releases/latest) (or
+build it, see [development.md](development.md#building-from-source)).
 
-Builds are not notarized yet. The first time, right-click Offrecord in
-Applications and choose **Open**, or run:
+- **macOS** (13 or later): open `Offrecord_<version>_universal.dmg` and drag
+  Offrecord onto the Applications folder next to it. Releases are signed and
+  notarized by Apple, so macOS opens them without a warning. If you open
+  Offrecord straight from the disk image, it offers to move itself to
+  Applications, where it can update itself. Then `brew install ffmpeg`.
+- **Windows** (10 or 11, x64): run `Offrecord_<version>_x64-setup.exe`. It
+  installs into your user's folder, without administrator rights, and adds
+  Offrecord to the Start menu. If Windows says it protected your PC (the
+  installer is not code-signed yet), choose **More info → Run anyway**. Then
+  `winget install Gyan.FFmpeg` (or install ffmpeg another way and keep it on
+  `PATH`).
+- **Linux** (x86_64): on Ubuntu or Debian, `sudo apt install
+  ./Offrecord_<version>_amd64.deb`, which brings ffmpeg along. Elsewhere,
+  make `Offrecord_<version>_amd64.AppImage` executable, keep it in a folder
+  of your own (such as `~/Applications`, where it can update itself) and
+  install ffmpeg with your package manager (not as a snap: a snap's ffmpeg
+  can't read Offrecord's working folders). On GNOME the tray icon needs the
+  AppIndicator extension (Ubuntu has it).
 
-```bash
-xattr -dr com.apple.quarantine /Applications/Offrecord.app
-```
+Offrecord keeps running in the menu bar (the tray on Windows and Linux)
+when you close its window.
 
-Offrecord needs ffmpeg for now: `brew install ffmpeg`.
+### Updates
+
+Offrecord asks GitHub for a new version at launch and once a day and
+downloads it in the background. Then it installs it by restarting at a
+quiet moment: not during a call, while it records or processes a meeting, or
+while its window is open. To update right away, choose **Restart to Update**
+in the menu bar (tray) menu or **Restart to update** in **Settings → About**.
+**Check for updates** in Settings → About (and **Offrecord → Check for
+Updates…** on macOS) checks now. Switches there turn off automatic checks or
+automatic installs. Your permissions, keys and settings stay as they are. A
+copy you build yourself doesn't update itself.
+
+- On Windows the installer shows its progress for a few seconds and starts
+  the new version.
+- An AppImage replaces itself in place (keeping its file name), as long as
+  you can write to its folder.
+- The `.deb` is installed by the system, which asks for your password, so
+  Offrecord never installs it by itself: choose **Restart to update** when it
+  suits you.
 
 ## 2. Choose the library folder
 
@@ -53,18 +86,29 @@ Studio) can write notes without any key.
 ## 4. Install the Chrome extension
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and choose the extension folder (**Settings →
-   Chrome extension → Show extension folder**).
+2. Drag the extension folder onto that page: **Settings → Chrome extension
+   → Show in Finder** opens it inside the app. Or click **Load unpacked**,
+   press <kbd>⌘⇧G</kbd>, paste
+   `/Applications/Offrecord.app/Contents/Resources/extension` (the same
+   settings page has a copy button), press Return and click **Select**; that
+   window doesn't look inside apps on its own. On Windows and Linux click
+   **Load unpacked** and choose the folder that **Settings → Chrome
+   extension** shows (copy its path from there). Updates of the app update
+   the extension too; Chrome picks them up when it restarts.
 3. Pin Offrecord from the puzzle icon, and allow the microphone on the setup
-   page that opens.
+   page that opens: in Chrome's question choose **Allow while visiting the
+   site**. The site is the extension itself, so that covers every call.
 
-Works in Chrome, Arc, Brave, Edge and other Chromium browsers.
+Works in Chrome, Arc, Brave, Edge and other Chromium browsers (on Windows:
+Chrome, Edge, Brave and Chromium; on Linux: Chrome, Chromium, Brave, Edge
+and Vivaldi). Offrecord connects the extension to the app when it starts, so
+start Offrecord once before the first recording.
 
 ## 5. Record a call
 
 In a Google Meet or Microsoft Teams call in Chrome, click the Offrecord icon in
-the toolbar (or press <kbd>⌥⇧R</kbd>), check the options and press **Start
-recording**. Chrome requires that one click on the icon per tab; after it, the
+the toolbar (or press <kbd>⌥⇧R</kbd>; <kbd>Alt+Shift+R</kbd> on Windows and
+Linux), check the options and press **Start recording**. Chrome requires that one click on the icon per tab; after it, the
 **Record** button on the call page works too. Teams works on
 teams.microsoft.com, teams.live.com and teams.cloud.microsoft; any other tab
 can be recorded from the icon.
@@ -86,7 +130,8 @@ only that call.
 
 ## 6. Record a call in the Microsoft Teams app
 
-No extension needed (macOS 14.2 or later). Keep Offrecord running; closing
+No extension needed (macOS 14.2 or later; on Windows and Linux, join the
+call in the browser and use the extension). Keep Offrecord running; closing
 its window keeps it in the menu bar.
 
 0. Allow the permissions once, ahead of time: setup walks you through them
@@ -131,8 +176,9 @@ Zoom, Webex and Slack desktop apps are detected the same way.
 
 ## 7. Keep it running in the menu bar
 
-Closing the window keeps Offrecord in the menu bar (no Dock icon), ready to
-process the next recording. Use its menu to reopen the window, import files,
+Closing the window keeps Offrecord in the menu bar (no Dock icon), or in the
+tray on Windows and Linux, ready to process the next recording. A recording
+made while Offrecord isn't running is saved when it starts again. Use its menu to reopen the window, import files,
 see usage and costs, or quit. **Open at login** is on by default.
 
 ## 8. Watch what you spend

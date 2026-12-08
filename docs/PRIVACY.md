@@ -22,6 +22,16 @@ your own API keys:
 
 Each provider's own data policy applies to what you send them.
 
+## Update checks
+
+Offrecord downloaded from GitHub Releases asks GitHub (github.com and its
+download servers) whether a new version is out, at launch and once a day,
+and downloads new versions from there, on macOS, Windows and Linux alike.
+These requests carry nothing about you, your computer or your recordings;
+like any download, GitHub sees your IP address. Turn off **Settings → About → Check
+for updates automatically** to stop the checks: **Check for updates** then
+asks only when you click it. Copies built from source never check.
+
 ## Microphone and muting
 
 On Google Meet and Microsoft Teams pages the extension records your microphone

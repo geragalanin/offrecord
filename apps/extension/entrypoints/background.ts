@@ -22,7 +22,8 @@ const CALL_PREFIX = "call:";
 const MIN_FREE_BYTES = 1024 * 1024 * 1024;
 
 export default defineBackground(() => {
-  const client = `offrecord-extension/${browser.runtime.getManifest().version}`;
+  const manifest = browser.runtime.getManifest();
+  const client = `offrecord-extension/${manifest.version_name ?? manifest.version}`;
   // Tracks whether the recorded tab was seen inside a call, so leaving the
   // call can stop the recording.
   let sawInCall = false;

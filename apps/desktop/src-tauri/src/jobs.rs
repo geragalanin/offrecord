@@ -1,13 +1,13 @@
 //! Background work: finalize recordings, transcribe, write notes. Jobs run
 //! one at a time; every finished step notifies the UI.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use offrecord_core::config::Config;
 use offrecord_core::finalize::finalize_session;
 use offrecord_core::index;
-use offrecord_core::meeting::{Meeting, StageStatus};
+use offrecord_core::meeting::{Meeting, Stage, StageStatus};
 use offrecord_core::notes::summarize_meeting;
 use offrecord_core::paths;
 use offrecord_core::pipeline::transcribe_meeting;
@@ -40,6 +40,26 @@ pub struct Changed {
 
 fn notify(app: &AppHandle, id: Option<String>) {
     let _ = app.emit("library-changed", Changed { id });
+}
+
+/// Shows a stage as running in the library as soon as its job starts. The
+/// pipeline marks it too, but the index only learns that when the job ends,
+/// and a long call takes minutes to transcribe.
+fn mark_running(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+    dir: &Path,
+    stage: fn(&mut Meeting) -> &mut Stage,
+) {
+    let Ok(mut m) = Meeting::load(dir) else {
+        return;
+    };
+    stage(&mut m).set(StageStatus::Running, None);
+    if m.save(dir).is_ok() {
+        state.reindex(dir);
+        notify(app, Some(id.to_string()));
+    }
 }
 
 /// Queues a job unless the meeting already has one.
@@ -101,6 +121,7 @@ async fn run(app: &AppHandle, job: Job) {
             }
         }
         Job::Transcribe { id, dir } => {
+            mark_running(app, &state, &id, &dir, |m| &mut m.stages.transcribe);
             let config = state.config();
             let result = match state.ffmpeg() {
                 Ok(ff) => transcribe_meeting(&dir, &config, ff)
@@ -132,6 +153,7 @@ async fn run(app: &AppHandle, job: Job) {
             }
         }
         Job::Summarize { id, dir, template } => {
+            mark_running(app, &state, &id, &dir, |m| &mut m.stages.summarize);
             let config = state.config();
             match summarize_meeting(&dir, &config, template.as_deref()).await {
                 Ok((_, record)) => {
@@ -153,16 +175,32 @@ pub fn spawn_staging_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3));
         let mut last_recording = false;
+        let mut last_seen: Vec<(String, SessionState)> = Vec::new();
         loop {
             tick.tick().await;
             let state = app.state::<AppState>();
             let Ok(sessions) = list_sessions(&paths::staging_dir()) else {
                 continue;
             };
-            let recording = sessions.iter().any(|s| s.state == SessionState::Recording);
+            let live: Vec<_> = sessions
+                .iter()
+                .filter(|s| s.state == SessionState::Recording)
+                .collect();
+            let recording = !live.is_empty();
             if recording != last_recording {
                 last_recording = recording;
-                crate::tray::set_recording(&app, recording);
+                let since = live
+                    .iter()
+                    .filter_map(|s| s.session.as_ref().map(|f| f.info.started_at_ms))
+                    .min()
+                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                crate::tray::set_recording(&app, recording.then_some(since));
+            }
+            // The library shows staged sessions as cards until they are
+            // saved, so it hears about every change.
+            let seen: Vec<_> = sessions.iter().map(|s| (s.id.clone(), s.state)).collect();
+            if seen != last_seen {
+                last_seen = seen;
                 notify(&app, None);
             }
             if state.library().is_none() {

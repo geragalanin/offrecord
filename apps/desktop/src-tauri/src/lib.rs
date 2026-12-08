@@ -1,5 +1,7 @@
+mod calls;
 mod commands;
 mod jobs;
+mod pending;
 mod state;
 mod storage;
 mod tray;
@@ -110,6 +112,7 @@ pub fn run() {
             jobs::spawn_worker(app.handle().clone(), rx);
             jobs::resume_interrupted(&app.state::<AppState>());
             jobs::spawn_staging_watcher(app.handle().clone());
+            calls::setup(app.handle());
             // Started at login: stay in the menu bar until the user opens the window.
             if std::env::args().any(|a| a == tray::BACKGROUND_ARG) {
                 tray::hide_main(app.handle());
@@ -137,6 +140,7 @@ pub fn run() {
             commands::get_meeting,
             commands::rename_meeting,
             commands::rename_speaker,
+            commands::merge_speakers,
             commands::delete_meeting,
             commands::reveal_meeting,
             commands::reveal_path,
@@ -158,15 +162,31 @@ pub fn run() {
             storage::storage_summary,
             storage::keep_audio_only_older_than,
             storage::set_auto_audio_only,
+            calls::call_ui_state,
+            calls::call_respond,
+            calls::call_record,
+            calls::call_stop,
+            calls::call_close,
+            calls::calls_status,
+            calls::calls_update,
+            calls::calls_request_permission,
+            calls::calls_open_settings,
+            calls::calls_restart,
+            calls::calls_open_app,
+            calls::calls_setup_done,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Offrecord");
 
-    app.run(|_handle, _event| {
+    app.run(|handle, event| {
         // Clicking the Dock icon (or opening the app again) shows the window.
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = _event {
-            tray::show_main(_handle);
+        if let tauri::RunEvent::Reopen { .. } = event {
+            tray::show_main(handle);
+        }
+        // Quitting mid-call saves what was recorded.
+        if let tauri::RunEvent::Exit = event {
+            calls::shutdown(handle);
         }
     });
 }

@@ -34,11 +34,14 @@ pub enum FinalizeError {
 /// Title used when a Google Meet page did not provide a meaningful one.
 pub const DEFAULT_MEET_TITLE: &str = "Google Meet call";
 
-/// Title used when the call page did not provide a meaningful one.
+/// Title used when the call page or app did not provide a meaningful one.
 pub fn default_title(platform: &str) -> &'static str {
     match platform {
         "google-meet" => DEFAULT_MEET_TITLE,
         "microsoft-teams" => "Microsoft Teams call",
+        "zoom" => "Zoom meeting",
+        "webex" => "Webex meeting",
+        "slack" => "Slack huddle",
         _ => "Browser recording",
     }
 }
@@ -56,7 +59,18 @@ fn strip_app_prefix<'a>(t: &'a str, app: &str) -> &'a str {
     }
 }
 
-/// Picks a folder/meeting title from what the page reported.
+/// Removes a trailing app name ("Standup | Zoom") but not a word that merely
+/// ends with it.
+fn strip_app_suffix<'a>(t: &'a str, app: &str) -> &'a str {
+    match t.strip_suffix(app) {
+        Some(rest) if rest.is_empty() || rest.ends_with(SEPARATORS) => {
+            rest.trim_end_matches(SEPARATORS).trim()
+        }
+        _ => t,
+    }
+}
+
+/// Picks a folder/meeting title from what the page or call window reported.
 pub fn title_from_page(platform: &str, title: Option<&str>, meeting_code: Option<&str>) -> String {
     let fallback = || default_title(platform).to_string();
     let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) else {
@@ -66,6 +80,10 @@ pub fn title_from_page(platform: &str, title: Option<&str>, meeting_code: Option
         .trim_end_matches("Microsoft Teams")
         .trim_end_matches(SEPARATORS)
         .trim();
+    // Desktop call apps end their window titles with their name too.
+    let t = ["Zoom", "Webex", "Slack"]
+        .iter()
+        .fold(t, |t, app| strip_app_suffix(t, app));
     let stripped = strip_app_prefix(t, "Meet");
     let looks_like_code = |s: &str| {
         let parts: Vec<&str> = s.split('-').collect();
@@ -423,5 +441,20 @@ mod tests {
             title_from_page("browser-tab", None, None),
             "Browser recording"
         );
+    }
+
+    #[test]
+    fn app_titles() {
+        let title = |platform: &str, t: &str| title_from_page(platform, Some(t), None);
+        assert_eq!(
+            title("microsoft-teams", "Weekly sync | Microsoft Teams"),
+            "Weekly sync"
+        );
+        assert_eq!(title("zoom", "Zoom"), "Zoom meeting");
+        assert_eq!(title("zoom", "  "), "Zoom meeting");
+        assert_eq!(title("zoom", "Standup | Zoom"), "Standup");
+        assert_eq!(title("zoom", "Daily Zoomers"), "Daily Zoomers");
+        assert_eq!(title("slack", "Slack"), "Slack huddle");
+        assert_eq!(title("webex", "Webex"), "Webex meeting");
     }
 }

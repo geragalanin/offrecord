@@ -22,6 +22,7 @@ pub mod protocol;
 pub mod providers;
 pub mod secrets;
 pub mod staging;
+pub mod stitch;
 pub mod storage;
 pub mod stt;
 pub mod templates;

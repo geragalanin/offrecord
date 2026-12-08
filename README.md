@@ -14,7 +14,8 @@ read your meetings through MCP.
 - **Your keys, your models.** Bring an API key for speech-to-text (xAI, OpenAI,
   more coming) and for notes (Anthropic, OpenAI, xAI, Gemini, OpenRouter, or a
   local model). Auto mode picks the best provider and falls back when one fails.
-- **Bot-free.** A Chrome extension records the call tab: no bot joins your call.
+- **Bot-free.** A Chrome extension records the call tab, and the app itself
+  offers to record calls in the Microsoft Teams app: no bot joins your call.
 - **Speaker-aware.** Diarization plus your own microphone track and the call
   page's participant names tell who said what.
 - **Know what you spend.** Every request records its cost, so you can see
@@ -51,6 +52,7 @@ Start with [docs/getting-started.md](docs/getting-started.md). See
 | `apps/extension` | Chrome MV3 extension (WXT) |
 | `crates/offrecord-core` | Shared library: paths, config, library layout, pipeline, providers |
 | `crates/offrecord-host` | Chrome native messaging host that writes recordings to disk |
+| `crates/offrecord-capture` | Call detection and recording for desktop call apps (Microsoft Teams, macOS) |
 | `crates/offrecord-mcp` | MCP server (stdio) exposing your recordings to agents |
 | `crates/offrecord-cli` | Developer CLI for processing recordings without the UI |
 | `packages/protocol` | Message types shared by the extension and the host |

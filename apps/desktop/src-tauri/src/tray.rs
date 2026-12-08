@@ -3,6 +3,7 @@
 //! and removes the Dock icon; the menu bar icon brings it back.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -17,8 +18,16 @@ pub const BACKGROUND_ARG: &str = "--background";
 /// Menu items whose state changes at runtime.
 pub struct TrayItems {
     status: MenuItem<Wry>,
+    /// Records or stops a call in a desktop app (see `calls.rs`).
+    call: MenuItem<Wry>,
+    /// Opens the recording controls; in the menu only while a desktop call
+    /// is recorded.
+    controls: MenuItem<Wry>,
+    menu: Menu<Wry>,
+    controls_shown: Mutex<bool>,
     login: CheckMenuItem<Wry>,
-    recording: Mutex<bool>,
+    /// When the ongoing recording started (ms since the epoch).
+    recording: Mutex<Option<i64>>,
 }
 
 /// Payload of the `tray-action` event handled by the UI.
@@ -54,6 +63,14 @@ fn open_and_emit(app: &AppHandle, action: &'static str) {
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Not recording", false, None::<&str>)?;
+    let call = MenuItem::with_id(app, "call", "Record Call", false, None::<&str>)?;
+    let controls = MenuItem::with_id(
+        app,
+        "controls",
+        "Show Recording Controls",
+        true,
+        None::<&str>,
+    )?;
     let login_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let login = CheckMenuItem::with_id(
         app,
@@ -68,6 +85,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         &[
             &MenuItem::with_id(app, "open", "Open Offrecord", true, None::<&str>)?,
             &status,
+            &call,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "import", "Import Recordings…", true, None::<&str>)?,
             &MenuItem::with_id(app, "usage", "Usage and Costs", true, None::<&str>)?,
@@ -79,7 +97,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .tooltip("Offrecord")
         .menu(&menu)
@@ -106,30 +124,93 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                         .set_checked(manager.is_enabled().unwrap_or(false));
                 }
             }
+            "call" => crate::calls::menu_action(app),
+            "controls" => crate::calls::show_controls(app),
             "quit" => app.exit(0),
             _ => {}
         })
         .build(app)?;
+    // The recording time shows next to the icon: digits of equal width keep
+    // the item from jumping as it runs.
+    #[cfg(target_os = "macos")]
+    let _ = tray.with_inner_tray_icon(|inner| {
+        if let Some(item) = inner.ns_status_item() {
+            offrecord_capture::steady_status_item(&item);
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = tray;
 
     app.manage(TrayItems {
         status,
+        call,
+        controls,
+        menu,
+        controls_shown: Mutex::new(false),
         login,
-        recording: Mutex::new(false),
+        recording: Mutex::new(None),
     });
+    spawn_clock(app.clone());
     Ok(())
 }
 
-/// Reflects an ongoing recording in the menu bar icon and menu.
-pub fn set_recording(app: &AppHandle, recording: bool) {
+/// `5:07`, `1:02:03`.
+fn clock(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// While recording, the time runs next to the menu bar icon (and in the
+/// menu): that is the recording indicator, nothing covers the call.
+fn spawn_clock(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut shown = false;
+        loop {
+            tick.tick().await;
+            let Some(items) = app.try_state::<TrayItems>() else {
+                continue;
+            };
+            let since = *items.recording.lock().expect("tray lock");
+            let Some(tray) = app.tray_by_id(TRAY_ID) else {
+                continue;
+            };
+            match since {
+                Some(t) => {
+                    let time = clock(chrono::Utc::now().timestamp_millis() - t);
+                    let _ = tray.set_title(Some(&time));
+                    let _ = items.status.set_text(format!("Recording · {time}"));
+                    shown = true;
+                }
+                None if shown => {
+                    let _ = tray.set_title(None::<&str>);
+                    shown = false;
+                }
+                None => {}
+            }
+        }
+    });
+}
+
+/// Reflects an ongoing recording (started at `since_ms`) in the menu bar:
+/// the red-dot icon and the running time next to it.
+pub fn set_recording(app: &AppHandle, since_ms: Option<i64>) {
     let Some(items) = app.try_state::<TrayItems>() else {
         return;
     };
+    let recording = since_ms.is_some();
     {
         let mut current = items.recording.lock().expect("tray lock");
-        if *current == recording {
+        let was = current.is_some();
+        *current = since_ms;
+        if was == recording {
             return;
         }
-        *current = recording;
     }
     let _ = items.status.set_text(if recording {
         "Recording…"
@@ -148,6 +229,43 @@ pub fn set_recording(app: &AppHandle, recording: bool) {
         };
         if let Err(e) = result {
             tracing::warn!("tray icon: {e}");
+        }
+    }
+}
+
+/// What the call item of the menu offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallItem {
+    /// No call in a desktop app.
+    None,
+    /// A call is going on (app short name): "Record Teams Call".
+    Record(&'static str),
+    /// It is being recorded: "Stop Recording Teams Call".
+    Stop(&'static str),
+}
+
+pub fn set_call_item(app: &AppHandle, item: CallItem) {
+    if let Some(items) = app.try_state::<TrayItems>() {
+        let (text, enabled) = match item {
+            CallItem::None => ("Record Call".to_string(), false),
+            CallItem::Record(name) => (format!("Record {name} Call"), true),
+            CallItem::Stop(name) => (format!("Stop Recording {name} Call"), true),
+        };
+        let _ = items.call.set_text(text);
+        let _ = items.call.set_enabled(enabled);
+        // "Show Recording Controls" right below, while recording.
+        let recording = matches!(item, CallItem::Stop(_));
+        let mut shown = items.controls_shown.lock().expect("tray lock");
+        if recording != *shown {
+            let result = if recording {
+                items.menu.insert(&items.controls, 3)
+            } else {
+                items.menu.remove(&items.controls)
+            };
+            if let Err(e) = result {
+                tracing::warn!("tray menu: {e}");
+            }
+            *shown = recording;
         }
     }
 }

@@ -1,14 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpen } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { CallSetup } from "../components/CallSetup";
+import { requiredGranted, useCallsStatus } from "../components/PermissionChecklist";
 import { Button, clsx, Notice } from "../components/ui";
 import { type AppInfo, api, errorText } from "../lib/api";
+import { callsApi } from "../lib/calls";
 import { keys } from "../lib/data";
 import { ApiKeys, ExtensionGuide } from "./Settings";
 
-type Step = "folder" | "keys" | "extension";
-const STEPS: Step[] = ["folder", "keys", "extension"];
+type Step = "folder" | "keys" | "calls" | "extension";
+const STEPS: Step[] = ["folder", "keys", "calls", "extension"];
 
 function Shell({
   step,
@@ -51,6 +54,37 @@ function Shell({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Permissions for recording calls in desktop apps, sorted out before the first call. */
+function CallsStep({ onNext }: { onNext: () => void }) {
+  const { status, refresh } = useCallsStatus();
+  const ready = status ? requiredGranted(status) : false;
+  const next = () => {
+    // Don't show the separate setup window later: this was it.
+    void callsApi.setupDone().catch(() => undefined);
+    onNext();
+  };
+  // Not on this Mac (other platforms, older macOS): nothing to allow.
+  const unsupported = Boolean(status?.unsupported);
+  useEffect(() => {
+    if (unsupported) onNext();
+  }, [unsupported, onNext]);
+  if (unsupported) return null;
+  return (
+    <Shell
+      step="calls"
+      title="Get ready to record calls"
+      description="When a call starts in Microsoft Teams, Zoom, Webex or Slack, Offrecord offers to record it. macOS needs your OK for a few things first: better now than in the middle of a call."
+      footer={
+        <Button variant={ready ? "primary" : "secondary"} onClick={next}>
+          {ready ? "Continue" : "Skip for now"}
+        </Button>
+      }
+    >
+      {status ? <CallSetup status={status} refresh={refresh} showKey={false} /> : null}
+    </Shell>
   );
 }
 
@@ -118,7 +152,7 @@ export function Onboarding({ info, onDone }: { info: AppInfo; onDone: () => void
         title="Add your AI keys"
         description="Keys stay in your system keychain. One xAI or OpenAI key is enough for transcripts and notes; add more to choose the best provider for each and fall back when one fails."
         footer={
-          <Button variant={anyStt ? "primary" : "secondary"} onClick={() => setStep("extension")}>
+          <Button variant={anyStt ? "primary" : "secondary"} onClick={() => setStep("calls")}>
             {anyStt ? "Continue" : "Skip for now"}
           </Button>
         }
@@ -126,6 +160,10 @@ export function Onboarding({ info, onDone }: { info: AppInfo; onDone: () => void
         <ApiKeys info={info} />
       </Shell>
     );
+  }
+
+  if (step === "calls") {
+    return <CallsStep onNext={() => setStep("extension")} />;
   }
 
   return (

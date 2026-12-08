@@ -10,9 +10,16 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Badge, Button, clsx, Input, Notice, Spinner } from "../components/ui";
-import { type AppInfo, api, errorText, fileUrl, type MeetingCard } from "../lib/api";
+import {
+  type AppInfo,
+  api,
+  errorText,
+  fileUrl,
+  type MeetingCard,
+  type PendingRecording,
+} from "../lib/api";
 import { useSearch } from "../lib/data";
 import { dateGroup, formatClock, formatDateTime } from "../lib/format";
 import type { Router } from "../lib/route";
@@ -52,18 +59,121 @@ export async function pickAndImport(onError: (msg: string) => void) {
   }
 }
 
-function status(m: MeetingCard): { label: string; busy: boolean; failed: boolean } | null {
-  if (m.transcribe === "running") return { label: "Transcribing", busy: true, failed: false };
-  if (m.summarize === "running") return { label: "Writing notes", busy: true, failed: false };
-  if (m.transcribe === "failed")
-    return { label: "Transcription failed", busy: false, failed: true };
-  if (m.summarize === "failed") return { label: "Notes failed", busy: false, failed: true };
-  if (m.transcribe === "pending") return { label: "Not transcribed", busy: false, failed: false };
+/** What Offrecord is doing with a meeting right now, shown over its picture. */
+function working(m: MeetingCard): string | null {
+  if (m.transcribe === "running") return "Transcribing…";
+  if (m.summarize === "running") return "Writing notes…";
   return null;
+}
+
+function status(m: MeetingCard): { label: string; failed: boolean } | null {
+  if (m.transcribe === "failed") return { label: "Transcription failed", failed: true };
+  if (m.summarize === "failed") return { label: "Notes failed", failed: true };
+  if (m.transcribe === "pending") return { label: "Not transcribed", failed: false };
+  return null;
+}
+
+/** A loader with a caption over a card's picture. */
+function Working({ label, onImage }: { label: string; onImage: boolean }) {
+  return (
+    <div
+      className={clsx(
+        "absolute inset-0 flex flex-col items-center justify-center gap-2",
+        onImage ? "bg-black/55 text-white" : "bg-subtle text-fg-muted",
+      )}
+    >
+      <Spinner className="h-5 w-5" />
+      <span className="text-[12px] font-medium">{label}</span>
+    </div>
+  );
+}
+
+/** The current time, every second while `live`. */
+function useNow(live: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(t);
+  }, [live]);
+  return now;
+}
+
+function Duration({ ms }: { ms: number }) {
+  return (
+    <span className="tabular absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">
+      {formatClock(ms)}
+    </span>
+  );
+}
+
+function CardCaption({
+  title,
+  startedAt,
+  imported,
+}: {
+  title: string;
+  startedAt: string;
+  imported: boolean;
+}) {
+  return (
+    <div className="mt-2 flex items-start gap-1.5 px-0.5">
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13px] font-medium">{title}</div>
+        <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-fg-muted">
+          {imported ? (
+            <FileUp className="h-3 w-3" aria-label="Imported" />
+          ) : (
+            <Video className="h-3 w-3" aria-label="Recorded" />
+          )}
+          {formatDateTime(startedAt)}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A recording that is not in the library yet: still recording, or stopped
+ * and being saved (a long call takes a minute or two). It becomes a normal
+ * card when it is ready.
+ */
+function PendingCard({ p }: { p: PendingRecording }) {
+  const live = p.state === "recording";
+  const now = useNow(live);
+  const duration = p.duration_ms ?? (live ? now - Date.parse(p.started_at) : null);
+  return (
+    <div
+      className="flex min-w-0 flex-col"
+      title={
+        live
+          ? "Recording now. It appears here when it is saved."
+          : "Saving the recording. It opens when it is ready."
+      }
+    >
+      <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-subtle">
+        {live ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-fg">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-60" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+            </span>
+            <span className="text-[12px] font-medium">Recording</span>
+          </div>
+        ) : (
+          <Working label="Processing…" onImage={false} />
+        )}
+        {duration != null ? <Duration ms={duration} /> : null}
+      </div>
+      <CardCaption title={p.title} startedAt={p.started_at} imported={false} />
+    </div>
+  );
 }
 
 function Card({ m, onOpen }: { m: MeetingCard; onOpen: () => void }) {
   const s = status(m);
+  const busy = working(m);
   return (
     <button type="button" onClick={onOpen} className="group flex min-w-0 flex-col text-left">
       <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-subtle">
@@ -83,7 +193,8 @@ function Card({ m, onOpen }: { m: MeetingCard; onOpen: () => void }) {
             )}
           </div>
         )}
-        {m.media_kind === "audio" && m.thumbnail ? (
+        {busy ? <Working label={busy} onImage={Boolean(m.thumbnail)} /> : null}
+        {m.media_kind === "audio" && m.thumbnail && !busy ? (
           <span
             className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white"
             title="Only the audio is kept"
@@ -92,37 +203,20 @@ function Card({ m, onOpen }: { m: MeetingCard; onOpen: () => void }) {
             Audio
           </span>
         ) : null}
-        {m.duration_ms ? (
-          <span className="tabular absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">
-            {formatClock(m.duration_ms)}
-          </span>
-        ) : null}
-        {s ? (
+        {m.duration_ms ? <Duration ms={m.duration_ms} /> : null}
+        {s && !busy ? (
           <span
             className={clsx(
               "absolute top-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium",
               s.failed ? "text-red-300" : "text-white",
             )}
           >
-            {s.busy ? <Spinner className="h-3 w-3" /> : null}
             {s.failed ? <AlertCircle className="h-3 w-3" /> : null}
             {s.label}
           </span>
         ) : null}
       </div>
-      <div className="mt-2 flex items-start gap-1.5 px-0.5">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[13px] font-medium">{m.title}</div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-fg-muted">
-            {m.source === "imported" ? (
-              <FileUp className="h-3 w-3" aria-label="Imported" />
-            ) : (
-              <Video className="h-3 w-3" aria-label="Recorded" />
-            )}
-            {formatDateTime(m.started_at)}
-          </div>
-        </div>
-      </div>
+      <CardCaption title={m.title} startedAt={m.started_at} imported={m.source === "imported"} />
     </button>
   );
 }
@@ -198,8 +292,8 @@ function EmptyLibrary({ router, onImport }: { router: Router; onImport: () => vo
       </div>
       <h2 className="text-[15px] font-semibold">No recordings yet</h2>
       <p className="mt-1 text-[13px] text-fg-muted">
-        Record a Google Meet or Microsoft Teams call with the Chrome extension, or import audio and
-        video files you already have.
+        Record a Google Meet or Microsoft Teams call with the Chrome extension or a call in the
+        Microsoft Teams app, or import audio and video files you already have.
       </p>
       <div className="mt-5 flex gap-2">
         <Button onClick={() => router.go({ view: "settings", section: "extension" })}>
@@ -229,34 +323,57 @@ export function LibraryView({
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const shown = filter === "all" ? meetings : meetings.filter((m) => m.source === filter);
+  // Recordings on their way into the library; a meeting replaces its card.
+  const pending = useMemo(() => {
+    if (filter === "imported") return [];
+    const saved = new Set(meetings.map((m) => m.id));
+    return info.pending_recordings.filter((p) => !saved.has(p.id));
+  }, [filter, meetings, info.pending_recordings]);
 
   const groups = useMemo(() => {
-    const out: { label: string; items: MeetingCard[] }[] = [];
-    for (const m of shown) {
-      const label = dateGroup(m.started_at);
+    type Item = { at: number } & (
+      | { kind: "meeting"; m: MeetingCard }
+      | { kind: "pending"; p: PendingRecording }
+    );
+    const items: Item[] = [
+      ...pending.map((p) => ({ kind: "pending" as const, p, at: Date.parse(p.started_at) })),
+      ...shown.map((m) => ({ kind: "meeting" as const, m, at: Date.parse(m.started_at) })),
+    ].sort((a, b) => b.at - a.at);
+    const out: { label: string; items: Item[] }[] = [];
+    for (const item of items) {
+      const label = dateGroup(item.kind === "meeting" ? item.m.started_at : item.p.started_at);
       const last = out[out.length - 1];
-      if (last && last.label === label) last.items.push(m);
-      else out.push({ label, items: [m] });
+      if (last && last.label === label) last.items.push(item);
+      else out.push({ label, items: [item] });
     }
     return out;
-  }, [shown]);
+  }, [pending, shown]);
 
   const title = { all: "All recordings", recorded: "Recorded", imported: "Imported" }[filter];
   const importFiles = () => void pickAndImport(setError);
 
   let body: ReactNode;
   if (query.trim()) body = <SearchResults query={query} router={router} />;
-  else if (!meetings.length) body = <EmptyLibrary router={router} onImport={importFiles} />;
-  else if (!shown.length)
+  else if (!meetings.length && !pending.length)
+    body = <EmptyLibrary router={router} onImport={importFiles} />;
+  else if (!shown.length && !pending.length)
     body = <div className="py-16 text-center text-[13px] text-fg-muted">Nothing here yet.</div>;
   else
     body = groups.map((g) => (
       <section key={g.label} className="mb-8">
         <h2 className="mb-3 text-[13px] font-semibold text-fg-muted">{g.label}</h2>
         <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-x-4 gap-y-6">
-          {g.items.map((m) => (
-            <Card key={m.id} m={m} onOpen={() => router.go({ view: "meeting", id: m.id })} />
-          ))}
+          {g.items.map((item) =>
+            item.kind === "pending" ? (
+              <PendingCard key={item.p.id} p={item.p} />
+            ) : (
+              <Card
+                key={item.m.id}
+                m={item.m}
+                onOpen={() => router.go({ view: "meeting", id: item.m.id })}
+              />
+            ),
+          )}
         </div>
       </section>
     ));

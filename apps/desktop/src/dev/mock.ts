@@ -5,6 +5,7 @@
  */
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
+import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 
 const now = Date.now();
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -22,6 +23,18 @@ const cards: MeetingCard[] = [
     thumbnail: null,
     transcribe: "done",
     summarize: "done",
+  },
+  {
+    id: "m6",
+    title: "Microsoft Teams call",
+    started_at: iso(3 * H),
+    duration_ms: 18 * 60_000,
+    source: "recorded",
+    platform: "microsoft-teams",
+    media_kind: "audio",
+    thumbnail: null,
+    transcribe: "done",
+    summarize: "running",
   },
   {
     id: "m2",
@@ -202,6 +215,26 @@ const info: AppInfo = {
   mcp_path: "/Users/you/Library/Application Support/Offrecord/bin/offrecord-mcp",
   recording: true,
   failed_recordings: [],
+  pending_recordings: [
+    {
+      id: "p1",
+      title: "Microsoft Teams call",
+      platform: "microsoft-teams",
+      started_at: new Date(now - 754_000).toISOString(),
+      duration_ms: null,
+      media_kind: "video",
+      state: "recording",
+    },
+    {
+      id: "p2",
+      title: "Weekly sync",
+      platform: "microsoft-teams",
+      started_at: new Date(now - 1.2 * H).toISOString(),
+      duration_ms: 56 * 60_000,
+      media_kind: "audio",
+      state: "processing",
+    },
+  ],
 };
 
 const lines: [string, number, string][] = [
@@ -305,6 +338,89 @@ const detail: MeetingDetail = {
   busy: false,
   estimated_cost_usd: 0.08,
   stt_provider: "xAI (Grok)",
+};
+
+const teams: CallAppView = {
+  id: "microsoft-teams",
+  name: "Microsoft Teams",
+  short_name: "Teams",
+  call_noun: "call",
+  icon: null,
+};
+
+/** Preview a call window state with `prompt.html?ui=prompt|starting|recording|notice|saved|error`. */
+function callUi(): CallUi {
+  const mode = new URLSearchParams(location.search).get("ui") ?? "prompt";
+  switch (mode) {
+    case "recording":
+      return {
+        mode,
+        app: teams,
+        started_at_ms: now - 754_000,
+        mic: "MacBook Pro Microphone",
+        mic_note: null,
+        video: true,
+        video_note: null,
+        panel: true,
+      };
+    case "starting":
+      return { mode, app: teams };
+    case "notice":
+      return {
+        mode,
+        app: teams,
+        title: "Recording Teams without video",
+        message: "Allow Screen Recording, then restart Offrecord after the call.",
+        permission: "screen_recording",
+      };
+    case "saved":
+      return { mode, app: teams, needs_key: new URLSearchParams(location.search).has("key") };
+    case "error":
+      return {
+        mode,
+        app: teams,
+        message: "Offrecord can't hear Teams. Allow it under System Audio Recording.",
+        permission: "system_audio",
+      };
+    default:
+      return {
+        mode: "prompt",
+        app: teams,
+        shown_at_ms: now,
+        expires_at_ms: null,
+        record_mic: true,
+      };
+  }
+}
+
+const callsStatus: CallsStatus = {
+  unsupported: null,
+  detect: true,
+  record_mic: true,
+  record_video: true,
+  shrink_prompt: false,
+  apps: [
+    {
+      id: "microsoft-teams",
+      name: "Microsoft Teams",
+      short_name: "Teams",
+      ask: true,
+      installed: true,
+      icon: null,
+    },
+    { id: "zoom", name: "Zoom", short_name: "Zoom", ask: true, installed: true, icon: null },
+    { id: "webex", name: "Webex", short_name: "Webex", ask: true, installed: false, icon: null },
+    { id: "slack", name: "Slack", short_name: "Slack", ask: false, installed: false, icon: null },
+  ],
+  permissions: {
+    microphone: "granted",
+    system_audio: "not_determined",
+    screen_recording: "not_determined",
+  },
+  recording: null,
+  recordable: "microsoft-teams",
+  transcription: null,
+  active: ["microsoft-teams"],
 };
 
 function usageView() {
@@ -419,6 +535,12 @@ export function install() {
             snippet: "Only the «analytics» events for the new signup flow…",
           },
         ];
+      case "call_ui_state":
+        return callUi();
+      case "calls_status":
+        return callsStatus;
+      case "calls_request_permission":
+        return "granted";
       case "usage_summary":
         return usageView();
       case "get_launch_at_login":

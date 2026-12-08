@@ -36,12 +36,19 @@
 - Collections and tags.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
+- Long recordings: send OpenAI short samples of each voice from the first part
+  (known speaker references), so speakers stay linked even when silent where
+  two parts meet; keep each part's offset with the raw responses.
+- Finalize long recordings faster: one ffmpeg pass for all outputs instead of
+  one per file.
 
 ## v2
 
 - Zoom in the browser.
-- Native capture without the extension (Core Audio taps / ScreenCaptureKit,
-  WASAPI, PipeWire) with call detection, for desktop Zoom/Teams and any app.
+- Native capture: macOS call detection and audio recording for desktop
+  Teams, Zoom, Webex and Slack (audio and call window video) is in; next:
+  testing Zoom, Webex and Slack on real calls, reading mute state, FaceTime,
+  Windows (WASAPI) and Linux (PipeWire).
 - Calendar integration.
 - Chat across the whole library (local embeddings).
 - Clips and highlights, speaker insights, follow-up emails.

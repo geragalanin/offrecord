@@ -57,6 +57,20 @@ impl Transcript {
         fsutil::write_json_atomic(&dir.join(TRANSCRIPT_JSON), self)
     }
 
+    /// Gives the lines of `from` (`None`: lines without a speaker) to
+    /// `into`, for one person the transcript split in two (a long
+    /// recording is transcribed in parts). Returns how many lines moved.
+    pub fn merge_speaker(&mut self, from: Option<&str>, into: &str) -> usize {
+        let mut moved = 0;
+        for s in &mut self.segments {
+            if s.speaker.as_deref() == from && from != Some(into) {
+                s.speaker = Some(into.to_string());
+                moved += 1;
+            }
+        }
+        moved
+    }
+
     /// Speaker ids in order of first appearance.
     pub fn speaker_ids(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -144,6 +158,22 @@ fn starts_with_punctuation(s: &str) -> bool {
     s.starts_with([',', '.', '!', '?', ';', ':', '…', '、', '。'])
 }
 
+/// Words as one line of text (no space before punctuation).
+pub(crate) fn join_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    for w in words {
+        let w = w.trim();
+        if w.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !starts_with_punctuation(w) {
+            text.push(' ');
+        }
+        text.push_str(w);
+    }
+    text
+}
+
 /// `hh:mm:ss` (or `mm:ss` under an hour).
 pub fn format_timestamp(ms: u64) -> String {
     let total = ms / 1000;
@@ -210,6 +240,33 @@ pub fn write_markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merging_a_speaker_moves_its_lines() {
+        let seg = |speaker: Option<&str>| Segment {
+            start_ms: 0,
+            end_ms: 1,
+            speaker: speaker.map(Into::into),
+            text: "x".into(),
+            words: vec![],
+        };
+        let mut t = Transcript {
+            schema_version: SCHEMA_VERSION,
+            language: None,
+            provider: "openai".into(),
+            model: "m".into(),
+            segments: vec![seg(Some("s1")), seg(Some("s3")), seg(None), seg(Some("s3"))],
+        };
+        assert_eq!(t.merge_speaker(Some("s3"), "s1"), 2);
+        assert_eq!(t.speaker_ids(), ["s1"]);
+        assert_eq!(t.merge_speaker(None, "s1"), 1);
+        assert_eq!(t.merge_speaker(Some("s1"), "s1"), 0);
+        assert!(
+            t.segments
+                .iter()
+                .all(|s| s.speaker.as_deref() == Some("s1"))
+        );
+    }
     use crate::meeting::Source;
     use chrono::Utc;
 

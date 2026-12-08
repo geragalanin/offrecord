@@ -72,6 +72,21 @@ export interface AppInfo {
   mcp_path: string | null;
   recording: boolean;
   failed_recordings: string[];
+  /** Recordings not in the library yet, newest first. */
+  pending_recordings: PendingRecording[];
+}
+
+/** A recording still in progress, or stopped and being saved to the library. */
+export interface PendingRecording {
+  id: string;
+  /** The title the meeting will get. */
+  title: string;
+  platform: string;
+  started_at: string;
+  /** Known once the recording stopped. */
+  duration_ms: number | null;
+  media_kind: "video" | "audio";
+  state: "recording" | "processing";
 }
 
 export interface MeetingCard {
@@ -268,6 +283,9 @@ export const api = {
   renameMeeting: (id: string, title: string) => invoke<void>("rename_meeting", { id, title }),
   renameSpeaker: (id: string, speaker: string, name: string) =>
     invoke<void>("rename_speaker", { id, speaker, name }),
+  /** Makes `from` the same person as `into` ("unknown": lines without a speaker). */
+  mergeSpeakers: (id: string, from: string, into: string) =>
+    invoke<void>("merge_speakers", { id, from, into }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
   revealMeeting: (id: string) => invoke<void>("reveal_meeting", { id }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),

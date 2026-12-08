@@ -93,6 +93,8 @@ pub struct AppInfo {
     mcp_path: Option<String>,
     recording: bool,
     failed_recordings: Vec<String>,
+    /// Recordings that are not in the library yet (shown as cards meanwhile).
+    pending_recordings: Vec<crate::pending::PendingRecording>,
 }
 
 fn chain(
@@ -156,6 +158,10 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
             .filter(|s| s.state == SessionState::Failed)
             .map(|s| s.id.clone())
             .collect(),
+        pending_recordings: crate::pending::pending_recordings(
+            &sessions,
+            &state.queued_sessions.lock().expect("lock"),
+        ),
         config,
     }
 }
@@ -489,6 +495,30 @@ pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String)
             is_me: false,
         });
     entry.name = name.to_string();
+    m.save(&dir).map_err(err)?;
+    let _ = pipeline::rerender_transcript(&dir);
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    Ok(())
+}
+
+/// Makes `from` the same person as `into` in a meeting (`from` = "unknown":
+/// lines without a speaker). `into` keeps its name.
+#[tauri::command]
+pub fn merge_speakers(app: AppHandle, id: String, from: String, into: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let mut t = Transcript::load(&dir).map_err(err)?;
+    let from_id = (from != "unknown").then_some(from.as_str());
+    if t.merge_speaker(from_id, &into) == 0 {
+        return Ok(());
+    }
+    t.save(&dir).map_err(err)?;
+    let mut m = Meeting::load(&dir).map_err(err)?;
+    if let Some(gone) = m.speakers.remove(&from) {
+        let kept = m.speakers.entry(into).or_insert_with(|| gone.clone());
+        kept.is_me |= gone.is_me;
+    }
     m.save(&dir).map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);

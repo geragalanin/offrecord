@@ -12,6 +12,7 @@ model provider, using the user's own API keys.
 | Desktop app (`apps/desktop`) | Tauri v2, Rust + React 19 | Library UI, settings, onboarding, finalization and processing pipeline, installs helper binaries |
 | Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button on Meet and Teams pages, tab + microphone capture, speaker hints, streams chunks to the host |
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
+| Capture (`crates/offrecord-capture`) | Rust, Core Audio (macOS) | Notices calls in desktop apps (Microsoft Teams...) and records them into the same staging format |
 | Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, library scan/import, SQLite index, ffmpeg, providers, attribution, templates |
 | MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Read-only stdio MCP server over the index and library files |
 | CLI (`crates/offrecord-cli`) | Rust | Developer entry point to run the pipeline without the UI |
@@ -97,6 +98,111 @@ microphone is recorded the whole time and the popup says so.
    thumbnail and moves the folder into the library.
 5. The pipeline then transcribes, attributes speakers, summarizes and indexes.
 
+## Recording flow (desktop call apps)
+
+Calls in desktop apps are noticed and recorded by the app itself, with no
+extension (macOS 14.2+; Microsoft Teams first, Zoom, Webex and Slack are
+listed in `offrecord_capture::apps` and work the same way).
+
+1. **Detection.** While Offrecord runs (also hidden in the menu bar), a thread
+   in `apps/desktop/src-tauri/src/calls.rs` polls Core Audio's process list
+   once a second (`kAudioHardwarePropertyProcessObjectList`,
+   `kAudioProcessPropertyIsRunningInput` / `IsRunningOutput`): a call app
+   with a process (or helper, e.g. `com.microsoft.teams2.modulehost`) that
+   records from a microphone and plays audio for 2 s is in a call. Recording
+   alone is not enough: Teams keeps the microphone on its join screen after a
+   call ends, but stops playing there. The rule is the same for every app (no
+   window titles or other app internals that change with updates), so adding
+   an app is listing its bundle ids; the price is that the offer can come on
+   an app's join screen, where it already uses the microphone. Browsers are never matched (the extension covers them). The
+   rules live in a pure state machine (`offrecord_capture::detect`): one prompt
+   at a time, nothing while another recording runs, quiet for the rest of a
+   call after "Not now", and the call ends 6 s after that process stops
+   recording or playing (device switches are ridden out). No permission is
+   needed for this.
+2. **Prompt.** A small always-on-top window (`prompt.html`, label
+   `call-prompt`) appears in the top-right corner without taking focus:
+   app icon, "Record this Teams call?", **Record**, **Not now** and **Don't
+   ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It stays
+   until answered or the call ends (`calls.shrink_prompt` shrinks it to a
+   small Record pill after 20 s instead). During a call the menu bar menu and
+   Settings → Calls can start a recording too. After **Record** the window
+   goes away: nothing covers the call while it records. The menu bar icon
+   turns red with the recording time next to it (digits of equal width, so
+   it does not jitter), and its menu has **Stop** and **Show Recording
+   Controls** (a small panel the user closes again). Only a problem (no
+   microphone, no video) shows on its own, for a few seconds. The rule: a
+   floating window appears for a decision (the prompt), a problem (a notice
+   or an error with **Open Settings**) or because the user asked (the
+   controls); none takes focus from the call app, and clicking one gives
+   focus back to it. After the call a short **Saved** message offers **Open**
+   (the library) or, without a transcription key, **Add key**.
+3. **Capture.** A Core Audio process tap (`CATapDescription`, stereo mixdown of
+   all the app's processes, private, unmuted) inside a private tap-only
+   aggregate device records what the call app plays: everyone else. A HAL
+   IOProc records the microphone the call app uses (or the default input).
+   Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
+   aligns them by host time, resamples to 48 kHz, fixes drift and gaps, and
+   writes stereo PCM (left = microphone, right = call app) into ffmpeg, which
+   encodes Opus into a streaming WebM. With **Record video of the call
+   window** on (and the Screen Recording permission), ScreenCaptureKit also
+   captures that one window (never the rest of the screen) as NV12 frames
+   fitting 1280×720; a writer thread repeats the latest frame at 15 fps on the
+   same host clock as the audio and feeds them to ffmpeg on a second pipe
+   (fd 3), which encodes H.264 (VideoToolbox) next to the audio in a streaming
+   Matroska file.
+4. **Staging.** ffmpeg's output is appended to `staging/<id>/segment-000.webm`
+   through the same `SessionWriter` the native host uses (`session.json` with
+   `platform: "microsoft-teams"`, `progress.json`, `timeline.jsonl`, the
+   session lock held while recording). Stopping marks the session complete;
+   if the app dies mid-call the lock is released and the session is finalized
+   as interrupted. From here on nothing differs from a Meet recording: the
+   staging watcher finalizes it (tracks/mic + tracks/remote), then the pipeline
+   transcribes, summarizes and indexes it. The meeting is titled from the call
+   window ("Weekly sync | Microsoft Teams" becomes "Weekly sync"; window titles
+   need Screen Recording too), otherwise "Microsoft Teams call".
+
+Permissions are sorted out before the first call, never during one: new users
+get a "Get ready to record calls" step in onboarding, and installs that were
+set up before it get the same steps once in a small setup window at launch
+(`setup.html`, until `calls.setup_done`). It walks through System Audio
+Recording, Microphone, Screen Recording (optional, needs a restart) and an API
+key (optional) one step at a time, each with the macOS dialog or the exact
+System Settings pane. Settings → Calls lists the same statuses for later
+changes. If something was never allowed, pressing Record only triggers the
+usual macOS dialog for it; Screen Recording is never asked mid-call (that call
+is recorded as audio). Without a transcription key, the end-of-call message
+says so and links to Settings → API keys.
+
+The call app's mute state is not read, so the microphone is recorded for the
+whole call (the prompt and Settings say so); **Settings → Calls → Record my
+microphone** turns it off. Permissions: System Audio Recording (taps),
+Microphone, and Screen Recording for video; Settings → Calls shows their status and opens the right System
+Settings pane. Without Screen Recording the call is recorded as audio and a
+short notice says why when the recording starts.
+
+All macOS code (Core Audio, AVFoundation, AppKit through `objc2`) is in
+`crates/offrecord-capture/src/macos/`. The workspace forbids `unsafe`;
+`offrecord-capture` is the one crate that allows it, for `src/macos/` and one
+`pre_exec` that hands ffmpeg the video pipe. Other platforms compile stubs
+that report "not supported", so the workspace builds everywhere.
+
+## Library feedback while recording and processing
+
+A recording shows up in the library at once, not when it is saved
+(finalizing an hour-long call takes about a minute and a half):
+
+- `app_info` lists `pending_recordings`, read from `staging/`
+  (`apps/desktop/src-tauri/src/pending.rs`): a **Recording** card with the
+  running time, and once stopped a **Processing…** card until the finalized
+  meeting replaces it. Failed sessions keep their own notice instead.
+- The staging watcher sends `library-changed` whenever the sessions or their
+  states change, and the call recorder sends it when it starts and stops.
+- A transcription or notes job marks its stage `running` in `meeting.json`
+  and in the index as soon as it starts (the pipeline itself only reports when
+  it ends), so the card shows **Transcribing…** or **Writing notes…** over its
+  picture for the whole job.
+
 ## Transcription and speakers
 
 `Transcriber` adapters normalize provider output into one `Transcript` type and
@@ -110,7 +216,45 @@ declare capabilities (diarization, word timestamps, upload and duration limits).
 Attribution compares microphone and remote loudness per segment to find the
 user ("Me", or "Room 1..n" when several voices share the microphone), then names
 remaining speakers by overlap with the call page's speaker hints. Raw provider
-responses are kept so attribution can be re-run without paying again.
+responses (one per request) are kept so attribution can be re-run without
+paying again.
+
+### Long recordings
+
+Providers limit one request by size and some by length (OpenAI's gpt-4o
+transcription models take at most 1400 s; `Capabilities::max_duration_ms`).
+Audio over either limit is sent in parts (`offrecord_core::audio`):
+
+- The number of parts leaves room for the overlap and for moving the cuts.
+- Each cut moves to the quietest half second within reach (30 s at most, and
+  1/20 of a part), so no word is cut in half.
+- Parts are encoded from the source with exact cut times (`-ss` before `-i`,
+  re-encoded). Stream copy would start a part up to an Ogg page early and
+  shift every timestamp in it.
+- Each part runs 60 s (`OVERLAP_MS`) into the next one.
+- A part the provider still turns down as too long or too large (HTTP 413, or
+  a 400 about duration or size) is halved at a pause and retried, twice at
+  most, so limits we don't know about, or that change, still work.
+
+Diarizing providers number speakers per request, so `offrecord_core::stitch`
+joins the parts: labels that talk at the same moments in an overlap (1.5 s or
+more) are one person, and the user is matched in every part by the microphone
+track (the same signal attribution uses), even when they say nothing where two
+parts meet. Without that, the user's voice in later parts would be named
+"Room 2, 3…". Someone else who is silent in every overlap may still come out
+as two speakers. Each part's text is kept up to where the next part starts;
+words an earlier part already has are trimmed by their timings when the
+provider gives them (xAI), otherwise a few repeated words are kept rather
+than lost.
+
+### Merging speakers
+
+The meeting page's Speakers block has **Merge** next to each name (on hover,
+and as a link in the rename dialog): the user picks who this speaker really
+is, with each candidate's talk time and first line to tell them apart. Their
+lines move to that speaker, who keeps their name (`Transcript::merge_speaker`,
+command `merge_speakers`). It rewrites `transcript.json` and `meeting.json`;
+transcribing again starts over.
 
 ## Choosing providers
 
@@ -159,9 +303,16 @@ meanwhile, so no transcription reads a file that is being replaced.
 ## Menu bar
 
 The app keeps running in the menu bar. Closing the window hides it and removes
-the Dock icon (macOS accessory activation policy); the menu bar icon reopens it,
-shows whether a recording is in progress and links to import, usage and
-settings. "Open at login" starts it hidden (`--background`).
+the Dock icon (macOS accessory activation policy); the menu bar icon reopens it
+and links to import, usage and settings. "Open at login" starts it hidden
+(`--background`).
+
+While anything records (a desktop call or the extension), the icon turns red
+and the running time shows next to it, in the system font with digits of
+equal width (`offrecord_capture::steady_status_item`) so the item does not
+shift every second; the status line in the menu runs the same time. During a
+desktop call recording the menu also has **Stop Recording Teams Call** and
+**Show Recording Controls**, an item added only while recording.
 
 ## MCP
 

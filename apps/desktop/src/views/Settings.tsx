@@ -31,6 +31,7 @@ import {
 import { keys } from "../lib/data";
 import { LANGUAGES } from "../lib/format";
 import type { Router, SettingsSection } from "../lib/route";
+import { CallsSettings } from "./CallsSettings";
 import { StorageSettings } from "./StorageSettings";
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
@@ -40,6 +41,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "transcription", label: "Transcription" },
   { id: "notes", label: "AI notes" },
   { id: "templates", label: "Templates" },
+  { id: "calls", label: "Calls" },
   { id: "extension", label: "Chrome extension" },
   { id: "agents", label: "Agents (MCP)" },
   { id: "about", label: "About" },
@@ -843,6 +845,7 @@ export function SettingsView({
     transcription: <Transcription info={info} patch={patch} />,
     notes: <Notes info={info} patch={patch} />,
     templates: <Templates info={info} />,
+    calls: <CallsSettings />,
     extension: <Extension info={info} />,
     agents: <Agents info={info} />,
     about: <About info={info} />,

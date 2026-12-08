@@ -71,29 +71,76 @@ can be recorded from the icon.
 
 - Your microphone is recorded only while you are unmuted in Meet or Teams.
 - Recording stops when you press Stop or leave the call.
-- The recording appears in Offrecord, then gets transcribed and summarized
-  automatically (you can turn that off in Settings).
+- The recording shows in Offrecord right away (**Recording**, then
+  **Processing…** for a minute or two after a long call), then gets
+  transcribed and summarized automatically (you can turn that off in
+  Settings).
+- Long recordings are transcribed in parts. If one person shows up as two
+  speakers, use **Merge** next to their name on the meeting page.
 
-## 6. Keep it running in the menu bar
+## 6. Record a call in the Microsoft Teams app
+
+No extension needed (macOS 14.2 or later). Keep Offrecord running; closing
+its window keeps it in the menu bar.
+
+0. Allow the permissions once, ahead of time: setup walks you through them
+   (System Audio Recording, Microphone, and Screen Recording for video, which
+   needs a restart of Offrecord). Skipped or declined one? **Settings → Calls
+   → Permissions** shows what is missing and opens the right page of System
+   Settings.
+1. Start or join a call in the Teams app. A small window appears in the
+   top-right corner: **Record this Teams call?** It stays until you answer
+   it or the call ends. It may already appear on the join screen (Teams uses
+   the microphone there); recording from there is fine.
+2. Click **Record**. If you skipped step 0, macOS asks for what is missing
+   now (Screen Recording excepted: that call is recorded as audio). No API
+   key yet? The recording is saved anyway, and the message at the end of the
+   call links to Settings → API keys.
+3. Nothing covers the call while it records: the Offrecord icon in the menu
+   bar turns red and shows the recording time. Recording stops when the call
+   ends, or choose **Stop Recording Teams Call** in that menu. **Show
+   Recording Controls** there brings up a small panel (time, microphone,
+   video, **Stop**) until you close it. If your microphone or video can't be
+   recorded, a short message says why.
+
+During a call the menu bar menu also offers **Record Teams Call**. Prefer a
+less visible prompt? **Settings → Calls → Shrink the prompt after 20
+seconds** turns an unanswered prompt into a small **Record** pill. **Not
+now** skips this call; **Don't ask for Teams** stops asking for Teams calls.
+**Settings → Calls** turns detection on or off per app, shows the
+permissions and opens the right System Settings pane if you declined one.
+
+Offrecord can't see the mute button in Teams, so your microphone is recorded
+for the whole call, even while you are muted. Turn off **Record my
+microphone** in Settings → Calls to record only the others. Headphones give
+the cleanest microphone track (with speakers, the others' voices echo into
+your microphone).
+
+Video shows only the call window, never the rest of your screen (about
+0.5 GB per hour); turn it off in Settings → Calls to record audio only.
+
+Zoom, Webex and Slack desktop apps are detected the same way.
+
+## 7. Keep it running in the menu bar
 
 Closing the window keeps Offrecord in the menu bar (no Dock icon), ready to
 process the next recording. Use its menu to reopen the window, import files,
 see usage and costs, or quit. **Open at login** is on by default.
 
-## 7. Watch what you spend
+## 8. Watch what you spend
 
 **Usage and costs** in the sidebar shows what transcription and notes cost per
 service, per meeting and per period. Prices are estimates from Offrecord's
 price table; your provider's bill is the final word. Set a monthly budget to
 pause automatic processing once it is reached.
 
-## 8. Save disk space
+## 9. Save disk space
 
 Video takes most of the space. **Keep audio only** (in a meeting's **⋯**
 menu) keeps the audio, transcript and notes and moves the video to the Trash.
 **Settings → Storage** shows how much space the library uses and does the same
 for every recording older than a chosen age, once or automatically.
 
-## 9. Use your meetings in AI agents
+## 10. Use your meetings in AI agents
 
 See [mcp.md](mcp.md) to connect Claude Code, Claude Desktop, Cursor or Codex.

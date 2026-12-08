@@ -1,0 +1,84 @@
+# Offrecord: notes for Claude
+
+Local-first meeting recorder: a Tauri desktop app (Rust + React), a Chrome
+extension and Rust crates. Read these before changing behavior:
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works and why,
+  including the decisions below in more detail.
+- [docs/development.md](docs/development.md): running, reviewing the UI with
+  mocks, testing desktop call recording on macOS.
+- [CONTRIBUTING.md](CONTRIBUTING.md): checks and design rules.
+
+## Rules
+
+- Everything in the repository is English: code, comments, UI text, docs,
+  commit messages, PR descriptions. Talk to the user in their language.
+- Local-first: no telemetry, no servers of our own. API keys live only in the
+  OS keychain and never reach the webview or `config.json`.
+- Library files are the source of truth; `index.db` is a rebuildable cache.
+  Write files through write-to-temp + rename (`offrecord_core::fsutil`).
+- `unsafe` is forbidden in the workspace except in `crates/offrecord-capture`
+  (`src/macos/` plus one `pre_exec`). Platform code compiles stubs on other
+  platforms, so the workspace builds and tests on Linux CI.
+- UI: flat (no shadows or gradients), neutral palette with a monochrome
+  accent, red only for recording, Lucide icons, light and dark themes. Short,
+  plain UI copy.
+- Docs change in the same commit as the behavior: ARCHITECTURE for how and
+  why, getting-started for users, ROADMAP for what is left, PRIVACY when data
+  or recording consent is affected.
+
+## Checks
+
+```bash
+bash scripts/prepare-sidecars.sh debug   # once per fresh checkout
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+bun run lint
+bun run typecheck
+bun run test
+```
+
+## Patterns
+
+- **One staging format for every recorder.** The extension (through
+  `offrecord-host`) and desktop calls (`offrecord-capture`) write
+  `staging/<id>/` the same way (segments, `progress.json`, a session lock).
+  The app's staging watcher finalizes sessions into the library; recorders
+  never write the library themselves.
+- **Jobs run one at a time** (`apps/desktop/src-tauri/src/jobs.rs`) and tell
+  the UI with the `library-changed` event. A job marks its stage `running`
+  (and reindexes) when it starts, so the UI shows progress for the whole job.
+- **Show work at once.** Staged sessions appear in the library as Recording
+  or Processing cards; meetings show a loader with a caption while they are
+  transcribed or get notes.
+- **Call detection stays app-agnostic.** A listed app is in a call while one
+  of its processes both records from a microphone and plays audio. Adding an
+  app means listing its bundle ids in `offrecord_capture::apps`; no window
+  titles or other app internals that change with updates.
+- **Don't cover the call.** The recording indicator is the menu bar (red
+  icon, running time, Stop, Show Recording Controls). Floating windows appear
+  only for a decision (the prompt), a problem (a notice or an error) or when
+  the user asks (the controls), never take focus, and give focus back to the
+  call app when clicked.
+- **Permissions ahead of time.** First-launch setup asks for them; Screen
+  Recording is never requested mid-call (that call is recorded as audio).
+- **Providers declare capabilities** (diarization, size and length limits)
+  and the pipeline adapts: long audio is cut at pauses into overlapping
+  parts, rejected parts are halved, parts are stitched so a speaker keeps one
+  id (the user matched by the microphone track). No per-provider branches in
+  the pipeline.
+- **Pure logic apart from I/O, unit-tested:** the detection state machine,
+  the mixer, cut planning, stitching, attribution.
+- **Tauri:** commands that touch windows while holding app state are
+  `#[tauri::command(async)]` (sync commands run on the main thread and can
+  deadlock with window calls); build and style windows on the main thread.
+- **UI without the backend:** `apps/desktop/src/dev/mock.ts` answers every
+  command; add mocks for new commands and window states.
+
+## Writing
+
+- Commit titles say what changes for the user in a plain sentence ("Show a
+  recording in the library while it records"), no type prefixes; the body
+  says why.
+- Comments explain why, not what. Docs record decisions with their reasons.

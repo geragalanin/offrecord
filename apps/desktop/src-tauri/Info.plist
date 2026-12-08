@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged into the app's Info.plist by Tauri (also embedded in dev builds).
+	     macOS shows these texts when it asks for the permissions that
+	     recording calls from desktop apps (Microsoft Teams...) needs. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Offrecord records your microphone during calls you choose to record, so your own voice is in the transcript.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Offrecord records the sound of call apps like Microsoft Teams during calls you choose to record.</string>
+</dict>
+</plist>

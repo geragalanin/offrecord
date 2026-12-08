@@ -1,12 +1,13 @@
 //! Processing stages run on a meeting folder. Stage status is stored in
 //! `meeting.json`, so it survives restarts and index rebuilds.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
 use crate::attribution::{self, ME, REMOTE, Tracks};
-use crate::audio;
+use crate::audio::{self, UploadLimits, UploadPart};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
@@ -14,6 +15,7 @@ use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
 use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
 use crate::secrets;
+use crate::stitch::{PartTranscript, stitch};
 use crate::stt::{SttError, SttRequest, Transcriber};
 use crate::transcript::{self, Segment, Transcript};
 use crate::usage::{UsageKind, UsageRecord};
@@ -59,8 +61,14 @@ fn upload_kbps(max_upload_bytes: u64) -> u32 {
     }
 }
 
-/// Transcribes one file, splitting it if it exceeds the provider's limit.
-/// Speaker ids from different parts get a part prefix (they are not comparable).
+/// How many times a part the provider turns down as too long is halved
+/// again (its limits may be lower than we know, or change).
+const MAX_HALVINGS: u32 = 2;
+
+/// Transcribes one file. Audio longer or larger than the provider takes in
+/// one request goes in overlapping parts cut in pauses; their transcripts
+/// are joined so that a speaker keeps one id throughout (`tracks` lets the
+/// user be recognized in every part by their microphone).
 async fn transcribe_file(
     ff: &Ffmpeg,
     stt: &Transcriber,
@@ -68,33 +76,68 @@ async fn transcribe_file(
     work: &Path,
     stem: &str,
     req: &SttRequest,
+    tracks: Option<&Tracks<'_>>,
 ) -> Result<(Vec<Segment>, Option<String>, Vec<serde_json::Value>), PipelineError> {
     let caps = stt.capabilities();
-    let upload = audio::prepare_upload(ff, input, work, stem, upload_kbps(caps.max_upload_bytes))?;
+    let kbps = upload_kbps(caps.max_upload_bytes);
+    let upload = audio::prepare_upload(ff, input, work, stem, kbps)?;
     let duration = ff.probe(&upload)?.duration_ms.unwrap_or(0);
-    let parts = audio::split_for_upload(ff, &upload, duration, caps.max_upload_bytes)?;
-    let multi = parts.len() > 1;
-    let mut segments = Vec::new();
+    let limits = UploadLimits {
+        max_bytes: caps.max_upload_bytes,
+        max_duration_ms: caps.max_duration_ms,
+    };
+    let mut queue: VecDeque<(UploadPart, u32)> =
+        audio::split_for_upload(ff, input, &upload, duration, limits, kbps)?
+            .into_iter()
+            .map(|p| (p, 0))
+            .collect();
+    let mut parts: Vec<PartTranscript> = Vec::new();
     let mut language = None;
     let mut raws = Vec::new();
-    for (i, (path, offset)) in parts.iter().enumerate() {
-        tracing::info!(part = i, file = %path.display(), "transcribing");
-        let r = stt.transcribe(path, req).await?;
+    while let Some((part, halvings)) = queue.pop_front() {
+        tracing::info!(
+            part = parts.len(),
+            from_ms = part.start_ms,
+            to_ms = part.end_ms,
+            file = %part.path.display(),
+            "transcribing"
+        );
+        let r = match stt.transcribe(&part.path, req).await {
+            Ok(r) => r,
+            Err(e)
+                if e.is_too_long()
+                    && halvings < MAX_HALVINGS
+                    && part.end_ms.saturating_sub(part.start_ms) >= 120_000 =>
+            {
+                tracing::warn!("the provider turned down a part, halving it: {e}");
+                let [a, b] = audio::halve_part(ff, input, &part, kbps)?;
+                queue.push_front((b, halvings + 1));
+                queue.push_front((a, halvings + 1));
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         language = language.or(r.language);
         raws.push(r.raw);
-        for mut s in r.segments {
-            s.start_ms += offset;
-            s.end_ms += offset;
+        let mut segments = r.segments;
+        for s in &mut segments {
+            s.start_ms += part.start_ms;
+            s.end_ms += part.start_ms;
             for w in &mut s.words {
-                w.start_ms += offset;
-                w.end_ms += offset;
+                w.start_ms += part.start_ms;
+                w.end_ms += part.start_ms;
             }
-            if multi {
-                s.speaker = s.speaker.map(|id| format!("p{}-{id}", i + 1));
-            }
-            segments.push(s);
         }
+        parts.push(PartTranscript {
+            start_ms: part.start_ms,
+            end_ms: part.end_ms,
+            segments,
+        });
     }
+    let segments = match parts.len() {
+        1 => parts.pop().map(|p| p.segments).unwrap_or_default(),
+        _ => stitch(&parts, tracks),
+    };
     Ok((segments, language, raws))
 }
 
@@ -129,6 +172,7 @@ async fn attempt(
     stt: &Transcriber,
     media_path: &Path,
     tracks: Option<&(PathBuf, PathBuf)>,
+    envelopes: Option<&Tracks<'_>>,
     work: &Path,
     language: Option<String>,
 ) -> Result<
@@ -153,9 +197,9 @@ async fn attempt(
     let (mut segments, detected, raws) = match (strategy, tracks) {
         (Strategy::Split, Some((mic, remote))) => {
             let (mut mine, lang_a, mut raw_a) =
-                transcribe_file(ff, stt, mic, work, "mic", &req).await?;
+                transcribe_file(ff, stt, mic, work, "mic", &req, None).await?;
             let (mut theirs, lang_b, raw_b) =
-                transcribe_file(ff, stt, remote, work, "remote", &req).await?;
+                transcribe_file(ff, stt, remote, work, "remote", &req, None).await?;
             for s in &mut mine {
                 s.speaker = Some(ME.into());
             }
@@ -166,7 +210,7 @@ async fn attempt(
             mine.extend(theirs);
             (mine, lang_a.or(lang_b), raw_a)
         }
-        _ => transcribe_file(ff, stt, media_path, work, "mix", &req).await?,
+        _ => transcribe_file(ff, stt, media_path, work, "mix", &req, envelopes).await?,
     };
     segments.sort_by_key(|s| (s.start_ms, s.end_ms));
     Ok((segments, detected, raws, strategy))
@@ -203,6 +247,18 @@ async fn run_transcription(
         .clone()
         .or(cfg.transcription.language.clone());
     let work = dir.join(".work");
+    // Loudness of the two tracks: tells the user's voice from the others in
+    // every part of a long recording and when naming speakers.
+    let envelopes = match &tracks {
+        Some((mic, remote)) => Some((
+            audio::loudness_envelope(ff, mic)?,
+            audio::loudness_envelope(ff, remote)?,
+        )),
+        None => None,
+    };
+    let track_levels = envelopes
+        .as_ref()
+        .map(|(m, r)| Tracks { mic: m, remote: r });
 
     let mut failed: Vec<FailedAttempt> = Vec::new();
     let mut outcome = None;
@@ -225,6 +281,7 @@ async fn run_transcription(
                 &stt,
                 &media_path,
                 tracks.as_ref(),
+                track_levels.as_ref(),
                 &work,
                 language.clone(),
             )
@@ -277,20 +334,7 @@ async fn run_transcription(
     )?;
 
     let participants = attribution::read_participants(dir);
-    let envelopes = match &tracks {
-        Some((mic, remote)) => Some((
-            audio::loudness_envelope(ff, mic)?,
-            audio::loudness_envelope(ff, remote)?,
-        )),
-        None => None,
-    };
-    let speakers = attribution::attribute(
-        &segments,
-        envelopes
-            .as_ref()
-            .map(|(m, r)| Tracks { mic: m, remote: r }),
-        &participants,
-    );
+    let speakers = attribution::attribute(&segments, track_levels, &participants);
 
     let transcript = Transcript {
         schema_version: transcript::SCHEMA_VERSION,

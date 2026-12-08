@@ -14,8 +14,9 @@ body {
   background: var(--or-bg);
 }
 
+/* One 16px inset for every block, so all left edges line up. */
 main {
-  padding: 16px;
+  padding: 14px 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -27,10 +28,17 @@ select {
   color: inherit;
 }
 
+.icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  min-height: 24px;
 }
 
 .brand {
@@ -42,13 +50,17 @@ select {
   display: flex;
   align-items: center;
   gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--or-surface);
   color: var(--or-fg-muted);
   font-size: 12px;
 }
 
 .status .dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--or-fg-muted);
 }
@@ -61,84 +73,183 @@ select {
   background: var(--or-record);
 }
 
-.card {
-  padding: 12px;
-  border: 1px solid var(--or-border);
-  border-radius: var(--or-radius);
+.start {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.muted {
+.intro {
+  margin: 0;
   color: var(--or-fg-muted);
-  font-size: 12px;
 }
 
 .segments {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  gap: 2px;
   padding: 2px;
   border-radius: 8px;
   background: var(--or-surface);
 }
 
 .segment {
-  height: 28px;
-  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--or-fg-muted);
   cursor: pointer;
 }
 
+.segment:hover {
+  color: var(--or-fg);
+}
+
 .segment.active {
-  background: var(--or-primary);
-  color: var(--or-primary-fg);
+  border-color: var(--or-border);
+  background: var(--or-raised);
+  color: var(--or-fg);
+  font-weight: 500;
 }
 
-.check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.field {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-select {
-  height: 28px;
-  padding: 0 6px;
-  border-radius: 6px;
+/* Settings read as one list: icon, label (and hint), control on the right. */
+.settings {
   border: 1px solid var(--or-border);
+  border-radius: var(--or-radius);
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 12px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--or-border);
+}
+
+.row > .icon {
+  margin-top: 1px;
+  color: var(--or-fg-muted);
+}
+
+label.row {
+  cursor: pointer;
+}
+
+.row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row-label {
+  line-height: 18px;
+}
+
+.row-hint {
+  color: var(--or-fg-muted);
+  font-size: 12px;
+}
+
+.switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--or-border);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--or-bg);
+  transition: transform 0.15s;
+}
+
+.switch:checked {
+  background: var(--or-primary);
+}
+
+.switch:checked::after {
+  background: var(--or-primary-fg);
+  transform: translateX(12px);
+}
+
+/* The select sits on the row's text line; the row's padding sets its height. */
+.select {
+  position: relative;
+  flex: none;
+  margin: -5px -6px -5px 0;
+}
+
+.select select {
+  appearance: none;
+  height: 28px;
+  padding: 0 26px 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.select select:hover {
   background: var(--or-surface);
 }
 
-.primary,
-.secondary {
-  height: 34px;
+.select .icon {
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  width: 14px;
+  height: 14px;
+  color: var(--or-fg-muted);
+  pointer-events: none;
+}
+
+.primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  border: 0;
   border-radius: 8px;
+  background: var(--or-primary);
+  color: var(--or-primary-fg);
   font-weight: 600;
   cursor: pointer;
 }
 
-.primary {
-  border: 0;
-  background: var(--or-primary);
-  color: var(--or-primary-fg);
-}
-
-.secondary {
-  border: 1px solid var(--or-border);
-  background: transparent;
-}
-
 .primary:disabled {
-  opacity: 0.6;
+  opacity: 0.5;
   cursor: default;
+}
+
+.stop-glyph {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
 }
 
 .notice {
@@ -152,31 +263,55 @@ select {
   color: var(--or-danger-text);
 }
 
-.recording {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-}
-
 .rec-dot {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--or-record);
 }
 
+.recording {
+  align-items: center;
+}
+
+.recording .rec-dot {
+  margin: 0 4px;
+}
+
+.recording .row-label {
+  font-weight: 600;
+}
+
+.rec-dot.live {
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rec-dot.live {
+    animation: none;
+  }
+}
+
 .timer {
   font-variant-numeric: tabular-nums;
+  color: var(--or-fg-muted);
 }
 
 a {
   color: inherit;
 }
 
-.hint {
-  margin-top: -6px;
-  padding-left: 22px;
-  color: var(--or-fg-muted);
-  font-size: 12px;
+.switch:focus-visible,
+.segment:focus-visible,
+.select select:focus-visible,
+.primary:focus-visible {
+  outline: 2px solid var(--or-fg);
+  outline-offset: 2px;
 }

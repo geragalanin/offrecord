@@ -21,22 +21,24 @@ extension and Rust crates. Read these before changing behavior:
   (`src/macos/` plus one `pre_exec`). Platform code compiles stubs on other
   platforms, so the workspace builds and tests on Linux and Windows CI.
 - UI: flat (no shadows or gradients), neutral palette with a monochrome
-  accent, red only for recording, Lucide icons, light and dark themes. Short,
-  plain UI copy.
+  accent, red for recording (a darker red for errors and destructive
+  actions), Lucide icons, light and dark themes. Short, plain UI copy.
 - Docs change in the same commit as the behavior: ARCHITECTURE for how and
-  why, getting-started for users, ROADMAP for what is left, PRIVACY when data
-  or recording consent is affected.
+  why, getting-started for users, development for setup, scripts,
+  environment variables and releases, mcp.md when MCP tools change, ROADMAP
+  for what is left, PRIVACY when data or recording consent is affected.
 
 ## Checks
 
 ```bash
-bash scripts/prepare-sidecars.sh debug   # once per fresh checkout
+bun install && bash scripts/prepare-sidecars.sh debug   # once per fresh checkout
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 bun run lint
 bun run typecheck
 bun run test
+bun run build:extension
 ```
 
 Run them on the Mac before every push: CI checks pull requests on Linux
@@ -50,10 +52,14 @@ reviews a pull request a few minutes after it is opened (it reacts with 👍
 when it has nothing to say); pushes do not trigger it again, a
 `@codex review` comment does. People review too.
 
-1. After opening or pushing to a PR, wait for CI and for the reviews, then
-   read every comment:
-   `gh api repos/geragalanin/offrecord/pulls/<n>/comments` (inline) and
-   `gh api repos/geragalanin/offrecord/pulls/<n>/reviews` (summaries).
+1. After opening a PR, or after asking `@codex review` (step 5), wait for CI
+   and the reviews, then read everything, with `gh api --paginate` (without
+   it only the first 30 items come back):
+   `repos/geragalanin/offrecord/pulls/<n>/comments` (inline),
+   `repos/geragalanin/offrecord/pulls/<n>/reviews` (summaries) and
+   `repos/geragalanin/offrecord/issues/<n>/comments` (the conversation).
+   Codex's 👍 is a reaction: `repos/geragalanin/offrecord/issues/<n>/reactions`,
+   or on the `@codex review` comment.
 2. Check each claim before acting on it: reproduce it, run it against the
    real service or a test. Reviewers are sometimes right for one case and
    wrong for another.
@@ -62,7 +68,7 @@ when it has nothing to say); pushes do not trigger it again, a
 4. Reply on each thread: what was changed (commit) and how it was checked,
    or why nothing changed, with the evidence. Then resolve the thread
    (GraphQL `resolveReviewThread`; thread ids from
-   `pullRequest { reviewThreads { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } }`).
+   `pullRequest { reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } }`).
 5. After pushing fixes, ask Codex for another pass (`@codex review`) and
    repeat until it has nothing left.
 6. Only then say the PR is ready, and say what was not verified.
@@ -87,8 +93,9 @@ when it has nothing to say); pushes do not trigger it again, a
 - **Don't cover the call.** The recording indicator is the menu bar (red
   icon, running time, Stop, Show Recording Controls). Floating windows appear
   only for a decision (the prompt), a problem (a notice or an error) or when
-  the user asks (the controls), never take focus, and give focus back to the
-  call app when clicked.
+  the user asks (the controls), plus a short "Saved" pill when a recording
+  ends. They never take focus, and give focus back to the call app when
+  clicked.
 - **Permissions ahead of time.** First-launch setup asks for them; Screen
   Recording is never requested mid-call (that call is recorded as audio).
 - **Releases run with the hardened runtime.** A new protected resource

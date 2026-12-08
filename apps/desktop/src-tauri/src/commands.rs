@@ -123,7 +123,12 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     let (stt_chain, stt_error) = chain(providers::stt_candidates(&config, &has_key));
     let (llm_chain, llm_error) = chain(providers::llm_candidates(&config, &has_key));
     let sessions = list_sessions(&paths::staging_dir()).unwrap_or_default();
-    let mcp = paths::bin_dir().join("offrecord-mcp");
+    // Named as `native_host::install_binary` names them (".exe" on Windows).
+    let mcp = paths::bin_dir().join(if cfg!(windows) {
+        "offrecord-mcp.exe"
+    } else {
+        "offrecord-mcp"
+    });
     AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         library_ok: config.library_dir.as_ref().is_some_and(|d| d.is_dir()),
@@ -152,7 +157,9 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
             .extension_dir
             .as_ref()
             .map(|d| d.display().to_string()),
-        host_installed: paths::bin_dir().join("offrecord-host").is_file(),
+        host_installed: paths::bin_dir()
+            .join(offrecord_core::native_host::host_binary_name(false))
+            .is_file(),
         mcp_path: mcp.is_file().then(|| mcp.display().to_string()),
         recording: sessions.iter().any(|s| s.state == SessionState::Recording),
         failed_recordings: sessions

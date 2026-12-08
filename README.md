@@ -10,7 +10,7 @@ read your meetings through MCP.
 ## Install
 
 Download Offrecord from the
-[latest release](https://github.com/geragalanin/offrecord/releases/latest).
+[releases page](https://github.com/geragalanin/offrecord/releases).
 
 **macOS** (13 or later, Apple silicon and Intel)
 
@@ -28,7 +28,8 @@ Download Offrecord from the
    Windows may say it protected your PC: choose **More info → Run anyway**.
 2. Install ffmpeg: `winget install Gyan.FFmpeg`.
 
-**Linux** (x86_64)
+**Linux** (x86_64; Ubuntu 22.04 or later, or another distribution with glibc
+2.35 or newer)
 
 - Ubuntu, Debian and their relatives: download
   `Offrecord_<version>_amd64.deb` and run
@@ -57,6 +58,10 @@ and both can be turned off there. On Windows the installer runs for a moment
 and starts the new version; the AppImage replaces itself; the .deb asks for
 your password, so it waits for you to choose **Restart to update**.
 
+Pre-releases (versions with a dash, such as 0.1.0-rc.4) don't update
+themselves: GitHub offers only full releases as the latest one, so install the
+next pre-release by hand. Automatic updates start with the first full release.
+
 Prefer to build it yourself? No certificate is needed: see
 [docs/development.md](docs/development.md#building-from-source).
 
@@ -64,11 +69,13 @@ Prefer to build it yourself? No certificate is needed: see
 
 - **Your files, your folder.** Recordings, transcripts and notes live in a folder
   you choose, as plain video, audio, JSON and Markdown files.
-- **Your keys, your models.** Bring an API key for speech-to-text (xAI, OpenAI,
-  more coming) and for notes (Anthropic, OpenAI, xAI, Gemini, OpenRouter, or a
-  local model). Auto mode picks the best provider and falls back when one fails.
-- **Bot-free.** A Chrome extension records the call tab, and the app itself
-  offers to record calls in the Microsoft Teams app: no bot joins your call.
+- **Your keys, your models.** Bring an API key for speech-to-text (xAI, OpenAI
+  or OpenRouter, more coming) and for notes (Anthropic, OpenAI, xAI, Gemini,
+  OpenRouter, or a local model). Auto mode picks the best provider and falls
+  back when one fails.
+- **Bot-free.** A Chrome extension records the call tab, and on macOS the app
+  itself offers to record calls in the Microsoft Teams, Zoom, Webex and Slack
+  apps: no bot joins your call.
 - **Speaker-aware.** Diarization plus your own microphone track and the call
   page's participant names tell who said what.
 - **Know what you spend.** Every request records its cost, so you can see
@@ -105,7 +112,7 @@ Start with [docs/getting-started.md](docs/getting-started.md). See
 | `apps/extension` | Chrome MV3 extension (WXT) |
 | `crates/offrecord-core` | Shared library: paths, config, library layout, pipeline, providers |
 | `crates/offrecord-host` | Chrome native messaging host that writes recordings to disk |
-| `crates/offrecord-capture` | Call detection and recording for desktop call apps (Microsoft Teams, macOS) |
+| `crates/offrecord-capture` | Call detection and recording for desktop call apps (Microsoft Teams, Zoom, Webex and Slack; macOS) |
 | `crates/offrecord-mcp` | MCP server (stdio) exposing your recordings to agents |
 | `crates/offrecord-cli` | Developer CLI for processing recordings without the UI |
 | `packages/protocol` | Message types shared by the extension and the host |

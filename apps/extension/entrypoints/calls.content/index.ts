@@ -83,7 +83,7 @@ export default defineContentScript({
       } else {
         notice =
           result.code === "needs-invocation"
-            ? `${result.message} Click it (or press ⌥⇧R), then press Start.`
+            ? `${result.message} Click it, then press Start (or press ⌥⇧R to start at once).`
             : result.message;
       }
       render();

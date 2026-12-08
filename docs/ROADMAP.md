@@ -10,14 +10,22 @@
   imported meetings side by side; import of any audio/video file.
 - Transcription with speaker separation: xAI, OpenAI and OpenRouter (ElevenLabs
   Scribe v2); long recordings in parallel parts.
-- AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama.
-- Full-text search across transcripts.
+- AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama,
+  LM Studio. Auto picks the best provider for each step and falls back when
+  one fails.
+- Rename and merge speakers; export transcripts as Markdown, plain text, SRT
+  or WebVTT.
+- Full-text search across titles, notes and transcripts.
 - MCP server for AI agents.
 - Usage and costs: spending per request, service, meeting and period, with an
   optional monthly budget that pauses automatic processing.
 - Menu bar app: no Dock icon while the window is closed, open at login.
 - Storage: keep only the audio of a recording (one, older than N days, or
   automatically) to save space.
+- Desktop call apps on macOS 14.2 or later: Teams, Zoom, Webex and Slack calls
+  are detected and offered for recording (audio, or audio and the call
+  window's video), with a permissions setup, per-app settings and menu bar
+  controls.
 - Video or audio only per service (Meet, Teams, Zoom, Webex, Slack, other
   tabs), changeable for a single call.
 - Light and dark themes.
@@ -47,8 +55,9 @@
 - Inbox folder with automatic import.
 - Command palette (⌘K).
 - Local transcription (Parakeet v3 / whisper.cpp + local diarization).
-- More speech-to-text providers: ElevenLabs Scribe, Deepgram, AssemblyAI,
-  Soniox, Gladia, Mistral.
+- More speech-to-text providers with their own keys: ElevenLabs (Scribe
+  already works through OpenRouter), Deepgram, AssemblyAI, Soniox, Gladia,
+  Mistral.
 - Collections and tags.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
@@ -61,10 +70,8 @@
 ## v2
 
 - Zoom in the browser.
-- Native capture: macOS call detection and audio recording for desktop
-  Teams, Zoom, Webex and Slack (audio and call window video) is in; next:
-  testing Zoom, Webex and Slack on real calls, reading mute state, FaceTime,
-  Windows (WASAPI) and Linux (PipeWire).
+- Native capture, next: test Zoom, Webex and Slack on real calls, read the
+  mute state, FaceTime, Windows (WASAPI) and Linux (PipeWire).
 - Calendar integration.
 - Chat across the whole library (local embeddings).
 - Clips and highlights, speaker insights, follow-up emails.

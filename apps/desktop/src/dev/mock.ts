@@ -352,7 +352,7 @@ const teams: CallAppView = {
 };
 
 /**
- * Preview a call window state with `prompt.html?ui=prompt|starting|recording|notice|saved|error`
+ * Preview a call window state with `prompt.html?ui=prompt|offer|starting|recording|notice|saved|error`
  * (`&audio`: a prompt for an app set to audio only).
  */
 function callUi(): CallUi {
@@ -370,6 +370,7 @@ function callUi(): CallUi {
         panel: true,
       };
     case "starting":
+    case "offer":
       return { mode, app: teams };
     case "notice":
       return {

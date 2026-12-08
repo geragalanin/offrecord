@@ -3,24 +3,26 @@
 Offrecord ships an MCP server, `offrecord-mcp`, that gives your AI agents
 read-only access to your meetings. It runs on your computer over stdio, reads
 the local search index and library folder, and works while the Offrecord app is
-closed. Nothing is uploaded by the server itself; what an agent does with the
-text is up to that agent.
+closed, once the app has run and built the index. Nothing is uploaded by the
+server itself; what an agent does with the text is up to that agent.
 
 ## Tools
 
 | Tool | What it returns |
 | --- | --- |
-| `list_recordings` | Meetings, newest first; filter by words, `from`/`to` dates (`YYYY-MM-DD`) or `source` (`recorded`, `imported`) |
-| `search_transcripts` | Matching lines across all transcripts, titles and notes, with meeting, time and speaker |
+| `list_recordings` | Meetings, newest first; filter by words, `from`/`to` dates (`YYYY-MM-DD`, UTC days) or `source` (`recorded`, `imported`); `limit` (default 50, at most 500) |
+| `search_transcripts` | Matching lines across all transcripts, titles and notes, with meeting, time and speaker; `limit` (default 20, at most 200) |
 | `get_recording` | Title, date, duration, participants, speakers, processing status and the AI notes |
-| `get_transcript` | `[time] Speaker: text` lines; `start`/`end` (`mm:ss`) read part of a long meeting |
+| `get_transcript` | `[time] Speaker: text` lines; `start`/`end` (`mm:ss`, `hh:mm:ss` or seconds) read part of a long meeting |
 | `get_recording_files` | Absolute paths of the video/audio, the separate microphone and meeting tracks, transcript and notes |
 
 ## Setup
 
 The desktop app installs the server to
-`~/Library/Application Support/Offrecord/bin/offrecord-mcp` (macOS) and shows
-these commands in **Settings → Agents**. From a source checkout:
+`~/Library/Application Support/Offrecord/bin/offrecord-mcp` (macOS),
+`%APPDATA%\Offrecord\bin\offrecord-mcp.exe` (Windows) or
+`~/.local/share/offrecord/bin/offrecord-mcp` (Linux), and shows these commands
+in **Settings → Agents**. From a source checkout:
 
 ```bash
 cargo build -p offrecord-mcp && cargo run -p offrecord-cli -- install-mcp

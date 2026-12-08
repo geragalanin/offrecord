@@ -6,9 +6,9 @@
 //!   other providers with keys follow as fallbacks unless the user turned
 //!   fallback off.
 //!
-//! Every provider works on its own: with only an OpenAI key, OpenAI does both
-//! transcription and notes; with only an xAI key, Grok does both. Anthropic,
-//! Gemini, OpenRouter and local models only write notes.
+//! Every provider works on its own: with only an OpenAI, xAI or OpenRouter
+//! key, that provider does both transcription and notes. Anthropic, Gemini
+//! and local models only write notes.
 
 use crate::config::Config;
 

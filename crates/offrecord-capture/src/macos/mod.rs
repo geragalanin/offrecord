@@ -89,7 +89,12 @@ impl CallCapture {
             match device.map(|d| audio::MicCapture::start(d, sink.clone(), MIC)) {
                 Some(Ok(m)) => Some(m),
                 Some(Err(e)) => return Err(e),
-                None => return Err("No microphone was found.".into()),
+                // Record the call without it (the app says so); `maintain`
+                // starts the microphone once one shows up.
+                None => {
+                    tracing::warn!("no microphone: recording without it");
+                    None
+                }
             }
         } else {
             None

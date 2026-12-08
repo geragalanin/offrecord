@@ -5,40 +5,53 @@ Offrecord has no servers and no telemetry.
 ## What stays on your computer
 
 - Recordings, transcripts, notes and metadata, in the library folder you choose.
-- The search index and app settings, in the app data folder.
+- The search index, app settings, the usage history (with meeting titles),
+  logs, recordings in progress and a waveform cache, in the app data folder.
 - API keys, in your operating system's keychain.
+- Deleted meetings, and videos removed by **Keep audio only**, go to the
+  system Trash, so they stay on your computer until you empty it.
 
 ## What leaves your computer
 
-Only when processing is enabled, and only to the providers you configure with
-your own API keys:
+Only to the providers you have API keys for. Once you add a key, new
+recordings and imports are transcribed and summarized automatically (both on
+by default; Settings → General turns them off). Each step goes to the
+provider you chose, or under **Auto** to the best one you have a key for. If
+it fails, the audio or transcript goes to the next provider you have a key
+for, unless you turn off **Use another provider if this one fails** (Settings
+→ Transcription and Settings → AI notes).
 
-- **Speech-to-text:** the meeting audio is sent to the selected provider
-  (for example xAI, OpenAI, or OpenRouter, which passes it to the model's own
-  provider such as ElevenLabs or Deepgram).
-- **Notes:** the transcript is sent to the selected language model provider
-  (for example Anthropic, OpenAI, xAI, Gemini, OpenRouter) or to a local model
-  (Ollama, LM Studio), in which case nothing leaves your computer.
+- **Speech-to-text:** the meeting audio is sent to the provider (for example
+  xAI, OpenAI, or OpenRouter, which passes it to the model's own provider such
+  as ElevenLabs).
+- **Notes:** the transcript, with the meeting's title, date and participant
+  names, is sent to the language model provider (for example Anthropic,
+  OpenAI, xAI, Gemini, or OpenRouter, which passes it to the model it picks)
+  or to a local model (Ollama, LM Studio). A local model keeps the notes on
+  your computer only while fallback is off or no cloud keys are saved.
 
 Each provider's own data policy applies to what you send them.
 
 ## Update checks
 
 Offrecord downloaded from GitHub Releases asks GitHub (github.com and its
-download servers) whether a new version is out, at launch and once a day,
-and downloads new versions from there, on macOS, Windows and Linux alike.
-These requests carry nothing about you, your computer or your recordings;
-like any download, GitHub sees your IP address. Turn off **Settings → About → Check
-for updates automatically** to stop the checks: **Check for updates** then
-asks only when you click it. Copies built from source never check.
+download servers) whether a new version is out, half a minute after launch and
+then once a day, and downloads new versions from there, on macOS, Windows and
+Linux alike. These requests carry nothing about you, your computer or your
+recordings; like any download, GitHub sees your IP address. Turn off
+**Settings → About → Check for updates automatically** to stop the checks:
+**Check for updates** then asks only when you click it. Copies built from
+source never check.
 
 ## Microphone and muting
 
 On Google Meet and Microsoft Teams pages the extension records your microphone
-only while you are unmuted. If Offrecord cannot read the mute state, it does
-not record your microphone and shows "mic off" next to the timer. On any other
-tab there is no mute button to follow, so the microphone (if you include it) is
-recorded the whole time; the extension says so before you start.
+only while you are unmuted. It reads the mute button once a second, so up to
+about a second after you mute can still be recorded. If Offrecord cannot read
+the mute state, it does not record your microphone and shows "mic off" next to
+the timer. On any other tab there is no mute button to follow, so the
+microphone (if you include it) is recorded the whole time; the extension says
+so before you start.
 
 Calls in desktop apps (Microsoft Teams and others) are different: Offrecord
 cannot read the app's mute button, so it records your microphone for the
@@ -55,6 +68,8 @@ nothing.
 ## Recording consent
 
 Recording laws differ by country and state; many require consent from everyone
-on the call. Offrecord always shows a recording indicator on the Meet or Teams page, and the
-recording time in the menu bar while it records a desktop call app. You
-are responsible for informing participants and obtaining consent where required.
+on the call. Offrecord always shows a recording indicator on the Meet or Teams
+page, and a red menu bar icon (the tray icon on Windows and Linux) while
+anything records, Chrome tabs included. These indicators are only on your
+screen: other participants see nothing from Offrecord. You are responsible for
+informing participants and obtaining consent where required.

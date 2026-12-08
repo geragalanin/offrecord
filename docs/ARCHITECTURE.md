@@ -10,10 +10,10 @@ model provider, using the user's own API keys.
 | Component | Tech | Responsibility |
 | --- | --- | --- |
 | Desktop app (`apps/desktop`) | Tauri v2, Rust + React 19 | Library UI, settings, onboarding, finalization and processing pipeline, installs helper binaries |
-| Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button on Meet and Teams pages, tab + microphone capture, speaker hints, streams chunks to the host |
+| Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button on Meet and Teams pages, tab + microphone capture, participant lists, streams chunks to the host |
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
-| Capture (`crates/offrecord-capture`) | Rust, Core Audio (macOS) | Notices calls in desktop apps (Microsoft Teams...) and records them into the same staging format |
-| Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, library scan/import, SQLite index, ffmpeg, providers, attribution, templates |
+| Capture (`crates/offrecord-capture`) | Rust, Core Audio and ScreenCaptureKit (macOS) | Notices calls in desktop apps (Teams, Zoom, Webex, Slack) and records them into the same staging format |
+| Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, staging (`SessionWriter`), finalization, library scan/import, SQLite index, ffmpeg, extension protocol, native host registration, keychain, providers, attribution, templates, usage, storage |
 | MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Read-only stdio MCP server over the index and library files |
 | CLI (`crates/offrecord-cli`) | Rust | Developer entry point to run the pipeline without the UI |
 | Protocol (`packages/protocol`) | TypeScript | Versioned extension ↔ host messages (mirrored by Rust types in core) |
@@ -33,10 +33,13 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
   config.json                  library path, provider/model choices, theme, budget (no secrets)
   usage.jsonl                  one line per billed AI request (see "Usage and costs")
   index.db                     SQLite index (WAL, FTS5) — rebuildable cache
-  staging/<id>/                recordings in progress, written by offrecord-host
+  staging/<id>/                recordings in progress, written by offrecord-host (Chrome)
+                               or the app's call recorder (desktop calls)
   bin/                         stable copies of offrecord-host and offrecord-mcp
   NativeMessagingHosts/        Windows: the host manifest the registry points at
   extension/                   Linux AppImage: a stable copy of the extension
+  templates/                   your note templates (the same id replaces a built-in)
+  cache/waveforms/             player loudness overviews (rebuildable)
   logs/
 ```
 
@@ -73,27 +76,39 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
 
 ```
 <library>/
+  .offrecord-incoming/<id>/ meeting folders being assembled, moved into place
+                            with one rename
   2026/
     2026-12-08 14.30 Weekly product sync/
       meeting.json          metadata, source (recorded|imported), stage statuses
-      video.mp4             or audio.m4a, or the original imported file
-                            (audio.m4a after "Keep audio only")
-      tracks/mic.opus       recorded meetings only: the user's microphone
-      tracks/remote.opus    recorded meetings only: the meeting tab audio
-      timeline.jsonl        recording clock, pauses, gaps, mute changes
-      speaker-hints.jsonl   participants and active speaker from the call page
+      video.mp4             or video.webm if it can't be made H.264, audio.m4a,
+                            or the original imported file (audio.m4a, or
+                            <name>.m4a for an import, after "Keep audio only")
+      thumbnail.jpg         video meetings: a frame at 10 % (at most 20 s in)
+      tracks/mic.opus       recorded meetings, when the microphone was recorded
+      tracks/remote.opus    recorded meetings: the meeting tab or the call app
+                            (both .m4a when ffmpeg has no libopus)
+      timeline.jsonl        start (mode, MIME type, microphone), mute changes, a
+                            clock sample every 10 s, recorder restarts, stop;
+                            desktop calls also log microphone changes
+      speaker-hints.jsonl   participant lists from the Meet or Teams page (none
+                            for desktop calls or other tabs)
       raw/stt-<provider>.json
       transcript.json       canonical transcript (segments, speakers, words)
       transcript.md         human-readable transcript
+      notes.json            the notes as JSON
       summary.md            AI notes
 ```
 
 Rules:
 
 - A folder is named once, when the recording is finalized or imported. Renaming
-  a meeting only changes `meeting.json`.
-- Only one process writes a given `meeting.json` at a time (the host while
-  recording, the app afterwards), always via write-to-temp + rename.
+  a meeting changes `meeting.json` and the heading of `transcript.md`, never
+  the folder name.
+- Recorders (the host, the app's call recorder) write only `session.json`,
+  `progress.json` and data files in `staging/<id>/`, under the session lock.
+  `meeting.json` is created when the recording is finalized and from then on is
+  written only by the app (or the CLI), always via write-to-temp + rename.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
 
 ## Recording flow (calls in Chrome)
@@ -115,10 +130,16 @@ microphone is recorded the whole time and the popup says so.
    (silent while the user is muted in the call, or while the mute state is
    unknown) to the left channel. One
    `MediaRecorder` records the tab video plus this stereo audio, in 1-second chunks.
-3. Chunks travel over native messaging to `offrecord-host` with a versioned
-   protocol (`hello`, `chunk`, `ack`, `stop`). The host appends them to segment
-   files in `staging/<id>/`, truncates to the last acknowledged chunk on reconnect,
-   and marks a session `interrupted` (not finished) if the connection drops.
+3. Chunks go from the offscreen document through a relay in the service
+   worker, over native messaging, to `offrecord-host`. The versioned protocol
+   has `hello`/`ready` and `status`, then the sequenced `start`, `chunk`,
+   `timeline`, `hint` and `stop`, each answered by `ack` or `error`. The host
+   appends chunks to segment files in `staging/<id>/` and commits them to
+   `progress.json` before acknowledging; on reconnect it truncates to the last
+   commit and reports the next `seq` it expects. A dropped connection releases
+   the session lock. An unfinished session that stays silent for 30 s counts
+   as interrupted and is finalized with what was saved
+   (`recording.interrupted`); the extension can reconnect within that time.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins
@@ -126,6 +147,11 @@ microphone is recorded the whole time and the popup says so.
    `mic.opus` and `remote.opus`, writes a mono mix for playback, creates a
    thumbnail and moves the folder into the library.
 5. The pipeline then transcribes, attributes speakers, summarizes and indexes.
+
+Recording stops on **Stop**, when a Meet or Teams page shows that the call
+ended, when the tab closes or the capture ends, or on a fatal error from the
+host. The extension doesn't start without a library folder or with less than
+1 GB free, and the host stops a recording when less than 500 MB is left.
 
 ## Recording flow (desktop call apps)
 
@@ -150,23 +176,24 @@ listed in `offrecord_capture::apps` and work the same way).
    recording or playing (device switches are ridden out). No permission is
    needed for this.
 2. **Prompt.** A small always-on-top window (`prompt.html`, label
-   `call-prompt`) appears in the top-right corner without taking focus:
-   app icon, "Record this Teams call?", a video / audio only toggle (preset
-   from Settings → Calls, for this call only), **Record**, **Not now** and
-   **Don't ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It stays
-   until answered or the call ends (`calls.shrink_prompt` shrinks it to a
-   small Record pill after 20 s instead). During a call the menu bar menu and
-   Settings → Calls can start a recording too. After **Record** the window
-   goes away: nothing covers the call while it records. The menu bar icon
-   turns red with the recording time next to it (digits of equal width, so
-   it does not jitter), and its menu has **Stop** and **Show Recording
+   `call-prompt`) appears in the top-right corner without taking focus: app
+   icon, "Record this Teams call?", a video / audio only toggle (preset from
+   Settings → Calls, for this call only), **Record**, **Not now** and **Don't
+   ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It stays
+   until answered or the call ends (`calls.shrink_prompt` shrinks it to a small
+   Record pill after 20 s instead). During a call the menu bar menu and
+   Settings → Calls can start a recording too. After **Record** the window goes
+   away: nothing covers the call while it records. The menu bar icon turns red
+   with the recording time next to it (digits of equal width, so it does not
+   jitter), and its menu has **Stop Recording Teams Call** and **Show Recording
    Controls** (a small panel the user closes again). Only a problem (no
-   microphone, no video) shows on its own, for a few seconds. The rule: a
-   floating window appears for a decision (the prompt), a problem (a notice
-   or an error with **Open Settings**) or because the user asked (the
-   controls); none takes focus from the call app, and clicking one gives
-   focus back to it. After the call a short **Saved** message offers **Open**
-   (the library) or, without a transcription key, **Add key**.
+   microphone, no video) shows on its own, for a few seconds, while the
+   recording goes on. The rule: a floating window appears for a decision (the
+   prompt), a problem (a notice or an error with **Open Settings**), because
+   the user asked (the controls), or for a few seconds to confirm a saved
+   recording; none takes focus from the call app, and clicking one gives focus
+   back to it. After the call a short **Saved** message offers **Open** (the
+   library) or, without a transcription key, **Add key**.
 3. **Capture.** A Core Audio process tap (`CATapDescription`, stereo mixdown of
    all the app's processes, private, unmuted) inside a private tap-only
    aggregate device records what the call app plays: everyone else. A HAL
@@ -189,21 +216,27 @@ listed in `offrecord_capture::apps` and work the same way).
    if the app dies mid-call the lock is released and the session is finalized
    as interrupted. From here on nothing differs from a Meet recording: the
    staging watcher finalizes it (tracks/mic + tracks/remote), then the pipeline
-   transcribes, summarizes and indexes it. The meeting is titled from the call
-   window ("Weekly sync | Microsoft Teams" becomes "Weekly sync"; window titles
-   need Screen Recording too), otherwise "Microsoft Teams call".
+   transcribes, summarizes and indexes it. The desktop recorder sends no
+   title, so the meeting is named after the app ("Microsoft Teams call",
+   "Zoom meeting", "Webex meeting", "Slack huddle"). Quitting Offrecord
+   mid-call stops and saves the recording. A failure (an encoder error, or
+   less than 500 MB free) stops it with an error card. Desktop calls have no
+   participant list, so the other speakers stay "Speaker 1..n"; with **Record
+   my microphone** off there is no microphone track.
 
 Permissions are sorted out before the first call, never during one: new users
 get a "Get ready to record calls" step in onboarding, and installs that were
 set up before it get the same steps once in a small setup window at launch
-(`setup.html`, until `calls.setup_done`). It walks through System Audio
-Recording, Microphone, Screen Recording (optional, needs a restart) and an API
-key (optional) one step at a time, each with the macOS dialog or the exact
-System Settings pane. Settings → Calls lists the same statuses for later
-changes. If something was never allowed, pressing Record only triggers the
-usual macOS dialog for it; Screen Recording is never asked mid-call (that call
-is recorded as audio). Without a transcription key, the end-of-call message
-says so and links to Settings → API keys.
+(`setup.html`, until `calls.setup_done`), but only while call detection is on,
+a library is set, the Mac runs macOS 14.2 or later and a needed permission is
+still missing; otherwise `calls.setup_done` is set without showing it. It walks
+through System Audio Recording, Microphone, Screen Recording (optional, needs a
+restart) and an API key (optional) one step at a time, each with the macOS
+dialog or the exact System Settings pane. Settings → Calls lists the same
+statuses for later changes. If something was never allowed, pressing Record
+only triggers the usual macOS dialog for it; Screen Recording is never asked
+mid-call (that call is recorded as audio). Without a transcription key, the
+end-of-call message says so and links to Settings → API keys.
 
 The call app's mute state is not read, so the microphone is recorded for the
 whole call (the prompt and Settings say so); **Settings → Calls → Record my
@@ -260,23 +293,29 @@ A recording shows up in the library at once, not when it is saved
 - A transcription or notes job marks its stage `running` in `meeting.json`
   and in the index as soon as it starts (the pipeline itself only reports when
   it ends), so the card shows **Transcribing…** or **Writing notes…** over its
-  picture for the whole job.
+  picture for the whole job. A crash mid-job leaves the stage `running`; the
+  next launch queues it again.
 
 ## Transcription and speakers
 
-`Transcriber` adapters normalize provider output into one `Transcript` type and
-declare capabilities (diarization, word timestamps, upload and duration limits).
+`Transcriber` adapters turn provider output into speaker-labeled segments
+(`SttResult`, with the raw answer) and declare capabilities: speaker labels,
+the largest upload and the longest audio per request.
 
 - **Mixed + diarization** (e.g. xAI): one mono file, diarized speakers, then
   attribution.
-- **Split tracks** (providers without diarization): the mic track is "Me", the
-  remote track is everyone else, named with the call page's speaker hints.
+- **Split tracks** (providers without diarization): the mic track is the user,
+  the remote track is everyone else. Only recordings with a microphone track
+  can be split; imported files, and recordings without the microphone, go to
+  such providers as one file and come back without speakers.
 
 Attribution compares microphone and remote loudness per segment to find the
-user ("Me", or "Room 1..n" when several voices share the microphone), then names
-remaining speakers by overlap with the call page's speaker hints. Raw provider
-responses (one per request) are kept so attribution can be re-run without
-paying again.
+user (named as on the call page, else "Me"; further voices heard mostly on the
+microphone are "Room 2", "Room 3"…). Remote voices take the other
+participant's name when the call page listed exactly one, otherwise they are
+"Speaker 1..n" ("Others" for an undiarized remote track). Raw provider
+responses are kept in `raw/stt-<provider>.json`; nothing re-runs attribution
+from them yet.
 
 ### Long recordings
 
@@ -303,9 +342,10 @@ the local work went from 76 s to 15 s.
   shift every timestamp in it.
 - Each part runs 60 s (`OVERLAP_MS`) into the next one.
 - A part the provider still turns down as too long or too large (HTTP 413, a
-  400 about duration or size, or a timeout: 408, 504, 524) is halved at a
-  pause and retried, twice at most, so limits we don't know about, or that
-  change, still work.
+  400 about duration or size, or a timeout: 408, 504, 524) is halved and
+  retried, twice at most, so limits we don't know about, or that change,
+  still work. It is cut at a pause when its loudness is known, otherwise in
+  the middle; parts under two minutes are not halved.
 
 Diarizing providers number speakers per request, so `offrecord_core::stitch`
 joins the parts: labels that talk at the same moments in an overlap (1.5 s or
@@ -313,12 +353,12 @@ more) are one person, and the user is matched in every part by the microphone
 track (the same signal attribution uses), even when they say nothing where two
 parts meet: of the voices heard mostly on the microphone, the one that talks
 the most, plus scraps of it (a second the diarizer labeled apart). Without
-that, the user's voice in later parts would be named "Room 2, 3…". Someone
-else who is silent in every overlap may still come out
-as two speakers. Each part's text is kept up to where the next part starts;
-words an earlier part already has are trimmed by their timings when the
-provider gives them (xAI), otherwise a few repeated words are kept rather
-than lost.
+that, the user's voice in later parts would be named "Room 2, 3…". Someone else
+who is silent in every overlap may still come out as two speakers. Each part's
+text is kept up to where the next part starts; words an earlier part already
+has are trimmed by their timings when the provider gives them (xAI, and Scribe
+v2 through OpenRouter), otherwise a few repeated words are kept rather than
+lost.
 
 ### Merging speakers
 
@@ -326,20 +366,26 @@ The meeting page's Speakers block has **Merge** next to each name (on hover,
 and as a link in the rename dialog): the user picks who this speaker really
 is, with each candidate's talk time and first line to tell them apart. Their
 lines move to that speaker, who keeps their name (`Transcript::merge_speaker`,
-command `merge_speakers`). It rewrites `transcript.json` and `meeting.json`;
-transcribing again starts over.
+command `merge_speakers`). It rewrites `transcript.json`, `meeting.json` and
+`transcript.md`. Transcribing again replaces the transcript, but names saved
+for s1, s2… stay and go to whoever gets those ids in the new one.
 
 ## Choosing providers
 
-Every provider works on its own (with only an OpenAI or only an xAI key, that
-provider transcribes and writes notes). For each step Offrecord builds an
-ordered list of candidates (`offrecord_core::providers`):
+With only an xAI, OpenAI or OpenRouter key, that provider both transcribes
+and writes notes; Anthropic, Gemini and local models only write notes. For
+each step Offrecord builds an ordered list of candidates
+(`offrecord_core::providers`):
 
 - **Auto**: the best provider the user has a key for, then the rest
   (transcription: xAI, OpenAI, OpenRouter; notes: Anthropic, OpenAI, xAI,
   Gemini, OpenRouter).
-- **Explicit** provider and model: tried first; the others follow unless the
-  user turned fallback off.
+- **Explicit** provider and model: tried first; every other provider with a
+  key follows, with its default model, unless the user turned fallback off
+  (it is on by default).
+- Local servers (Ollama, LM Studio) are used only when chosen. With fallback
+  on, a local server that fails hands the transcript to the cloud providers
+  that have keys.
 
 OpenRouter transcribes through its `/audio/transcriptions` endpoint with a
 JSON body (base64 audio, `diarize`, and the provider's own option under
@@ -358,22 +404,29 @@ work and the failed attempts are recorded in `meeting.json`.
 
 ## Notes (summaries)
 
-Templates are Markdown files with front matter. Two clients cover all providers:
-Anthropic Messages and OpenAI-compatible Chat Completions (OpenAI, xAI, Gemini,
-OpenRouter, Ollama, LM Studio).
+Templates are Markdown files with front matter; templates in
+`<app data>/templates` replace built-ins with the same id. Two clients cover
+all providers: Anthropic Messages and OpenAI-compatible Chat Completions
+(OpenAI, xAI, Gemini, OpenRouter, Ollama, LM Studio). Notes are saved as
+`notes.json` and `summary.md`; their title replaces the meeting title unless
+the user renamed the meeting; an empty answer is asked for once more.
 
 ## Usage and costs
 
-Every successful transcription or notes request becomes a `UsageRecord`
-(`offrecord_core::usage`): provider, model, audio length or token counts, and a
-cost. Costs are estimated from a dated price table (`offrecord_core::pricing`);
-OpenRouter reports the real cost (`usage.cost` in every answer, for notes and
-for each transcription part, overlaps included), which is used instead. Records
-are stored in
-the meeting's `meeting.json` and appended to `<app data>/usage.jsonl`, so the
-history survives deleting meetings. The **Usage and costs** screen aggregates
-them by period, provider and meeting. An optional monthly budget pauses
-automatic transcription and notes once reached; manual runs still work.
+Each finished transcription (one record for all its parts, from the provider
+that finished) and every answered notes request, empty or unusable answers
+included, becomes a `UsageRecord` (`offrecord_core::usage`): provider, model,
+audio length or token counts, and a cost. Estimates count the recording's
+length, not the overlap between parts; parts a failed provider already
+transcribed are not counted. Costs are estimated from a dated price table
+(`offrecord_core::pricing`); OpenRouter reports the real cost (`usage.cost` in
+every answer, for notes and for each transcription part, overlaps included),
+which is used instead. Records are stored in the meeting's `meeting.json` and
+appended to `<app data>/usage.jsonl`, so the history survives deleting
+meetings. The **Usage and costs** screen aggregates them by period, provider
+and meeting. An optional monthly budget pauses automatic transcription and
+notes once reached (a switch in the budget dialog, on by default); manual runs
+still work.
 
 ## Storage
 
@@ -402,12 +455,15 @@ would hand over to an installed release instead of starting. A Windows
 update ends the process from the updater, past Tauri's exit, so the app
 cleans up first (`on_before_exit`): the tray icon goes, the lock is freed.
 
-While anything records (a desktop call or the extension), the icon turns red
-and the running time shows next to it, in the system font with digits of
-equal width (`offrecord_capture::steady_status_item`) so the item does not
-shift every second; the status line in the menu runs the same time. During a
-desktop call recording the menu also has **Stop Recording Teams Call** and
-**Show Recording Controls**, an item added only while recording.
+While anything records (a desktop call or the extension), the icon turns
+red. On macOS (and Linux panels that show tray labels) the running time shows
+next to it, in the system font with digits of equal width
+(`offrecord_capture::steady_status_item`) so the item does not shift every
+second; Windows has no tray labels, so there it shows only in the menu's
+status line, which runs the same time everywhere. While a desktop app is in a
+call the menu offers **Record Teams Call** (or Zoom, Webex…), which becomes
+**Stop Recording Teams Call** while it records, with **Show Recording
+Controls**, an item added only while recording.
 
 ## Releases and updates
 
@@ -501,13 +557,15 @@ one job per platform and a last one that puts them together:
   (`OFFRECORD_UPDATE_URL` points an app at one). The archive is verified with
   the public key in tauri.conf.json, and `requireSignedVersion` rejects an
   archive signed for another version than `latest.json` announces, so a
-  tampered manifest cannot install an older release. Checks run at launch
-  and once a day while `config.json` → `check_for_updates` is on; Settings →
+  tampered manifest cannot install an older release. Checks run half a
+  minute after launch, then daily (an hour later after a failure), while
+  `config.json` → `check_for_updates` is on; Settings →
   About and Offrecord → **Check for Updates…** in the app menu check on
   demand. [PRIVACY.md](PRIVACY.md) says what GitHub sees. A new version
   downloads in the background and is installed by a restart, never during a
   recording: when the user picks **Restart to Update** (About, or the menu
-  bar menu), or, with `install_updates` on (the default, as in most apps), at
+  bar menu), or, with `install_updates` on (the default, as in most apps;
+  it needs automatic checks on), at
   the first quiet moment: no call going on (its prompt would come back after a
   restart), nothing recorded, saved or processed, no window open, and an app
   folder the user can write to (an automatic update must never ask for an
@@ -554,9 +612,13 @@ works while the app is closed. Tools: `list_recordings`, `get_recording`,
 ## UI
 
 - Flat: no shadows, gradients or 3D; 1px borders and surface colors separate areas.
-- Neutral zinc palette with a monochrome accent; red is reserved for recording.
+- Neutral zinc palette with a monochrome accent; red marks recording
+  (`--record`), and a darker red (`--danger`) marks errors and destructive
+  actions.
 - Light, dark and system themes.
 - Inter Variable for Latin, Cyrillic, Greek and Vietnamese, falling back to system
   fonts for CJK, Arabic, Hebrew, Devanagari, Thai and others; tabular numbers for
   timestamps.
-- Icons: Lucide. Components: shadcn/ui (Radix) and free (MIT) UI Stacks components.
+- Icons: Lucide. Components: the app's own (`src/components/ui.tsx`), on Radix
+  primitives and Tailwind; third-party UI code must be MIT (see
+  [CONTRIBUTING.md](../CONTRIBUTING.md)).

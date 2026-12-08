@@ -450,7 +450,7 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
   return (
     <Section
       title="Transcription"
-      description="Speech to text with speaker separation. Audio is sent only to the provider below, with your key."
+      description="Speech to text with speaker separation. Audio is sent only to the providers below, in this order, with your keys."
     >
       <div className="mb-4">
         <Chain items={info.stt_chain} error={info.stt_error} />
@@ -730,9 +730,9 @@ export function ExtensionGuide({ info }: { info: AppInfo }) {
         the microphone there so your own voice is recorded.
       </Step>
       <Step n={5} title="Record a call">
-        In a Google Meet or Microsoft Teams call in Chrome, click the Offrecord icon (or press ⌥⇧R)
-        and press Start recording. After the first click, the Record button on the call page works
-        too. Any other tab can be recorded from the icon.
+        In a Google Meet or Microsoft Teams call in Chrome, click the Offrecord icon and press Start
+        recording, or press ⌥⇧R to start at once. After the first click, the Record button on the
+        call page works too. Any other tab can be recorded from the icon.
       </Step>
     </ol>
   );

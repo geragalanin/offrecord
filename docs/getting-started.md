@@ -3,7 +3,7 @@
 ## 1. Install the app
 
 Download Offrecord from the
-[releases page](https://github.com/geragalanin/offrecord/releases/latest) (or
+[releases page](https://github.com/geragalanin/offrecord/releases) (or
 build it, see [development.md](development.md#building-from-source)).
 
 - **macOS** (13 or later): open `Offrecord_<version>_universal.dmg` and drag
@@ -17,7 +17,8 @@ build it, see [development.md](development.md#building-from-source)).
   installer is not code-signed yet), choose **More info → Run anyway**. Then
   `winget install Gyan.FFmpeg` (or install ffmpeg another way and keep it on
   `PATH`).
-- **Linux** (x86_64): on Ubuntu or Debian, `sudo apt install
+- **Linux** (x86_64; Ubuntu 22.04 or later, or another distribution with
+  glibc 2.35 or newer): on Ubuntu or Debian, `sudo apt install
   ./Offrecord_<version>_amd64.deb`, which brings ffmpeg along. Elsewhere,
   make `Offrecord_<version>_amd64.AppImage` executable, keep it in a folder
   of your own (such as `~/Applications`, where it can update itself) and
@@ -39,6 +40,10 @@ in the menu bar (tray) menu or **Restart to update** in **Settings → About**.
 Updates…** on macOS) checks now. Switches there turn off automatic checks or
 automatic installs. Your permissions, keys and settings stay as they are. A
 copy you build yourself doesn't update itself.
+
+Pre-releases (versions with a dash, such as 0.1.0-rc.4) don't update
+themselves: GitHub offers only full releases as the latest one, so install the
+next pre-release by hand. Automatic updates start with the first full release.
 
 - On Windows the installer shows its progress for a few seconds and starts
   the new version.
@@ -68,14 +73,16 @@ recordings to the new folder, or start a new library there.
 
 ## 3. Add an API key
 
-**Settings → API keys.** One key is enough:
+**Settings → API keys.** One xAI, OpenAI or OpenRouter key is enough for
+both:
 
 | Key | Transcription | Notes |
 | --- | --- | --- |
 | xAI | yes (with speaker separation) | yes (Grok) |
 | OpenAI | yes (with speaker separation) | yes (GPT) |
 | Anthropic | no | yes (Claude) |
-| Gemini, OpenRouter | no | yes |
+| OpenRouter | yes (ElevenLabs Scribe v2, with speaker separation) | yes |
+| Gemini | no | yes |
 
 With several keys, **Auto** uses the best provider for each step and falls
 back to the next one if a provider fails (for example, out of balance).
@@ -99,22 +106,27 @@ Studio) can write notes without any key.
    page that opens: in Chrome's question choose **Allow while visiting the
    site**. The site is the extension itself, so that covers every call.
 
-Works in Chrome, Arc, Brave, Edge and other Chromium browsers (on Windows:
-Chrome, Edge, Brave and Chromium; on Linux: Chrome, Chromium, Brave, Edge
-and Vivaldi). Offrecord connects the extension to the app when it starts, so
-start Offrecord once before the first recording.
+Works in Chrome, Arc, Brave, Edge, Chromium and Vivaldi (on Windows: Chrome,
+Edge, Brave and Chromium; on Linux: Chrome, Chromium, Brave, Edge and Vivaldi).
+Other Chromium browsers, such as Opera, can't connect to the app. Offrecord
+connects the extension to the app when it starts, so start Offrecord once
+before the first recording.
 
 ## 5. Record a call
 
 In a Google Meet or Microsoft Teams call in Chrome, click the Offrecord icon in
-the toolbar (or press <kbd>⌥⇧R</kbd>; <kbd>Alt+Shift+R</kbd> on Windows and
-Linux), check the options and press **Start recording**. Chrome requires that one click on the icon per tab; after it, the
-**Record** button on the call page works too. Teams works on
+the toolbar, check the options and press **Start recording**. Chrome requires
+that one click on the icon per tab; after it, the **Record** button on the call
+page works too. Or press <kbd>⌥⇧R</kbd> (<kbd>Alt+Shift+R</kbd> on Windows and
+Linux) to start at once, with the service's video or audio choice and your
+last microphone and language options; press it again to stop. Teams works on
 teams.microsoft.com, teams.live.com and teams.cloud.microsoft; any other tab
 can be recorded from the icon.
 
-- Your microphone is recorded only while you are unmuted in Meet or Teams.
-- Recording stops when you press Stop or leave the call.
+- Your microphone is recorded only while you are unmuted in Meet or Teams. In
+  any other tab it is recorded the whole time (clear **Include my
+  microphone** to leave it out).
+- Recording stops when you press Stop, leave the call or close the tab.
 - The recording shows in Offrecord right away (**Recording**, then
   **Processing…** for a minute or two after a long call), then gets
   transcribed and summarized automatically (you can turn that off in

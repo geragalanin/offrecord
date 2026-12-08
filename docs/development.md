@@ -48,21 +48,25 @@ apps/desktop dev` and open http://localhost:1420: a development-only mock
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder, and
 `OFFRECORD_SKIP_HELPER_INSTALL=1` to keep the app from registering helpers.
 The app logs to `<app data>/logs/app.log`; `OFFRECORD_LOG` sets the filter
-(for example `info,offrecord_capture=debug`).
+(for example `info,offrecord_capture=debug`). `OFFRECORD_FFMPEG` and
+`OFFRECORD_FFPROBE` point at a specific ffmpeg and ffprobe; otherwise they are
+looked up in `<app data>/bin`, next to the app, on `PATH`, then in
+`/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
 
 CI (`.github/workflows/ci.yml`) checks pull requests on Linux and Windows,
 which nobody here can run, and macOS after a merge to `main` or when started
 from **Run workflow**: everyone works on a Mac and runs the checks
 (CLAUDE.md) there before pushing. A release builds and checks all three.
 
-The desktop crate bundles the helpers (`externalBin`), so run
-`bash scripts/prepare-sidecars.sh debug` once in a fresh checkout before
-`cargo clippy` or `cargo test` on the workspace.
+The desktop crate bundles the helpers (`externalBin`) and the extension, so
+run `bun install` and `bash scripts/prepare-sidecars.sh debug` once in a fresh
+checkout before `cargo clippy` or `cargo test` on the workspace.
 
 The call windows can be reviewed in the browser too:
-`http://localhost:1420/prompt.html?ui=prompt` (also `starting`, `recording`,
-`notice`, `saved`, `saved&key`, `error`) and `setup.html` for the first-launch
-permission setup.
+`http://localhost:1420/prompt.html?ui=prompt` (also `offer`, `starting`,
+`recording`, `notice`, `saved`, `saved&key`, `error`; `prompt&audio` for an
+app set to audio only) and `setup.html` for the first-launch permission setup.
+Settings → About takes `?update=ready|password|downloading|checking|failed|source|never`.
 
 ## Testing desktop call recording (macOS 14.2+)
 
@@ -153,9 +157,10 @@ then one that puts it all together.
 | `latest.json` | what installed apps read to find the update |
 
 Compiling runs without secrets; only the signing steps get them. Each
-platform script also checks its own result (signatures, the package type
-written into the executable, the helpers and the extension in the package)
-before anything is uploaded.
+platform script checks its own result before anything is uploaded. macOS:
+the signatures, the hardened runtime, both architectures and notarization.
+Linux: the helpers, the extension, the ffmpeg dependency and the package type
+in both packages. Windows: the code signatures, when it signs.
 
 A pull request that changes the release (the workflow, these scripts,
 `prepare-sidecars.sh` or `tauri.conf.json`) runs it as a dry run: Windows
@@ -169,8 +174,8 @@ The disk image's window is laid out by dmgbuild from `scripts/dmg/`:
 `background.swift` draws. Change them together, then run
 `swift scripts/dmg/background.swift` and commit the two pictures it writes.
 To build a release on a Mac you also need Python 3.11 or later as
-`python3` (the script sets up dmgbuild on its first run) and `minisign`, and
-no disk image named Offrecord mounted.
+`python3` (the script sets up dmgbuild on its first run), `minisign` and
+`jq`, and no disk image named Offrecord mounted.
 
 ### Setting up releases (once)
 
@@ -332,7 +337,8 @@ same environment variables (on a Mac `APPLE_API_KEY_PATH` points at the
 `release-linux.sh`, or `release-windows.sh` in Git Bash) leaves them in
 `target/release-assets/`. `bash scripts/release-manifest.sh v0.2.0 <folder>`
 then checks the updates gathered in one folder and writes its `latest.json`
-(set `RELEASE_PLATFORMS` to the platforms present).
+(set `RELEASE_PLATFORMS` to the platforms present). Every release script
+needs `jq`; `release-manifest.sh` also needs `minisign`.
 
 ### Testing an update
 
@@ -390,9 +396,9 @@ half and the address with `--config` instead of editing `tauri.conf.json`.
 
 ## Transcribing and searching without the UI
 
-Every provider works on its own: with only an xAI or only an OpenAI key,
-that provider transcribes and writes notes. Anthropic and other language-model
-providers write notes but cannot transcribe.
+Every provider works on its own: with only an xAI, OpenAI or OpenRouter key,
+that provider transcribes and writes notes. Anthropic, Gemini and local models
+write notes but cannot transcribe.
 
 ```bash
 cargo run -p offrecord-cli -- set-key xai          # or openai, anthropic, ...
@@ -402,11 +408,12 @@ cargo run -p offrecord-cli -- transcribe --pending
 cargo run -p offrecord-cli -- search budget
 ```
 
-For development the CLI also reads `XAI_API_KEY`, `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY` (or `OFFRECORD_<PROVIDER>_API_KEY`) when the keychain has
-no key.
+When the keychain has no key, the app and the CLI also read `XAI_API_KEY`,
+`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
+(or `OFFRECORD_<PROVIDER>_API_KEY`), so `bun run dev` started from a shell
+with one of these set uses that key.
 
-Logs of the native host: `~/Library/Application Support/Offrecord/logs/host.log`.
+Logs of the native host: `<app data>/logs/host.log`.
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder while testing.
 
 For `bun run dev:extension` (WXT dev mode) the extension uses the development

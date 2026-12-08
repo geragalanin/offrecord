@@ -19,10 +19,11 @@ export default defineConfig(() => ({
   },
   build: {
     rollupOptions: {
-      // The main window and the floating call prompt.
+      // The main window, the floating call window and the call setup window.
       input: {
         main: resolve(import.meta.dirname, "index.html"),
         prompt: resolve(import.meta.dirname, "prompt.html"),
+        setup: resolve(import.meta.dirname, "setup.html"),
       },
     },
   },

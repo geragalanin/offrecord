@@ -12,9 +12,7 @@ const KEY = ["calls"] as const;
 export function CallPermissions({ restartable = true }: { restartable?: boolean }) {
   const { status, refresh } = useCallsStatus();
   if (!status) return null;
-  return (
-    <PermissionChecklist status={status} refresh={refresh} restartable={restartable} showKey />
-  );
+  return <PermissionChecklist status={status} refresh={refresh} restartable={restartable} />;
 }
 
 function AppRow({

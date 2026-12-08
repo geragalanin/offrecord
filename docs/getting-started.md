@@ -77,19 +77,18 @@ on the Meet page works too.
 No extension needed (macOS 14.2 or later). Keep Offrecord running; closing
 its window keeps it in the menu bar.
 
-0. Allow the permissions once, ahead of time: the setup asks for them, or go
-   to **Settings → Calls → Permissions** (System Audio Recording, Microphone,
-   and Screen Recording for video; restart Offrecord after Screen Recording).
-   Declined one? The button there opens the right page of System Settings.
+0. Allow the permissions once, ahead of time: setup walks you through them
+   (System Audio Recording, Microphone, and Screen Recording for video, which
+   needs a restart of Offrecord). Skipped or declined one? **Settings → Calls
+   → Permissions** shows what is missing and opens the right page of System
+   Settings.
 1. Start or join a call in the Teams app. A small window appears in the
    top-right corner: **Record this Teams call?** It stays until you answer
    it or the call ends.
-2. Click **Record**. If you skipped step 0, the window first shows a short
-   checklist of what to allow and why; each item opens the macOS dialog or
-   the right page of System Settings, and **Start recording** unlocks once
-   the needed ones are ticked. Without Screen Recording the call is recorded
-   as audio. The same list suggests an API key for transcripts (optional:
-   **Add key** opens Settings → API keys, **Later** skips it).
+2. Click **Record**. If you skipped step 0, macOS asks for what is missing
+   now (Screen Recording excepted: that call is recorded as audio). No API
+   key yet? The recording is saved anyway, and the message at the end of the
+   call links to Settings → API keys.
 3. A small indicator shows the recording time; drag it anywhere. Recording
    stops when the call ends, or press **Stop** (also in the menu bar menu).
 

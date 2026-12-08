@@ -1,11 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, Check, Mic, MicOff, Phone, Square, Video, VideoOff, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import {
-  PermissionChecklist,
-  requiredGranted,
-  useCallsStatus,
-} from "../components/PermissionChecklist";
 import { clsx, Spinner } from "../components/ui";
 import {
   type CallAppView,
@@ -270,57 +265,6 @@ function Recording({ ui }: { ui: Extract<CallUi, { mode: "recording" }> }) {
   );
 }
 
-/** Record was pressed but permissions are missing: explain, then start. */
-function PermissionsCard({ ui }: { ui: Extract<CallUi, { mode: "permissions" }> }) {
-  const { status, refresh } = useCallsStatus();
-  const ready = status ? requiredGranted(status) : false;
-  const [starting, setStarting] = useState(false);
-  return (
-    <Card>
-      <div className="flex h-full flex-col px-4 pt-4 pb-3.5">
-        <div className="flex items-start gap-3">
-          <AppIcon app={ui.app} size={32} />
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold leading-5">
-              Before you record {ui.app.short_name}
-            </div>
-            <div className="text-[12px] leading-4 text-fg-muted">
-              macOS asks once for each permission. Nothing is recorded until you press Start.
-            </div>
-          </div>
-          <CloseButton label="Not now" onClick={() => void callsApi.respond("not_now")} />
-        </div>
-        <div className="mt-2 min-h-0 flex-1">
-          {status ? (
-            <PermissionChecklist status={status} refresh={refresh} compact showKey />
-          ) : null}
-        </div>
-        <div className="flex items-center justify-end gap-1.5 pt-2">
-          <button
-            type="button"
-            onClick={() => void callsApi.respond("back")}
-            className="mr-auto px-1 text-[12px] text-fg-subtle hover:text-fg"
-          >
-            Back
-          </button>
-          <button
-            type="button"
-            disabled={!ready || starting}
-            onClick={() => {
-              setStarting(true);
-              void callsApi.respond("record").finally(() => setStarting(false));
-            }}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
-          >
-            <span className="h-2 w-2 rounded-full bg-record" />
-            Start recording
-          </button>
-        </div>
-      </div>
-    </Card>
-  );
-}
-
 function ErrorCard({ ui }: { ui: Extract<CallUi, { mode: "error" }> }) {
   return (
     <Card>
@@ -390,8 +334,6 @@ export function CallWindow({ ui }: { ui: CallUi }) {
           <CloseButton label="Not now" onClick={() => void callsApi.respond("not_now")} />
         </Pill>
       );
-    case "permissions":
-      return <PermissionsCard ui={ui} />;
     case "starting":
       return (
         <Pill>

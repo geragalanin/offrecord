@@ -135,16 +135,17 @@ listed in `offrecord_capture::apps` and work the same way).
    staging watcher finalizes it (tracks/mic + tracks/remote), then the pipeline
    transcribes, summarizes and indexes it.
 
-Permissions are asked ahead of time with one checklist (an onboarding step and
-Settings → Calls): each row explains what the permission is for and opens the
-macOS dialog, the exact System Settings pane, or offers a restart for Screen
-Recording (macOS applies it only after one). If Record is pressed while a
-needed permission is missing, the floating window shows the same checklist
-and starts recording once they are ticked; Screen Recording is optional, a
-call without it is recorded as audio. The checklist also suggests an API key
-for transcription (optional; it opens for that alone only once,
-`calls.key_suggested`), and the end-of-call message says when no key can
-transcribe the recording.
+Permissions are sorted out before the first call, never during one: new users
+get a "Get ready to record calls" step in onboarding, and installs that were
+set up before it get the same steps once in a small setup window at launch
+(`setup.html`, until `calls.setup_done`). It walks through System Audio
+Recording, Microphone, Screen Recording (optional, needs a restart) and an API
+key (optional) one step at a time, each with the macOS dialog or the exact
+System Settings pane. Settings → Calls lists the same statuses for later
+changes. If something was never allowed, pressing Record only triggers the
+usual macOS dialog for it; Screen Recording is never asked mid-call (that call
+is recorded as audio). Without a transcription key, the end-of-call message
+says so and links to Settings → API keys.
 
 The call app's mute state is not read, so the microphone is recorded for the
 whole call (the prompt and Settings say so); **Settings → Calls → Record my

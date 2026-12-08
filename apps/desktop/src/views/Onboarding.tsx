@@ -2,13 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpen } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import {
-  PermissionChecklist,
-  requiredGranted,
-  useCallsStatus,
-} from "../components/PermissionChecklist";
+import { CallSetup } from "../components/CallSetup";
+import { requiredGranted, useCallsStatus } from "../components/PermissionChecklist";
 import { Button, clsx, Notice } from "../components/ui";
 import { type AppInfo, api, errorText } from "../lib/api";
+import { callsApi } from "../lib/calls";
 import { keys } from "../lib/data";
 import { ApiKeys, ExtensionGuide } from "./Settings";
 
@@ -59,10 +57,15 @@ function Shell({
   );
 }
 
-/** Permissions for recording calls in desktop apps, asked ahead of the first call. */
+/** Permissions for recording calls in desktop apps, sorted out before the first call. */
 function CallsStep({ onNext }: { onNext: () => void }) {
   const { status, refresh } = useCallsStatus();
   const ready = status ? requiredGranted(status) : false;
+  const next = () => {
+    // Don't show the separate setup window later: this was it.
+    void callsApi.setupDone().catch(() => undefined);
+    onNext();
+  };
   // Not on this Mac (other platforms, older macOS): nothing to allow.
   const unsupported = Boolean(status?.unsupported);
   useEffect(() => {
@@ -72,21 +75,15 @@ function CallsStep({ onNext }: { onNext: () => void }) {
   return (
     <Shell
       step="calls"
-      title="Record calls from desktop apps"
-      description="When a call starts in Microsoft Teams, Zoom, Webex or Slack, Offrecord offers to record it. Allow these now so macOS doesn't interrupt your first call. Each one is asked once."
+      title="Get ready to record calls"
+      description="When a call starts in Microsoft Teams, Zoom, Webex or Slack, Offrecord offers to record it. macOS needs your OK for a few things first: better now than in the middle of a call."
       footer={
-        <Button variant={ready ? "primary" : "secondary"} onClick={onNext}>
+        <Button variant={ready ? "primary" : "secondary"} onClick={next}>
           {ready ? "Continue" : "Skip for now"}
         </Button>
       }
     >
-      {status ? (
-        <PermissionChecklist status={status} refresh={refresh} restartable={false} />
-      ) : null}
-      <p className="mt-3 text-[12px] text-fg-muted">
-        Video needs a restart of Offrecord after you allow Screen Recording; it starts working the
-        next time Offrecord opens. Everything here can be changed later in Settings → Calls.
-      </p>
+      {status ? <CallSetup status={status} refresh={refresh} showKey={false} /> : null}
     </Shell>
   );
 }

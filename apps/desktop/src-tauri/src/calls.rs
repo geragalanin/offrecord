@@ -62,13 +62,6 @@ pub enum CallUi {
     Offer {
         app: AppView,
     },
-    /// Record was pressed but macOS permissions are missing: a checklist
-    /// explains each one; recording starts from there once allowed.
-    Permissions {
-        app: AppView,
-        /// Checklist rows shown (sizes the window).
-        rows: u8,
-    },
     /// Asking for permissions and starting the capture.
     Starting {
         app: AppView,
@@ -104,7 +97,6 @@ impl CallUi {
         match self {
             Self::Hidden => None,
             Self::Prompt { .. } | Self::Error { .. } => Some((360.0, 128.0)),
-            Self::Permissions { rows, .. } => Some((380.0, 140.0 + 64.0 * f64::from(*rows))),
             Self::Saved {
                 needs_key: true, ..
             } => Some((380.0, 48.0)),
@@ -327,17 +319,87 @@ fn transcription(inner: &mut Inner, config: &Config) -> Option<&'static str> {
     name
 }
 
-/// Whether a permission a recording needs is missing (System Audio
-/// Recording, and the microphone if it is recorded). Statuses macOS does not
-/// let us read count as fine: it asks when recording starts.
-fn missing_required(config: &Config) -> bool {
+/// Whether the first-launch setup still has something to allow: System
+/// Audio Recording, the microphone (if recorded) and Screen Recording (if
+/// video is on). Statuses macOS does not let us read count as fine.
+fn setup_needed(config: &Config) -> bool {
     let ok = |kind| {
         matches!(
             offrecord_capture::permission(kind),
             Permission::Granted | Permission::Unknown | Permission::Unsupported
         )
     };
-    !ok(PermissionKind::SystemAudio) || (config.calls.record_mic && !ok(PermissionKind::Microphone))
+    !ok(PermissionKind::SystemAudio)
+        || (config.calls.record_mic && !ok(PermissionKind::Microphone))
+        || (config.calls.record_video && !ok(PermissionKind::ScreenRecording))
+}
+
+pub const SETUP_WINDOW: &str = "call-setup";
+
+/// The first-launch window that walks through the permissions, so they are
+/// sorted out before the first call instead of during it.
+fn open_setup(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(SETUP_WINDOW) {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let builder =
+        WebviewWindowBuilder::new(app, SETUP_WINDOW, WebviewUrl::App("setup.html".into()))
+            .title("Set up call recording")
+            .inner_size(520.0, 660.0)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .center()
+            .focused(true);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    match builder.build() {
+        Ok(w) => {
+            // Closing it counts as "Set up later". (A restart for Screen
+            // Recording destroys it without a close request: it comes back.)
+            let handle = app.clone();
+            w.on_window_event(move |event| {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    mark_setup_done(&handle.state::<AppState>());
+                }
+            });
+            let _ = w.set_focus();
+        }
+        Err(e) => tracing::error!("setup window: {e}"),
+    }
+}
+
+/// Opens the setup once for installs that finished onboarding before it
+/// existed (new users get the same steps in onboarding).
+fn maybe_open_setup(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let config = state.config();
+    if config.calls.setup_done
+        || !config.calls.detect
+        || state.library().is_none()
+        || offrecord_capture::support().is_err()
+    {
+        return;
+    }
+    if setup_needed(&config) {
+        open_setup(app);
+    } else {
+        mark_setup_done(&state);
+    }
+}
+
+fn mark_setup_done(state: &AppState) {
+    let mut config = state.config.write().expect("config lock");
+    if !config.calls.setup_done {
+        config.calls.setup_done = true;
+        if let Err(e) = config.save() {
+            tracing::warn!("saving config: {e}");
+        }
+    }
 }
 
 /// Asks for a permission if macOS has not asked yet; waits for the answer.
@@ -479,30 +541,6 @@ fn begin_recording(
     mut inner: std::sync::MutexGuard<'_, Inner>,
     call_app: &'static CallApp,
 ) {
-    // Explain missing permissions first instead of firing macOS dialogs, and
-    // suggest an API key for transcripts (once; it is optional).
-    let state = app.state::<AppState>();
-    let config = state.config();
-    if inner.detector.phase(call_app.id).is_some() {
-        let suggest_key = config.auto_transcribe
-            && !config.calls.key_suggested
-            && transcription(&mut inner, &config).is_none();
-        if missing_required(&config) || suggest_key {
-            if suggest_key {
-                let mut c = state.config.write().expect("config lock");
-                c.calls.key_suggested = true;
-                if let Err(e) = c.save() {
-                    tracing::warn!("saving config: {e}");
-                }
-            }
-            let view = app_view(&mut inner, call_app);
-            let rows = 2 + u8::from(config.calls.record_mic) + u8::from(config.calls.record_video);
-            inner.ui = CallUi::Permissions { app: view, rows };
-            inner.hide_at = None;
-            present(app, &mut inner);
-            return;
-        }
-    }
     if inner.detector.record(call_app.id).is_none() {
         if matches!(inner.ui, CallUi::Prompt { .. } | CallUi::Offer { .. }) {
             inner.ui = CallUi::Hidden;
@@ -565,6 +603,10 @@ fn tick(app: &AppHandle, tick_no: u64) {
     let config = state.config();
     let using_mic = offrecord_capture::apps_using_mic();
 
+    if tick_no == 2 {
+        maybe_open_setup(app);
+    }
+
     let mut inner = calls.lock();
     let busy = other_recording(&inner);
     let actions = inner.detector.observe(Observation {
@@ -602,7 +644,7 @@ fn tick(app: &AppHandle, tick_no: u64) {
                 present(app, &mut inner);
             }
             Action::HidePrompt(id) => {
-                if matches!(&inner.ui, CallUi::Prompt { app, .. } | CallUi::Offer { app } | CallUi::Permissions { app, .. } if app.id == id)
+                if matches!(&inner.ui, CallUi::Prompt { app, .. } | CallUi::Offer { app } if app.id == id)
                 {
                     inner.ui = CallUi::Hidden;
                     present(app, &mut inner);
@@ -709,8 +751,6 @@ pub enum Answer {
     Record,
     NotNow,
     DontAsk,
-    /// From the permission checklist back to the prompt.
-    Back,
 }
 
 /// The user's answer in the prompt.
@@ -718,10 +758,7 @@ pub enum Answer {
 pub fn call_respond(app: AppHandle, answer: Answer) {
     let calls = app.state::<Calls>();
     let mut inner = calls.lock();
-    let (CallUi::Prompt { app: view, .. }
-    | CallUi::Offer { app: view }
-    | CallUi::Permissions { app: view, .. }) = &inner.ui
-    else {
+    let (CallUi::Prompt { app: view, .. } | CallUi::Offer { app: view }) = &inner.ui else {
         return;
     };
     let id = view.id;
@@ -731,17 +768,6 @@ pub fn call_respond(app: AppHandle, answer: Answer) {
     match answer {
         Answer::Record => {
             begin_recording(&app, inner, call_app);
-        }
-        Answer::Back => {
-            let view = app_view(&mut inner, call_app);
-            let config = app.state::<AppState>().config();
-            inner.ui = CallUi::Prompt {
-                app: view,
-                shown_at_ms: now_ms(),
-                expires_at_ms: None,
-                record_mic: config.calls.record_mic,
-            };
-            present(&app, &mut inner);
         }
         Answer::NotNow | Answer::DontAsk => {
             inner.detector.dismiss(id);
@@ -918,6 +944,15 @@ pub async fn calls_request_permission(kind: PermissionKind) -> Permission {
     tauri::async_runtime::spawn_blocking(move || ensure(kind))
         .await
         .unwrap_or(Permission::Unknown)
+}
+
+/// The first-launch setup was finished or put off: don't show it again.
+#[tauri::command(async)]
+pub fn calls_setup_done(app: AppHandle) {
+    mark_setup_done(&app.state::<AppState>());
+    if let Some(w) = app.get_webview_window(SETUP_WINDOW) {
+        let _ = w.close();
+    }
 }
 
 /// Shows the main window at a Settings section (e.g. `keys` from the call

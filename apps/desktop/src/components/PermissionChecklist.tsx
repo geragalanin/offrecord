@@ -1,4 +1,4 @@
-import { AlertCircle, Check, ExternalLink, KeyRound, Minus, RotateCw } from "lucide-react";
+import { AlertCircle, Check, ExternalLink, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { errorText } from "../lib/api";
 import { type CallsStatus, callsApi, type Permission, type PermissionKind } from "../lib/calls";
@@ -35,6 +35,10 @@ const ITEMS: Item[] = [
 ];
 
 /** Granted, or nothing macOS lets us check (it asks when first needed). */
+export function permissionOk(p: Permission): boolean {
+  return ok(p);
+}
+
 function ok(p: Permission): boolean {
   return p === "granted" || p === "unknown" || p === "unsupported";
 }
@@ -65,7 +69,7 @@ export function useCallsStatus(intervalMs = 1_000) {
   return { status, refresh };
 }
 
-function Mark({ state }: { state: "done" | "todo" | "declined" | "skipped" }) {
+function Mark({ state }: { state: "done" | "todo" | "declined" }) {
   if (state === "done") {
     return (
       <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-success text-white">
@@ -80,56 +84,8 @@ function Mark({ state }: { state: "done" | "todo" | "declined" | "skipped" }) {
       </span>
     );
   }
-  if (state === "skipped") {
-    return (
-      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-[1.5px] border-border-strong text-fg-subtle">
-        <Minus className="h-3 w-3" strokeWidth={2.5} />
-      </span>
-    );
-  }
   return (
     <span className="block h-5 w-5 shrink-0 rounded-full border-[1.5px] border-border-strong" />
-  );
-}
-
-/**
- * Optional: an API key so recordings get transcripts. The call window can't
- * take typing, so "Add key" opens Offrecord at Settings → API keys.
- */
-function KeyRow({ provider, compact }: { provider: string | null; compact: boolean }) {
-  const [skipped, setSkipped] = useState(false);
-  const done = provider !== null;
-  return (
-    <li className={clsx("flex items-start gap-3", compact ? "py-2" : "py-3")}>
-      <span className="flex shrink-0 pt-0.5">
-        <Mark state={done ? "done" : skipped ? "skipped" : "todo"} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-1.5 text-[13px] font-medium leading-5">
-          <span className="truncate">Transcripts</span>
-          <span className="shrink-0 text-[11px] font-normal text-fg-subtle">optional</span>
-        </div>
-        <div className="text-[12px] leading-4 text-fg-muted">
-          {done
-            ? `Recordings are transcribed with ${provider}.`
-            : skipped
-              ? "Skipped. Add a key anytime in Settings → API keys."
-              : "For transcription: an xAI or OpenAI API key. You can add it later."}
-        </div>
-      </div>
-      {done ? null : (
-        <div className="flex shrink-0 items-center gap-1">
-          {skipped ? null : (
-            <Button size="sm" variant="ghost" onClick={() => setSkipped(true)}>
-              Later
-            </Button>
-          )}
-          <Button size="sm" onClick={() => void callsApi.openApp("keys")}>
-            <KeyRound className="h-3 w-3" /> Add key
-          </Button>
-        </div>
-      )}
-    </li>
   );
 }
 
@@ -238,14 +194,11 @@ export function PermissionChecklist({
   refresh,
   restartable = true,
   compact = false,
-  showKey = false,
 }: {
   status: CallsStatus;
   refresh: () => void;
   restartable?: boolean;
   compact?: boolean;
-  /** Also suggest an API key for transcripts (optional). */
-  showKey?: boolean;
 }) {
   const required = requiredKinds(status);
   const items = ITEMS.filter(
@@ -271,7 +224,6 @@ export function PermissionChecklist({
           onChanged={refresh}
         />
       ))}
-      {showKey ? <KeyRow provider={status.transcription} compact={compact} /> : null}
     </ul>
   );
 }

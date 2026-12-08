@@ -26,7 +26,6 @@ export type CallUi =
       record_mic: boolean;
     }
   | { mode: "offer"; app: CallAppView }
-  | { mode: "permissions"; app: CallAppView; rows: number }
   | { mode: "starting"; app: CallAppView }
   | {
       mode: "recording";
@@ -87,8 +86,7 @@ export type CallsPatch = Partial<{
 
 export const callsApi = {
   uiState: () => invoke<CallUi>("call_ui_state"),
-  respond: (answer: "record" | "not_now" | "dont_ask" | "back") =>
-    invoke<void>("call_respond", { answer }),
+  respond: (answer: "record" | "not_now" | "dont_ask") => invoke<void>("call_respond", { answer }),
   record: (id: string) => invoke<void>("call_record", { id }),
   stop: () => invoke<void>("call_stop"),
   close: () => invoke<void>("call_close"),
@@ -98,6 +96,8 @@ export const callsApi = {
     invoke<Permission>("calls_request_permission", { kind }),
   openSettings: (kind: PermissionKind) => invoke<void>("calls_open_settings", { kind }),
   restart: () => invoke<void>("calls_restart"),
+  /** The first-launch setup was finished or put off (closes its window). */
+  setupDone: () => invoke<void>("calls_setup_done"),
   /** Shows the main window at a Settings section ("keys"...). */
   openApp: (section: string) => invoke<void>("calls_open_app", { section }),
 };

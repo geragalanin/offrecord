@@ -91,9 +91,9 @@ pub struct CallsConfig {
     /// Shrink an unanswered prompt to a small pill after 20 s. Off: the
     /// prompt stays until the user answers or the call ends.
     pub shrink_prompt: bool,
-    /// The pre-recording checklist already suggested adding an API key for
-    /// transcription (it opens for that only once).
-    pub key_suggested: bool,
+    /// The first-launch permission setup was finished or put off (it is
+    /// shown once; Settings → Calls has the same items).
+    pub setup_done: bool,
 }
 
 impl Default for CallsConfig {
@@ -104,7 +104,7 @@ impl Default for CallsConfig {
             record_mic: true,
             record_video: true,
             shrink_prompt: false,
-            key_suggested: false,
+            setup_done: false,
         }
     }
 }

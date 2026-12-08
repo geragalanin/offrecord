@@ -161,6 +161,7 @@ pub fn run() {
             calls::calls_open_settings,
             calls::calls_restart,
             calls::calls_open_app,
+            calls::calls_setup_done,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Offrecord");

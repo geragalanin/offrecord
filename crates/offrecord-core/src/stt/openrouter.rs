@@ -1,7 +1,13 @@
-//! OpenRouter speech-to-text: `POST /api/v1/audio/transcriptions`, the
-//! OpenAI-style multipart form, routed to the model's own provider
-//! (ElevenLabs Scribe, Deepgram Nova, NVIDIA Nemotron...). With `diarize`
-//! every word carries a speaker label.
+//! OpenRouter speech-to-text: `POST /api/v1/audio/transcriptions` with a
+//! JSON body (base64 audio), routed to the model's own provider (ElevenLabs
+//! Scribe v2...). With diarization every word carries a speaker
+//! label.
+//!
+//! Diarization is asked for twice: the top-level `diarize` flag (ElevenLabs
+//! honours it) and the provider's own option under `provider.options`. Only
+//! the JSON body can carry `provider`; the multipart form cannot. Deepgram
+//! Nova-3 answered with one speaker for two clearly different voices either
+//! way, so only Scribe v2 counts as labeling speakers here.
 //!
 //! Upstream providers give up after 60 s per request, so audio goes in
 //! parts of a few minutes (see [`Client::max_duration_ms`]); the pipeline
@@ -11,18 +17,16 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{SpeakerIds, SttError, SttRequest, SttResult, audio_part, error_message, secs_to_ms};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde_json::json;
+
+use super::{SpeakerIds, SttError, SttRequest, SttResult, error_message, secs_to_ms};
 use crate::transcript::{Segment, SpeakerWord, segments_from_words};
 
-/// Models that label speakers (OpenRouter's catalog lists `diarize` for
-/// them). Others are used without speaker labels.
-const DIARIZING: &[&str] = &[
-    "elevenlabs/scribe-v2",
-    "deepgram/nova-3",
-    "nvidia/nemotron-3.5-transcribe",
-    "microsoft/mai-transcribe-2.5",
-    "microsoft/mai-transcribe-2",
-];
+/// Models that label speakers, each with the option its provider reads
+/// (`provider.options`). Others are used without speaker labels.
+const DIARIZING: &[(&str, &str)] = &[("elevenlabs/scribe-v2", "elevenlabs")];
 
 /// Longest audio per request. Providers answer in a fraction of real time,
 /// but OpenRouter stops waiting after 60 s.
@@ -97,7 +101,15 @@ impl Client {
     }
 
     pub fn diarizes(&self) -> bool {
-        DIARIZING.contains(&self.model.as_str())
+        self.provider_slug().is_some()
+    }
+
+    /// The provider of a speaker-labeling model, for its options.
+    fn provider_slug(&self) -> Option<&'static str> {
+        DIARIZING
+            .iter()
+            .find(|(model, _)| *model == self.model)
+            .map(|(_, slug)| *slug)
     }
 
     pub fn max_duration_ms(&self) -> Option<u64> {
@@ -105,26 +117,30 @@ impl Client {
     }
 
     pub async fn transcribe(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
-        let mut form = reqwest::multipart::Form::new()
-            .text("model", self.model.clone())
-            .text("response_format", "verbose_json");
-        if req.diarize && self.diarizes() {
-            // Labels every word with its speaker (and adds word timings).
-            form = form.text("diarize", "true");
+        let bytes = tokio::fs::read(audio).await?;
+        let format = audio
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| if e == "opus" { "ogg" } else { e })
+            .unwrap_or("ogg");
+        let mut body = json!({
+            "model": self.model,
+            "input_audio": { "data": BASE64.encode(&bytes), "format": format },
+            "response_format": "verbose_json",
+        });
+        if let Some(slug) = self.provider_slug().filter(|_| req.diarize) {
+            body["diarize"] = json!(true);
+            body["provider"] = json!({ "options": { slug: { "diarize": true } } });
         }
         if let Some(lang) = req.language.as_deref() {
-            form = form.text(
-                "language",
-                lang.split('-').next().unwrap_or(lang).to_string(),
-            );
+            body["language"] = json!(lang.split('-').next().unwrap_or(lang));
         }
-        form = form.part("file", audio_part(audio).await?);
 
         let resp = self
             .http
             .post(format!("{}/audio/transcriptions", self.base_url))
             .bearer_auth(&self.api_key)
-            .multipart(form)
+            .json(&body)
             .send()
             .await?;
         let status = resp.status();
@@ -202,7 +218,7 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{body_string_contains, header, method, path};
+    use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
@@ -270,9 +286,13 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/audio/transcriptions"))
             .and(header("authorization", "Bearer k"))
-            .and(body_string_contains("elevenlabs/scribe-v2"))
-            .and(body_string_contains("name=\"diarize\""))
-            .and(body_string_contains("verbose_json"))
+            .and(body_partial_json(serde_json::json!({
+                "model": "elevenlabs/scribe-v2",
+                "response_format": "verbose_json",
+                "diarize": true,
+                "provider": {"options": {"elevenlabs": {"diarize": true}}},
+                "input_audio": {"data": "T2dnUw==", "format": "ogg"}
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "words": [{"word": "Hi", "start": 0.0, "end": 0.5, "speaker": 0}]
             })))
@@ -312,7 +332,7 @@ mod tests {
             reqwest::Client::new(),
             &server.uri(),
             "k",
-            "deepgram/nova-3",
+            "openai/whisper-large-v3-turbo",
         );
         let err = client
             .transcribe(&audio, &SttRequest::default())

@@ -113,12 +113,10 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec {
         id: "openrouter",
         name: "OpenRouter",
-        // Fast models that label speakers; Scribe handles 90+ languages.
-        stt_models: &[
-            "elevenlabs/scribe-v2",
-            "deepgram/nova-3",
-            "nvidia/nemotron-3.5-transcribe",
-        ],
+        // Fast, labels speakers, 90+ languages. Deepgram Nova-3 returned one
+        // speaker for two clearly different voices through OpenRouter, and
+        // NVIDIA Nemotron diarizes on only one of its endpoints.
+        stt_models: &["elevenlabs/scribe-v2"],
         // Scribe v2's price; the others are within a few cents per hour.
         stt_usd_per_hour: Some(0.22),
         llm_models: &["openrouter/auto"],

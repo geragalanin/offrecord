@@ -316,14 +316,19 @@ ordered list of candidates (`offrecord_core::providers`):
 - **Auto**: the best provider the user has a key for, then the rest
   (transcription: xAI, OpenAI, OpenRouter; notes: Anthropic, OpenAI, xAI,
   Gemini, OpenRouter).
-
-OpenRouter transcribes through its `/audio/transcriptions` endpoint (the
-OpenAI-style multipart form plus `diarize`), with models that label speakers:
-ElevenLabs Scribe v2 (default), Deepgram Nova-3, NVIDIA Nemotron 3.5. They
-answer in a fraction of real time, so it is the fast choice for long calls
-with speakers; OpenAI's speaker-labeling model is the slow one.
 - **Explicit** provider and model: tried first; the others follow unless the
   user turned fallback off.
+
+OpenRouter transcribes through its `/audio/transcriptions` endpoint with a
+JSON body (base64 audio, `diarize`, and the provider's own option under
+`provider.options`; the multipart form cannot carry `provider`). Its
+speaker-labeling model is ElevenLabs Scribe v2: it answers in a fraction of
+real time, so it is the fast choice for long calls with speakers; OpenAI's
+speaker-labeling model is the slow one. Deepgram Nova-3 is listed as
+diarizing too but returned one speaker for two clearly different voices
+through OpenRouter, and NVIDIA Nemotron diarizes on only one of its
+endpoints, so neither is offered; any other model id can still be typed in,
+and is then used without speaker labels (split tracks for recordings).
 
 A candidate that fails with a key, balance, quota, outage, refusal or
 malformed-answer error hands over to the next one. The provider that did the

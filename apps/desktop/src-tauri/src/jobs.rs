@@ -155,13 +155,13 @@ async fn run(app: &AppHandle, job: Job) {
         Job::Summarize { id, dir, template } => {
             mark_running(app, &state, &id, &dir, |m| &mut m.stages.summarize);
             let config = state.config();
-            match summarize_meeting(&dir, &config, template.as_deref()).await {
-                Ok((_, record)) => {
-                    if let Err(e) = usage::append(&[record]) {
-                        tracing::warn!("usage log: {e}");
-                    }
-                }
-                Err(e) => tracing::warn!(meeting = %id, "notes failed: {e}"),
+            // Every paid request counts, also when no notes came out.
+            let (result, records) = summarize_meeting(&dir, &config, template.as_deref()).await;
+            if let Err(e) = usage::append(&records) {
+                tracing::warn!("usage log: {e}");
+            }
+            if let Err(e) = result {
+                tracing::warn!(meeting = %id, "notes failed: {e}");
             }
             state.busy.lock().expect("lock").remove(&id);
             state.reindex(&dir);

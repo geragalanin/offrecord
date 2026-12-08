@@ -39,10 +39,9 @@ pub enum NotesError {
     Shape(String),
     #[error("every notes provider failed: {0}")]
     AllFailed(String),
-    /// The model answered with every field empty, twice; the answers were
-    /// still paid for.
+    /// The model answered with every field empty, twice.
     #[error("the model returned empty notes")]
-    Empty(TokenUsage),
+    Empty,
 }
 
 impl NotesError {
@@ -50,7 +49,7 @@ impl NotesError {
     pub fn should_failover(&self) -> bool {
         match self {
             Self::Llm(e) => e.should_failover(),
-            Self::Shape(_) | Self::Secrets(_) | Self::Empty(_) => true,
+            Self::Shape(_) | Self::Secrets(_) | Self::Empty => true,
             _ => false,
         }
     }
@@ -324,39 +323,41 @@ async fn run(
     let last = candidates.len() - 1;
     let mut outcome = None;
     for (i, resolved) in candidates.into_iter().enumerate() {
-        let run = async {
+        // Every answer that came back is paid for, whatever happens next (an
+        // empty answer, one that is not notes, a failed second request), so
+        // what was spent is kept apart from the outcome.
+        let mut spent = TokenUsage::default();
+        let result = async {
             let key = secrets::get_api_key(resolved.provider.id)
                 .map_err(|e| NotesError::Secrets(e.to_string()))?;
             let client = LlmClient::new(&resolved, key)?;
             // Models now and then answer with every field empty: ask again
-            // once, then let the next provider try. Both answers are paid
-            // for, so both count.
-            let mut spent = TokenUsage::default();
+            // once, then let the next provider try.
             for attempt in 1..=2 {
                 let resp = client.complete_json(&req).await?;
                 spent = spent.plus(&resp.usage);
                 let notes: Notes = serde_json::from_value(resp.value)
                     .map_err(|e| NotesError::Shape(e.to_string()))?;
                 if !notes.is_empty() {
-                    return Ok::<_, NotesError>((notes, resp.model, spent));
+                    return Ok::<_, NotesError>((notes, resp.model));
                 }
                 tracing::warn!(attempt, "the model returned empty notes");
             }
-            Err(NotesError::Empty(spent))
-        };
-        let result = run.await;
-        if let Err(NotesError::Empty(spent)) = &result {
+            Err(NotesError::Empty)
+        }
+        .await;
+        if result.is_err() && spent != TokenUsage::default() {
             usage.push(notes_usage(
                 resolved.provider.id,
                 &resolved.model,
                 meeting,
                 &meeting.title,
-                spent,
+                &spent,
             ));
         }
         match result {
-            Ok(r) => {
-                outcome = Some((resolved, r));
+            Ok((notes, served_by)) => {
+                outcome = Some((resolved, (notes, served_by, spent)));
                 break;
             }
             Err(e) if i < last && e.should_failover() => {

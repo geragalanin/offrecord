@@ -298,3 +298,54 @@ async fn empty_notes_that_never_fill_in_still_count() {
     assert_eq!(m.stages.summarize.status, StageStatus::Failed);
     assert_eq!(m.usage.len(), 1);
 }
+
+#[tokio::test]
+async fn answers_that_are_not_notes_still_count() {
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "gpt-6.2-sol",
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 30},
+            "choices": [{"finish_reason": "stop", "message": {"content": json!({
+                "summary": "not the notes shape"
+            }).to_string()}}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    std::fs::create_dir_all(&dir).unwrap();
+    Meeting::new("Imported call", Source::Imported, Utc::now())
+        .save(&dir)
+        .unwrap();
+    offrecord_core::transcript::Transcript {
+        schema_version: offrecord_core::transcript::SCHEMA_VERSION,
+        language: None,
+        provider: "openai".into(),
+        model: "m".into(),
+        segments: vec![offrecord_core::transcript::Segment {
+            start_ms: 0,
+            end_ms: 2_000,
+            speaker: Some("s1".into()),
+            text: "We ship on Friday.".into(),
+            words: vec![],
+        }],
+    }
+    .save(&dir)
+    .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.summary.provider = Some("openai".into());
+    cfg.summary.fallback = false;
+    cfg.endpoints.insert("openai".into(), server.uri());
+    let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
+    assert!(notes.unwrap_err().to_string().contains("expected shape"));
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].input_tokens, Some(1000));
+    assert_eq!(Meeting::load(&dir).unwrap().usage.len(), 1);
+}

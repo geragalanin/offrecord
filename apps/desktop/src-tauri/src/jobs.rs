@@ -175,6 +175,7 @@ pub fn spawn_staging_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3));
         let mut last_recording = false;
+        let mut last_seen: Vec<(String, SessionState)> = Vec::new();
         loop {
             tick.tick().await;
             let state = app.state::<AppState>();
@@ -185,6 +186,12 @@ pub fn spawn_staging_watcher(app: AppHandle) {
             if recording != last_recording {
                 last_recording = recording;
                 crate::tray::set_recording(&app, recording);
+            }
+            // The library shows staged sessions as cards until they are
+            // saved, so it hears about every change.
+            let seen: Vec<_> = sessions.iter().map(|s| (s.id.clone(), s.state)).collect();
+            if seen != last_seen {
+                last_seen = seen;
                 notify(&app, None);
             }
             if state.library().is_none() {

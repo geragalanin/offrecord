@@ -1,5 +1,6 @@
 import "./style.css";
 import { h } from "@/lib/dom";
+import { type IconName, icon } from "@/lib/icons";
 import { formatDuration, LANGUAGES } from "@/lib/media";
 import {
   type BackgroundRequest,
@@ -46,18 +47,27 @@ function recordingCard(): HTMLElement {
         ? "Saving…"
         : "Starting…";
   return h(
-    "div",
-    { class: "card" },
+    "section",
+    { class: "start" },
     h(
       "div",
-      { class: "recording" },
-      h("span", { class: "rec-dot" }),
-      label,
-      state.status === "recording" ? h("span", { class: "timer" }, elapsed) : null,
+      { class: "settings" },
+      h(
+        "div",
+        { class: "row recording" },
+        h("span", { class: `rec-dot${state.status === "recording" ? " live" : ""}` }),
+        h("span", { class: "row-text" }, h("span", { class: "row-label" }, label)),
+        state.status === "recording" ? h("span", { class: "timer" }, elapsed) : null,
+      ),
+      state.micCaptured === false
+        ? h(
+            "div",
+            { class: "row" },
+            icon("mic-off"),
+            h("span", { class: "row-hint" }, "Your microphone is not part of this recording."),
+          )
+        : null,
     ),
-    state.micCaptured === false
-      ? h("div", { class: "muted" }, "Your microphone is not part of this recording.")
-      : null,
     h(
       "button",
       {
@@ -66,6 +76,7 @@ function recordingCard(): HTMLElement {
         disabled: state.status !== "recording",
         onclick: () => void send({ type: "stop", reason: "user" }),
       },
+      h("span", { class: "stop-glyph" }),
       "Stop recording",
     ),
   );
@@ -84,76 +95,97 @@ async function start(): Promise<void> {
 
 function startCard(): HTMLElement {
   const platform = platformForUrl(tab?.url);
-  const segment = (mode: RecordOptions["mode"], label: string) =>
+  const segment = (mode: RecordOptions["mode"], glyph: IconName, label: string) =>
     h(
       "button",
       {
         class: `segment${options.mode === mode ? " active" : ""}`,
         type: "button",
+        "aria-pressed": String(options.mode === mode),
         onclick: () => {
           options = { ...options, mode };
           modeChosen = true;
           render();
         },
       },
+      icon(glyph),
       label,
     );
   const canStart = Boolean(host?.ok && host.libraryConfigured) && !busy;
   return h(
-    "div",
-    { class: "card" },
+    "section",
+    { class: "start" },
     h(
-      "div",
-      { class: "muted" },
+      "p",
+      { class: "intro" },
       platform ? `Record this ${platform.name} call.` : "Record the audio and video of this tab.",
     ),
     h(
       "div",
-      { class: "segments" },
-      segment("video", "Video + audio"),
-      segment("audio", "Audio only"),
+      { class: "segments", role: "group", "aria-label": "What to record" },
+      segment("video", "video", "Video + audio"),
+      segment("audio", "audio-lines", "Audio only"),
     ),
     h(
-      "label",
-      { class: "check" },
-      h("input", {
-        type: "checkbox",
-        checked: options.mic,
-        onchange: (e) => {
-          options = { ...options, mic: (e.target as HTMLInputElement).checked };
-        },
-      }),
-      "Include my microphone",
-    ),
-    options.mic
-      ? h(
-          "div",
-          { class: "hint" },
-          platform
-            ? `Recorded only while you're unmuted in ${platform.short}.`
-            : "Recorded the whole time: Offrecord can't see this site's mute button.",
-        )
-      : null,
-    h(
-      "label",
-      { class: "field" },
-      "Language",
+      "div",
+      { class: "settings" },
       h(
-        "select",
-        {
+        "label",
+        { class: "row" },
+        icon("mic"),
+        h(
+          "span",
+          { class: "row-text" },
+          h("span", { class: "row-label" }, "Include my microphone"),
+          options.mic
+            ? h(
+                "span",
+                { class: "row-hint" },
+                platform
+                  ? `Recorded only while you're unmuted in ${platform.short}.`
+                  : "Recorded the whole time: Offrecord can't see this site's mute button.",
+              )
+            : null,
+        ),
+        h("input", {
+          class: "switch",
+          type: "checkbox",
+          role: "switch",
+          checked: options.mic,
           onchange: (e) => {
-            const v = (e.target as HTMLSelectElement).value;
-            options = { ...options, language: v === "auto" ? null : v };
+            options = { ...options, mic: (e.target as HTMLInputElement).checked };
+            render();
           },
-        },
-        ...LANGUAGES.map(([code, label]) =>
-          h("option", { value: code, selected: (options.language ?? "auto") === code }, label),
+        }),
+      ),
+      h(
+        "label",
+        { class: "row" },
+        icon("languages"),
+        h("span", { class: "row-text" }, h("span", { class: "row-label" }, "Language")),
+        h(
+          "span",
+          { class: "select" },
+          h(
+            "select",
+            {
+              onchange: (e) => {
+                const v = (e.target as HTMLSelectElement).value;
+                options = { ...options, language: v === "auto" ? null : v };
+              },
+            },
+            ...LANGUAGES.map(([code, label]) =>
+              h("option", { value: code, selected: (options.language ?? "auto") === code }, label),
+            ),
+          ),
+          icon("chevron-down"),
         ),
       ),
     ),
     h(
       "button",
       { class: "primary", type: "button", disabled: !canStart, onclick: () => void start() },
+      h("span", { class: "rec-dot" }),
       busy ? "Starting…" : "Start recording",
     ),
   );
@@ -227,7 +259,11 @@ async function init(): Promise<void> {
     options = { ...options, mode: defaultMode(host, service, options.mode) };
   }
   render();
-  setInterval(render, 1000);
+  // Only the timer needs ticking; re-rendering an idle popup would close an
+  // open language list every second.
+  setInterval(() => {
+    if (state.status === "recording") render();
+  }, 1000);
 }
 
 void init();

@@ -3,6 +3,7 @@
 :host {
   --or-bg: #ffffff;
   --or-surface: #f4f4f5;
+  --or-raised: #ffffff;
   --or-border: #e4e4e7;
   --or-fg: #18181b;
   --or-fg-muted: #52525b;
@@ -20,6 +21,7 @@
   :root {
     --or-bg: #18181b;
     --or-surface: #232326;
+    --or-raised: #333338;
     --or-border: #3a3a3f;
     --or-fg: #ededed;
     --or-fg-muted: #a1a1aa;

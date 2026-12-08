@@ -121,7 +121,10 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     assert!(info.failed[0].error.contains("Insufficient balance"));
 
     // Auto: Claude first (out of balance), then OpenAI.
-    let (notes, notes_usage) = summarize_meeting(&dir, &cfg, None).await.unwrap();
+    let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
+    let notes = notes.unwrap();
+    assert_eq!(records.len(), 1);
+    let notes_usage = records[0].clone();
     assert_eq!(notes.title, "Release planning");
     assert_eq!(notes_usage.provider, "openai");
     assert_eq!(notes_usage.input_tokens, Some(1200));
@@ -234,9 +237,64 @@ async fn empty_notes_are_asked_for_again() {
     let mut cfg = Config::default();
     cfg.summary.provider = Some("openai".into());
     cfg.endpoints.insert("openai".into(), server.uri());
-    let (notes, usage) = summarize_meeting(&dir, &cfg, None).await.unwrap();
-    assert_eq!(notes.title, "Release planning");
+    let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
+    assert_eq!(notes.unwrap().title, "Release planning");
     // Both answers were paid for.
-    assert_eq!(usage.input_tokens, Some(2000));
-    assert_eq!(usage.output_tokens, Some(60));
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].input_tokens, Some(2000));
+    assert_eq!(records[0].output_tokens, Some(60));
+}
+
+#[tokio::test]
+async fn empty_notes_that_never_fill_in_still_count() {
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "gpt-6.2-sol",
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 30},
+            "choices": [{"finish_reason": "stop", "message": {"content": json!({
+                "title": "", "overview": "", "notes_markdown": "", "action_items": []
+            }).to_string()}}]
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    std::fs::create_dir_all(&dir).unwrap();
+    Meeting::new("Imported call", Source::Imported, Utc::now())
+        .save(&dir)
+        .unwrap();
+    offrecord_core::transcript::Transcript {
+        schema_version: offrecord_core::transcript::SCHEMA_VERSION,
+        language: None,
+        provider: "openai".into(),
+        model: "m".into(),
+        segments: vec![offrecord_core::transcript::Segment {
+            start_ms: 0,
+            end_ms: 2_000,
+            speaker: Some("s1".into()),
+            text: "We ship on Friday.".into(),
+            words: vec![],
+        }],
+    }
+    .save(&dir)
+    .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.summary.provider = Some("openai".into());
+    cfg.summary.fallback = false;
+    cfg.endpoints.insert("openai".into(), server.uri());
+    let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
+    assert!(notes.unwrap_err().to_string().contains("empty notes"));
+    // No notes, but both paid answers are in the usage log and the meeting.
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].input_tokens, Some(2000));
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.stages.summarize.status, StageStatus::Failed);
+    assert_eq!(m.usage.len(), 1);
 }

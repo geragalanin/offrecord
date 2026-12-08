@@ -28,6 +28,8 @@
 
 - Ship ffmpeg inside the app (signed with it), so a download needs nothing
   else.
+- Build releases on Apple-silicon runners again (`macos-latest`) before
+  GitHub retires its Intel macOS images in fall 2027.
 - OpenAI without the deprecated diarization model (before 2027-02-26):
   transcribe our own voice-activity segments of the microphone and meeting
   tracks with `gpt-transcribe`, which returns text without timestamps.

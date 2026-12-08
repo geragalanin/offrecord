@@ -19,7 +19,11 @@ concurrency:
 jobs:
   macos:
     name: macOS (universal)
-    runs-on: macos-latest
+    # Intel, same macOS and Xcode as macos-latest: GitHub's Apple-silicon
+    # runners ran out of capacity and left release jobs unstarted, and a
+    # universal app builds the same on either. Intel images retire in fall
+    # 2027 (ROADMAP).
+    runs-on: macos-26-intel
     timeout-minutes: 150
     permissions:
       contents: write # create the draft release

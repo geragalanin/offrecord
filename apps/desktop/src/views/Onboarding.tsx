@@ -150,7 +150,7 @@ export function Onboarding({ info, onDone }: { info: AppInfo; onDone: () => void
       <Shell
         step={step}
         title="Add your AI keys"
-        description="Keys stay in your system keychain. One xAI or OpenAI key is enough for transcripts and notes; add more to choose the best provider for each and fall back when one fails."
+        description="Keys stay in your system keychain. One xAI, OpenAI or OpenRouter key is enough for transcripts and notes; add more to choose the best provider for each and fall back when one fails."
         footer={
           <Button variant={anyStt ? "primary" : "secondary"} onClick={() => setStep("calls")}>
             {anyStt ? "Continue" : "Skip for now"}

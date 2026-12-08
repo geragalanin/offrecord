@@ -41,7 +41,7 @@ const STEPS: StepInfo[] = [
     id: "key",
     title: "Get transcripts",
     detail:
-      "An xAI or OpenAI API key turns recordings into transcripts and notes. You can add it any time.",
+      "An xAI, OpenAI or OpenRouter API key turns recordings into transcripts and notes. You can add it any time.",
     optional: true,
   },
 ];

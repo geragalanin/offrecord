@@ -3157,6 +3157,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "dirs 7.0.0",
+ "futures-util",
  "keyring-core",
  "reqwest",
  "rusqlite",

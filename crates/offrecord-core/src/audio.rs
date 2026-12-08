@@ -165,53 +165,39 @@ pub fn quiet_cuts(envelope: &[f32], duration_ms: u64, parts: u64) -> Vec<u64> {
         .collect()
 }
 
-/// Encodes the part of `source` between two times.
-fn encode_part(
-    ff: &Ffmpeg,
-    source: &Path,
-    upload: &Path,
-    kbps: u32,
-    start_ms: u64,
-    end_ms: u64,
-) -> Result<UploadPart, FfmpegError> {
-    let stem = upload
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "audio".into());
-    let dir = upload.parent().unwrap_or(Path::new("."));
-    let base = dir.join(format!("{stem}-{start_ms}-{end_ms}"));
-    let path = encode_upload(ff, source, &base, kbps, Some((start_ms, end_ms)))?;
-    Ok(UploadPart {
-        path,
-        start_ms,
-        end_ms,
-    })
+/// A stretch of the recording sent in one request (`end_ms` 0: to the end,
+/// when the length is unknown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartRange {
+    pub start_ms: u64,
+    pub end_ms: u64,
 }
 
-/// The requests to make for `upload` (made from `source` by
-/// [`prepare_upload`] at `kbps`): the upload itself when it fits the
-/// provider's limits, otherwise parts cut in pauses, each running
-/// [`OVERLAP_MS`] into the next. Parts are encoded from `source`, so cuts
-/// are exact and the audio is compressed once.
-pub fn split_for_upload(
-    ff: &Ffmpeg,
-    source: &Path,
-    upload: &Path,
-    duration_ms: u64,
-    limits: UploadLimits,
-    kbps: u32,
-) -> Result<Vec<UploadPart>, FfmpegError> {
-    let size = std::fs::metadata(upload).map(|m| m.len()).unwrap_or(0);
-    let parts = part_count(size, duration_ms, limits);
+/// Size of the upload for `duration_ms` at `kbps`. The bitrate decides it,
+/// so the recording need not be encoded whole just to find out (for an hour
+/// that took longer than everything else).
+pub fn upload_size(duration_ms: u64, kbps: u32) -> u64 {
+    duration_ms * kbps as u64 / 8
+}
+
+/// One envelope for two tracks heard together (the call as a whole).
+pub fn mix_envelope(a: &[f32], b: &[f32]) -> Vec<f32> {
+    (0..a.len().max(b.len()))
+        .map(|i| a.get(i).copied().unwrap_or(0.0) + b.get(i).copied().unwrap_or(0.0))
+        .collect()
+}
+
+/// The stretches to send for a recording of `duration_ms` in `parts`: all of
+/// it for one part, otherwise stretches cut in pauses (`envelope`, see
+/// [`loudness_envelope`]), each running [`OVERLAP_MS`] into the next.
+pub fn plan_parts(envelope: &[f32], duration_ms: u64, parts: u64) -> Vec<PartRange> {
     if parts <= 1 {
-        return Ok(vec![UploadPart {
-            path: upload.to_path_buf(),
+        return vec![PartRange {
             start_ms: 0,
             end_ms: duration_ms,
-        }]);
+        }];
     }
-    let envelope = loudness_envelope(ff, upload).unwrap_or_default();
-    let cuts = quiet_cuts(&envelope, duration_ms, parts);
+    let cuts = quiet_cuts(envelope, duration_ms, parts);
     let mut out = Vec::new();
     let mut start = 0;
     for (i, cut) in cuts.iter().chain(std::iter::once(&duration_ms)).enumerate() {
@@ -220,28 +206,57 @@ pub fn split_for_upload(
         } else {
             duration_ms
         };
-        out.push(encode_part(ff, source, upload, kbps, start, end)?);
+        out.push(PartRange {
+            start_ms: start,
+            end_ms: end,
+        });
         start = *cut;
     }
-    Ok(out)
+    out
 }
 
-/// Splits a part the provider turned down as too long or too large into two
-/// halves cut in a pause (overlapping like other parts).
-pub fn halve_part(
+/// Two halves of a stretch the provider turned down as too long or too
+/// large, cut in a pause (`envelope` covers the whole recording) and
+/// overlapping by half the usual overlap.
+pub fn halve(envelope: &[f32], part: PartRange) -> [PartRange; 2] {
+    let length = part.end_ms.saturating_sub(part.start_ms);
+    let from = ((part.start_ms / FRAME_MS) as usize).min(envelope.len());
+    let to = ((part.end_ms / FRAME_MS) as usize).clamp(from, envelope.len());
+    let cut = part.start_ms + quiet_cuts(&envelope[from..to], length, 2)[0];
+    [
+        PartRange {
+            start_ms: part.start_ms,
+            end_ms: (cut + OVERLAP_MS / 2).min(part.end_ms),
+        },
+        PartRange {
+            start_ms: cut,
+            end_ms: part.end_ms,
+        },
+    ]
+}
+
+/// Encodes one stretch of `source` as an upload file in `dir` (exact cut
+/// times; the audio is compressed once).
+pub fn encode_part(
     ff: &Ffmpeg,
     source: &Path,
-    part: &UploadPart,
+    dir: &Path,
+    stem: &str,
     kbps: u32,
-) -> Result<[UploadPart; 2], FfmpegError> {
-    let length = part.end_ms.saturating_sub(part.start_ms);
-    let envelope = loudness_envelope(ff, &part.path).unwrap_or_default();
-    let cut = part.start_ms + quiet_cuts(&envelope, length, 2)[0];
-    let first_end = (cut + OVERLAP_MS / 2).min(part.end_ms);
-    Ok([
-        encode_part(ff, source, &part.path, kbps, part.start_ms, first_end)?,
-        encode_part(ff, source, &part.path, kbps, cut, part.end_ms)?,
-    ])
+    range: PartRange,
+) -> Result<UploadPart, FfmpegError> {
+    std::fs::create_dir_all(dir).map_err(|source| FfmpegError::Spawn {
+        program: "mkdir".into(),
+        source,
+    })?;
+    let base = dir.join(format!("{stem}-{}-{}", range.start_ms, range.end_ms));
+    let cut = (range.end_ms > 0).then_some((range.start_ms, range.end_ms));
+    let path = encode_upload(ff, source, &base, kbps, cut)?;
+    Ok(UploadPart {
+        path,
+        start_ms: range.start_ms,
+        end_ms: range.end_ms,
+    })
 }
 
 /// RMS loudness per 50 ms frame (linear, 0..1) of the first audio stream.
@@ -367,6 +382,38 @@ mod tests {
         };
         assert_eq!(part_count(50 * MB, 3 * 3_600_000, xai_like), 3);
         assert_eq!(part_count(20 * MB, 3 * 3_600_000, xai_like), 1);
+    }
+
+    #[test]
+    fn plans_cover_the_recording_with_overlaps() {
+        assert_eq!(upload_size(3_600_000, 16), 7_200_000);
+        let env = vec![0.2f32; (600_000 / FRAME_MS) as usize];
+        let one = plan_parts(&env, 600_000, 1);
+        assert_eq!(
+            one,
+            [PartRange {
+                start_ms: 0,
+                end_ms: 600_000
+            }]
+        );
+        let three = plan_parts(&env, 600_000, 3);
+        assert_eq!(three.len(), 3);
+        assert_eq!(three[0].start_ms, 0);
+        assert_eq!(three[2].end_ms, 600_000);
+        for pair in three.windows(2) {
+            assert_eq!(pair[0].end_ms, pair[1].start_ms + OVERLAP_MS);
+        }
+        let [a, b] = halve(&env, three[1]);
+        assert_eq!((a.start_ms, b.end_ms), (three[1].start_ms, three[1].end_ms));
+        assert!(a.end_ms > b.start_ms && b.start_ms > a.start_ms);
+        // Without loudness data the halves still split the stretch.
+        let [a, b] = halve(&[], three[1]);
+        assert!(a.start_ms < b.start_ms && b.start_ms < b.end_ms);
+    }
+
+    #[test]
+    fn two_tracks_make_one_envelope() {
+        assert_eq!(mix_envelope(&[0.1, 0.2], &[0.3]), vec![0.4, 0.2]);
     }
 
     #[test]

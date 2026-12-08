@@ -53,15 +53,19 @@ fn parts_respect_the_limits_and_cover_the_recording() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("call.m4a");
     speechlike(&ff, &source, 300);
-    let upload = audio::prepare_upload(&ff, &source, tmp.path(), "mix", 16).unwrap();
-    let duration = ff.probe(&upload).unwrap().duration_ms.unwrap();
+    let duration = ff.probe(&source).unwrap().duration_ms.unwrap();
 
     // A provider that takes at most 150 s per request.
     let limits = UploadLimits {
         max_bytes: 24 * 1024 * 1024,
         max_duration_ms: Some(150_000),
     };
-    let parts = audio::split_for_upload(&ff, &source, &upload, duration, limits, 16).unwrap();
+    let count = audio::part_count(audio::upload_size(duration, 16), duration, limits);
+    let envelope = audio::loudness_envelope(&ff, &source).unwrap();
+    let parts: Vec<_> = audio::plan_parts(&envelope, duration, count)
+        .into_iter()
+        .map(|r| audio::encode_part(&ff, &source, tmp.path(), "mix", 16, r).unwrap())
+        .collect();
     assert!(parts.len() >= 3, "{} parts", parts.len());
     assert_eq!(parts[0].start_ms, 0);
     assert_eq!(parts.last().unwrap().end_ms, duration);
@@ -138,4 +142,60 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
         (60_000..=120_000).contains(&(starts[1] - 1_000)),
         "{starts:?}"
     );
+}
+
+/// Notes when each request arrives, then answers after a delay.
+struct Arrivals(std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>);
+
+impl wiremock::Respond for Arrivals {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        self.0.lock().unwrap().push(std::time::Instant::now());
+        ResponseTemplate::new(200)
+            .set_delay(std::time::Duration::from_secs(4))
+            .set_body_json(json!({
+                "segments": [{"speaker": "A", "start": 1.0, "end": 3.0, "text": "Hello."}]
+            }))
+    }
+}
+
+#[tokio::test]
+async fn parts_are_sent_at_the_same_time() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        eprintln!("ffmpeg not found; skipping");
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let arrivals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/audio/transcriptions"))
+        .respond_with(Arrivals(arrivals.clone()))
+        .mount(&server)
+        .await;
+
+    // 30 minutes: over the 1400 s OpenAI takes per request, so two parts.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    std::fs::create_dir_all(&dir).unwrap();
+    speechlike(&ff, &dir.join("a.m4a"), 1800);
+    let mut m = Meeting::new("Long call", Source::Imported, Utc::now());
+    m.media = Some(Media {
+        kind: MediaKind::Audio,
+        file: "a.m4a".into(),
+        width: None,
+        height: None,
+    });
+    m.save(&dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.transcription.provider = Some("openai".into());
+    cfg.endpoints.insert("openai".into(), server.uri());
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+
+    let times = arrivals.lock().unwrap().clone();
+    assert_eq!(times.len(), 2);
+    // Sent one after the other, the second would come 4 s (one answer) later.
+    let gap = times[1].duration_since(times[0]);
+    assert!(gap.as_secs_f64() < 2.0, "parts sent {gap:?} apart");
 }

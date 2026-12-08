@@ -1,13 +1,14 @@
 //! Processing stages run on a meeting folder. Stage status is stored in
 //! `meeting.json`, so it survives restarts and index rebuilds.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::Utc;
+use futures_util::{StreamExt, stream};
 
 use crate::attribution::{self, ME, REMOTE, Tracks};
-use crate::audio::{self, UploadLimits, UploadPart};
+use crate::audio::{self, PartRange, UploadLimits, UploadPart};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
@@ -16,7 +17,7 @@ use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
 use crate::secrets;
 use crate::stitch::{PartTranscript, stitch};
-use crate::stt::{SttError, SttRequest, Transcriber};
+use crate::stt::{SttError, SttRequest, SttResult, Transcriber};
 use crate::transcript::{self, Segment, Transcript};
 use crate::usage::{UsageKind, UsageRecord};
 
@@ -64,11 +65,46 @@ fn upload_kbps(max_upload_bytes: u64) -> u32 {
 /// How many times a part the provider turns down as too long is halved
 /// again (its limits may be lower than we know, or change).
 const MAX_HALVINGS: u32 = 2;
+/// Parts in flight at once, each encoded and then sent. Some providers take
+/// a third of the audio's length to answer (OpenAI's speaker-labeling
+/// model), others need short parts (OpenRouter), so parts go out together.
+const PARALLEL_PARTS: usize = 8;
+
+/// What every part of one file needs to be encoded.
+struct PartJob {
+    ff: Ffmpeg,
+    source: PathBuf,
+    dir: PathBuf,
+    stem: String,
+    kbps: u32,
+    /// Loudness of the whole recording, for cutting in pauses.
+    envelope: Arc<Vec<f32>>,
+}
+
+impl PartJob {
+    /// Encodes a stretch off the async threads (ffmpeg takes seconds).
+    async fn encode(&self, range: PartRange) -> Result<UploadPart, PipelineError> {
+        let (ff, source, dir, stem, kbps) = (
+            self.ff.clone(),
+            self.source.clone(),
+            self.dir.clone(),
+            self.stem.clone(),
+            self.kbps,
+        );
+        tokio::task::spawn_blocking(move || {
+            audio::encode_part(&ff, &source, &dir, &stem, kbps, range)
+        })
+        .await
+        .map_err(|e| PipelineError::Io(std::io::Error::other(e)))?
+        .map_err(Into::into)
+    }
+}
 
 /// Transcribes one file. Audio longer or larger than the provider takes in
-/// one request goes in overlapping parts cut in pauses; their transcripts
-/// are joined so that a speaker keeps one id throughout (`tracks` lets the
-/// user be recognized in every part by their microphone).
+/// one request goes in overlapping parts cut in pauses; each part is sent
+/// as soon as it is encoded, several at a time, and their transcripts are
+/// joined so that a speaker keeps one id throughout (`tracks` lets the user
+/// be recognized in every part by their microphone).
 async fn transcribe_file(
     ff: &Ffmpeg,
     stt: &Transcriber,
@@ -80,65 +116,100 @@ async fn transcribe_file(
 ) -> Result<(Vec<Segment>, Option<String>, Vec<serde_json::Value>), PipelineError> {
     let caps = stt.capabilities();
     let kbps = upload_kbps(caps.max_upload_bytes);
-    let upload = audio::prepare_upload(ff, input, work, stem, kbps)?;
-    let duration = ff.probe(&upload)?.duration_ms.unwrap_or(0);
+    let duration = ff.probe(input)?.duration_ms.unwrap_or(0);
     let limits = UploadLimits {
         max_bytes: caps.max_upload_bytes,
         max_duration_ms: caps.max_duration_ms,
     };
-    let mut queue: VecDeque<(UploadPart, u32)> =
-        audio::split_for_upload(ff, input, &upload, duration, limits, kbps)?
-            .into_iter()
-            .map(|p| (p, 0))
-            .collect();
+    let count = audio::part_count(audio::upload_size(duration, kbps), duration, limits);
+    // Where the pauses are: the recorded tracks already tell; otherwise the
+    // source is decoded once (seconds for an hour).
+    let envelope = match tracks {
+        Some(t) => audio::mix_envelope(t.mic, t.remote),
+        None if count > 1 => audio::loudness_envelope(ff, input).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let planned = audio::plan_parts(&envelope, duration, count);
+    let job = PartJob {
+        ff: ff.clone(),
+        source: input.to_path_buf(),
+        dir: work.to_path_buf(),
+        stem: stem.to_string(),
+        kbps,
+        envelope: Arc::new(envelope),
+    };
+    let results: Vec<Result<Vec<(UploadPart, SttResult)>, PipelineError>> =
+        stream::iter(planned.into_iter().enumerate())
+            .map(|(i, range)| {
+                tracing::info!(
+                    part = i + 1,
+                    of = count,
+                    from_ms = range.start_ms,
+                    to_ms = range.end_ms,
+                    "transcribing"
+                );
+                transcribe_part(stt, req, &job, range, 0)
+            })
+            .buffered(PARALLEL_PARTS)
+            .collect()
+            .await;
+
     let mut parts: Vec<PartTranscript> = Vec::new();
     let mut language = None;
     let mut raws = Vec::new();
-    while let Some((part, halvings)) = queue.pop_front() {
-        tracing::info!(
-            part = parts.len(),
-            from_ms = part.start_ms,
-            to_ms = part.end_ms,
-            file = %part.path.display(),
-            "transcribing"
-        );
-        let r = match stt.transcribe(&part.path, req).await {
-            Ok(r) => r,
-            Err(e)
-                if e.is_too_long()
-                    && halvings < MAX_HALVINGS
-                    && part.end_ms.saturating_sub(part.start_ms) >= 120_000 =>
-            {
-                tracing::warn!("the provider turned down a part, halving it: {e}");
-                let [a, b] = audio::halve_part(ff, input, &part, kbps)?;
-                queue.push_front((b, halvings + 1));
-                queue.push_front((a, halvings + 1));
-                continue;
+    for result in results {
+        for (part, r) in result? {
+            language = language.or(r.language);
+            raws.push(r.raw);
+            let mut segments = r.segments;
+            for s in &mut segments {
+                s.start_ms += part.start_ms;
+                s.end_ms += part.start_ms;
+                for w in &mut s.words {
+                    w.start_ms += part.start_ms;
+                    w.end_ms += part.start_ms;
+                }
             }
-            Err(e) => return Err(e.into()),
-        };
-        language = language.or(r.language);
-        raws.push(r.raw);
-        let mut segments = r.segments;
-        for s in &mut segments {
-            s.start_ms += part.start_ms;
-            s.end_ms += part.start_ms;
-            for w in &mut s.words {
-                w.start_ms += part.start_ms;
-                w.end_ms += part.start_ms;
-            }
+            parts.push(PartTranscript {
+                start_ms: part.start_ms,
+                end_ms: part.end_ms,
+                segments,
+            });
         }
-        parts.push(PartTranscript {
-            start_ms: part.start_ms,
-            end_ms: part.end_ms,
-            segments,
-        });
     }
     let segments = match parts.len() {
         1 => parts.pop().map(|p| p.segments).unwrap_or_default(),
         _ => stitch(&parts, tracks),
     };
     Ok((segments, language, raws))
+}
+
+/// Encodes and transcribes one stretch; a stretch the provider turns down as
+/// too long or too large is halved and its halves sent in turn (the result
+/// keeps the order).
+async fn transcribe_part(
+    stt: &Transcriber,
+    req: &SttRequest,
+    job: &PartJob,
+    range: PartRange,
+    halvings: u32,
+) -> Result<Vec<(UploadPart, SttResult)>, PipelineError> {
+    let part = job.encode(range).await?;
+    match stt.transcribe(&part.path, req).await {
+        Ok(r) => Ok(vec![(part, r)]),
+        Err(e)
+            if e.is_too_long()
+                && halvings < MAX_HALVINGS
+                && range.end_ms.saturating_sub(range.start_ms) >= 120_000 =>
+        {
+            tracing::warn!("the provider turned down a part, halving it: {e}");
+            let [a, b] = audio::halve(&job.envelope, range);
+            let mut out = Box::pin(transcribe_part(stt, req, job, a, halvings + 1)).await?;
+            out.extend(Box::pin(transcribe_part(stt, req, job, b, halvings + 1)).await?);
+            Ok(out)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Runs speech-to-text and speaker attribution for a meeting folder.
@@ -216,6 +287,17 @@ async fn attempt(
     Ok((segments, detected, raws, strategy))
 }
 
+/// The total the provider charged, when every answer says what it cost
+/// (`usage.cost`, as OpenRouter reports it); `None` otherwise.
+fn reported_cost(raws: &[serde_json::Value]) -> Option<f64> {
+    if raws.is_empty() {
+        return None;
+    }
+    raws.iter()
+        .map(|r| r.pointer("/usage/cost").and_then(|c| c.as_f64()))
+        .sum()
+}
+
 impl PipelineError {
     /// Errors where another provider may succeed (key, balance, outage,
     /// unexpected answer). Local problems (files, ffmpeg) are not retried.
@@ -250,10 +332,16 @@ async fn run_transcription(
     // Loudness of the two tracks: tells the user's voice from the others in
     // every part of a long recording and when naming speakers.
     let envelopes = match &tracks {
-        Some((mic, remote)) => Some((
-            audio::loudness_envelope(ff, mic)?,
-            audio::loudness_envelope(ff, remote)?,
-        )),
+        // Both tracks at once: each takes seconds for an hour.
+        Some((mic, remote)) => {
+            let (mic, remote) = std::thread::scope(|scope| {
+                let mic = scope.spawn(|| audio::loudness_envelope(ff, mic));
+                let remote = scope.spawn(|| audio::loudness_envelope(ff, remote));
+                (mic.join(), remote.join())
+            });
+            let gone = |_| PipelineError::Io(std::io::Error::other("loudness thread failed"));
+            Some((mic.map_err(gone)??, remote.map_err(gone)??))
+        }
         None => None,
     };
     let track_levels = envelopes
@@ -320,6 +408,8 @@ async fn run_transcription(
     }
     let (resolved, (segments, detected, raws, strategy)) =
         outcome.expect("loop returns on the last candidate");
+    // What the provider says it charged (before the answers are stored).
+    let reported = reported_cost(&raws);
 
     // Keep the provider's raw output so attribution can be redone for free.
     let raw_dir = dir.join("raw");
@@ -356,7 +446,9 @@ async fn run_transcription(
     if latest.language.is_none() {
         latest.language = detected;
     }
-    // What this cost: the audio actually sent (both tracks in split mode).
+    // What this cost: what the provider charged when it says (OpenRouter
+    // does, overlaps between parts included), else an estimate from the
+    // audio sent (both tracks in split mode).
     let duration = |p: &Path| ff.probe(p).ok().and_then(|i| i.duration_ms).unwrap_or(0);
     let audio_ms = match (&strategy, &tracks) {
         (Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
@@ -374,8 +466,9 @@ async fn run_transcription(
         output_tokens: None,
         cache_read_tokens: None,
         cache_write_tokens: None,
-        cost_usd: pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms),
-        cost_reported: false,
+        cost_usd: reported
+            .or_else(|| pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms)),
+        cost_reported: reported.is_some(),
     };
     latest.usage.push(record.clone());
     latest.transcription = Some(ProviderInfo {
@@ -421,5 +514,18 @@ mod tests {
         assert!((c - 0.10).abs() < 1e-9);
         assert!(estimate_stt_cost("anthropic", 1, Strategy::Mixed).is_none());
         assert_eq!(upload_kbps(24 * 1024 * 1024), 16);
+    }
+
+    #[test]
+    fn provider_reported_costs_add_up() {
+        let part = |cost: f64| serde_json::json!({"usage": {"seconds": 450.0, "cost": cost}});
+        let total = reported_cost(&[part(0.03), part(0.0275)]).unwrap();
+        assert!((total - 0.0575).abs() < 1e-12);
+        // One answer without a cost: estimate instead.
+        assert_eq!(
+            reported_cost(&[part(0.03), serde_json::json!({"segments": []})]),
+            None
+        );
+        assert_eq!(reported_cost(&[]), None);
     }
 }

@@ -1,7 +1,32 @@
-import { AlertCircle, Check, Phone, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { AlertCircle, Check, Mic, MicOff, Phone, Square, Video, VideoOff, X } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 import { clsx, Spinner } from "../components/ui";
-import { type CallAppView, type CallUi, callsApi, type PermissionKind } from "../lib/calls";
+import {
+  type CallAppView,
+  type CallLevels,
+  type CallUi,
+  callsApi,
+  type PermissionKind,
+} from "../lib/calls";
+
+/** Seconds as m:ss or h:mm:ss. */
+function clock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, []);
+  return now;
+}
 
 function AppIcon({ app, size = 36 }: { app: CallAppView | null; size?: number }) {
   if (app?.icon) {
@@ -180,6 +205,111 @@ function Notice({ ui }: { ui: Extract<CallUi, { mode: "notice" }> }) {
   );
 }
 
+/** A status icon in the controls; clickable when it can fix something. */
+function IconButton({
+  title,
+  tone,
+  onClick,
+  children,
+}: {
+  title: string;
+  tone: "fg" | "subtle" | "muted" | "danger";
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  const color = {
+    fg: "text-fg",
+    subtle: "text-fg-subtle",
+    muted: "text-fg-subtle opacity-60",
+    danger: "text-danger",
+  }[tone];
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      disabled={!onClick}
+      onClick={onClick}
+      className={clsx(
+        "flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
+        color,
+        onClick ? "hover:bg-subtle" : "cursor-default",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * The recording controls: time, microphone, video, Stop. Shown only when the
+ * user opens them from the menu bar (the time runs there anyway); the cross
+ * puts them away again.
+ */
+function RecordingControls({ ui }: { ui: Extract<CallUi, { mode: "recording" }> }) {
+  const now = useNow();
+  const [levels, setLevels] = useState<CallLevels | null>(null);
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    const un = listen<CallLevels>("call-levels", (e) => setLevels(e.payload));
+    return () => {
+      void un.then((f) => f());
+    };
+  }, []);
+  const speaking = (levels?.mic ?? 0) > 0.04;
+  const micTitle = ui.mic ? `Recording ${ui.mic}` : (ui.mic_note ?? "Microphone not recorded");
+  return (
+    <Pill>
+      <span data-tauri-drag-region className="relative flex h-2.5 w-2.5 shrink-0">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-record opacity-40" />
+        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-record" />
+      </span>
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-baseline gap-1.5">
+        <span data-tauri-drag-region className="truncate text-[12px] font-medium">
+          Recording {ui.app.short_name}
+        </span>
+        <span data-tauri-drag-region className="tabular shrink-0 text-[12px] text-fg-muted">
+          {clock((now - ui.started_at_ms) / 1000)}
+        </span>
+      </div>
+      <IconButton
+        title={micTitle}
+        tone={!ui.mic ? "danger" : speaking ? "fg" : "subtle"}
+        onClick={ui.mic ? undefined : () => void callsApi.openSettings("microphone")}
+      >
+        {ui.mic ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+      </IconButton>
+      <IconButton
+        title={ui.video ? "Recording the call window" : (ui.video_note ?? "Video is off")}
+        tone={ui.video ? "subtle" : "muted"}
+        onClick={
+          ui.video || !ui.video_note?.includes("Screen Recording")
+            ? undefined
+            : () => void callsApi.openSettings("screen_recording")
+        }
+      >
+        {ui.video ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
+      </IconButton>
+      <button
+        type="button"
+        disabled={stopping}
+        onClick={() => {
+          setStopping(true);
+          void callsApi.stop();
+        }}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border px-2 text-[12px] font-medium hover:bg-subtle disabled:opacity-50"
+      >
+        <Square className="h-3 w-3 fill-current" />
+        Stop
+      </button>
+      <CloseButton
+        label="Hide (the time stays in the menu bar)"
+        onClick={() => void callsApi.close()}
+      />
+    </Pill>
+  );
+}
+
 function ErrorCard({ ui }: { ui: Extract<CallUi, { mode: "error" }> }) {
   return (
     <Card>
@@ -261,7 +391,7 @@ export function CallWindow({ ui }: { ui: CallUi }) {
     case "notice":
       return <Notice ui={ui} />;
     case "recording":
-      return null;
+      return ui.panel ? <RecordingControls ui={ui} /> : null;
     case "saved":
       return (
         <Pill>

@@ -147,6 +147,13 @@ pub fn style_floating_window(window: &impl raw_window_handle::HasWindowHandle, c
     platform::style_floating_window(window, corner_radius)
 }
 
+/// Digits of equal width in a menu bar item's title, so a running clock
+/// there keeps the item (and the icons left of it) still. Main thread only.
+#[cfg(target_os = "macos")]
+pub fn steady_status_item(item: &objc2_app_kit::NSStatusItem) {
+    platform::steady_status_item(item)
+}
+
 /// The clock capture blocks are stamped with.
 #[derive(Debug, Default)]
 pub struct HostClock;

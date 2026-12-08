@@ -348,7 +348,7 @@ const teams: CallAppView = {
   icon: null,
 };
 
-/** Preview a call window state with `prompt.html?ui=prompt|starting|notice|saved|error`. */
+/** Preview a call window state with `prompt.html?ui=prompt|starting|recording|notice|saved|error`. */
 function callUi(): CallUi {
   const mode = new URLSearchParams(location.search).get("ui") ?? "prompt";
   switch (mode) {
@@ -361,6 +361,7 @@ function callUi(): CallUi {
         mic_note: null,
         video: true,
         video_note: null,
+        panel: true,
       };
     case "starting":
       return { mode, app: teams };

@@ -127,8 +127,10 @@ listed in `offrecord_capture::apps` and work the same way).
    small Record pill after 20 s instead). During a call the menu bar menu and
    Settings → Calls can start a recording too. After **Record** the window
    goes away: nothing covers the call while it records. The menu bar icon
-   turns red with the recording time next to it, and its menu has **Stop**.
-   Only a problem (no microphone, no video) shows for a few seconds.
+   turns red with the recording time next to it (digits of equal width, so
+   it does not jitter), and its menu has **Stop** and **Show Recording
+   Controls** (a small panel the user closes again). Only a problem (no
+   microphone, no video) shows on its own, for a few seconds.
 3. **Capture.** A Core Audio process tap (`CATapDescription`, stereo mixdown of
    all the app's processes, private, unmuted) inside a private tap-only
    aggregate device records what the call app plays: everyone else. A HAL

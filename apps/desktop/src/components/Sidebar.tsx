@@ -34,13 +34,13 @@ function Item({
   );
 }
 
-/** "Recording Microsoft Teams…" while something records, else null. */
+/** "Recording Teams…" while something records, else null. */
 export function recordingLabel(info: AppInfo): string | null {
   if (!info.recording) return null;
   const live = info.pending_recordings.find((p) => p.state === "recording");
   const name = live ? sourceLabel("recorded", live.platform) : null;
   return name && name !== "Recorded" && live?.platform !== "browser-tab"
-    ? `Recording ${name}…`
+    ? `Recording ${name.replace(/^Microsoft /, "")}…`
     : "Recording a call…";
 }
 
@@ -95,8 +95,8 @@ export function Sidebar({
 
       {recording ? (
         <div className="mx-3 mb-3 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[12px]">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-record" />
-          {recording}
+          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-record" />
+          <span className="min-w-0 truncate">{recording}</span>
         </div>
       ) : null}
 

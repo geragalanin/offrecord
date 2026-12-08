@@ -11,7 +11,8 @@ use objc2_core_audio::{AudioObjectID, kAudioHardwarePropertyDevices};
 
 pub use audio::host_now_ns;
 pub use system::{
-    activate, app_icon_png, frontmost_pid, permission, request_permission, style_floating_window,
+    activate, app_icon_png, frontmost_pid, permission, request_permission, steady_status_item,
+    style_floating_window,
 };
 
 use crate::AudioProcess;

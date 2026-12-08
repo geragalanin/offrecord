@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use offrecord_capture::apps::{self, CallApp};
 use offrecord_capture::detect::{Action, Detector, Observation, Timing};
-use offrecord_capture::recorder::AudioCodec;
+use offrecord_capture::recorder::{AudioCodec, Levels};
 use offrecord_capture::{CallRecording, Permission, PermissionKind, StartOptions};
 use offrecord_core::config::Config;
 use offrecord_core::staging::{SessionState, list_sessions};
@@ -69,8 +69,9 @@ pub enum CallUi {
     Starting {
         app: AppView,
     },
-    /// Recording. Nothing on screen: the menu bar shows the time (and has
-    /// Stop), so the call app stays uncovered.
+    /// Recording. The menu bar shows the time and has Stop, so nothing
+    /// covers the call; the controls (time, mic, video, Stop) show only when
+    /// the user opens them from the menu bar, until they close them.
     Recording {
         app: AppView,
         started_at_ms: i64,
@@ -82,6 +83,8 @@ pub enum CallUi {
         video: bool,
         /// Why there is no video although Settings asks for it.
         video_note: Option<String>,
+        /// The controls are open.
+        panel: bool,
     },
     /// A recording started without something Settings asks for (the
     /// microphone, video), for a few seconds.
@@ -110,7 +113,8 @@ impl CallUi {
     /// Window size in points.
     fn size(&self) -> Option<(f64, f64)> {
         match self {
-            Self::Hidden | Self::Recording { .. } => None,
+            Self::Hidden | Self::Recording { panel: false, .. } => None,
+            Self::Recording { .. } => Some((380.0, 48.0)),
             Self::Prompt { .. } | Self::Error { .. } => Some((360.0, 128.0)),
             Self::Saved { .. } => Some((380.0, 48.0)),
             Self::Notice { .. } => Some((380.0, 64.0)),
@@ -122,7 +126,11 @@ impl CallUi {
     fn compact(&self) -> bool {
         matches!(
             self,
-            Self::Offer { .. } | Self::Starting { .. } | Self::Notice { .. } | Self::Saved { .. }
+            Self::Offer { .. }
+                | Self::Starting { .. }
+                | Self::Recording { .. }
+                | Self::Notice { .. }
+                | Self::Saved { .. }
         )
     }
 }
@@ -132,6 +140,8 @@ impl CallUi {
 struct Inner {
     detector: Detector,
     recording: Option<CallRecording>,
+    /// What the recording controls show (`CallUi::Recording`, closed).
+    recording_view: Option<CallUi>,
     recording_app: Option<&'static str>,
     recording_started_ms: i64,
     mic_note: Option<String>,
@@ -160,6 +170,7 @@ impl Calls {
             inner: Mutex::new(Inner {
                 detector: Detector::new(Timing::default()),
                 recording: None,
+                recording_view: None,
                 recording_app: None,
                 recording_started_ms: 0,
                 mic_note: None,
@@ -572,15 +583,21 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
                         permission,
                     }
                 }
-                None => CallUi::Recording {
-                    app: view,
-                    started_at_ms,
-                    mic: rec.mic().map(str::to_string),
-                    mic_note: mic_note.clone(),
-                    video: rec.video(),
-                    video_note: video_note.or_else(|| rec.video_note().map(str::to_string)),
-                },
+                None => CallUi::Hidden,
             };
+            let recording_view = CallUi::Recording {
+                app: app_view(&mut inner, call_app),
+                started_at_ms,
+                mic: rec.mic().map(str::to_string),
+                mic_note: mic_note.clone(),
+                video: rec.video(),
+                video_note: video_note.or_else(|| rec.video_note().map(str::to_string)),
+                panel: false,
+            };
+            if matches!(inner.ui, CallUi::Hidden) {
+                inner.ui = recording_view.clone();
+            }
+            inner.recording_view = Some(recording_view);
             crate::tray::set_recording(app, Some(started_at_ms));
             inner.recording_started_ms = started_at_ms;
             inner.mic_note = mic_note;
@@ -632,6 +649,7 @@ fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
             return;
         };
         inner.recording_app = None;
+        inner.recording_view = None;
         let call_app = rec.app();
         if reason != "call_ended" {
             inner.detector.recording_stopped(call_app.id);
@@ -742,8 +760,23 @@ fn tick(app: &AppHandle, tick_no: u64) {
     }
     if inner.hide_at.is_some_and(|t| Instant::now() >= t) {
         inner.hide_at = None;
-        inner.ui = CallUi::Hidden;
+        inner.ui = inner.recording_view.clone().unwrap_or(CallUi::Hidden);
         present(app, &mut inner);
+    }
+    // The open controls show whether the microphone hears anything.
+    if matches!(inner.ui, CallUi::Recording { panel: true, .. })
+        && let Some(rec) = &inner.recording
+    {
+        let Levels {
+            mic,
+            remote,
+            seconds,
+        } = rec.levels();
+        let _ = app.emit_to(
+            WINDOW,
+            "call-levels",
+            serde_json::json!({ "mic": mic, "remote": remote, "seconds": seconds }),
+        );
     }
     sync_menu(app, &mut inner);
     drop(inner);
@@ -864,11 +897,17 @@ pub fn call_stop(app: AppHandle) {
     std::thread::spawn(move || stop_recording(&app, "user", true));
 }
 
-/// Closes an error, a notice or the "Saved" message.
+/// Closes the recording controls, an error, a notice or the "Saved" message.
 #[tauri::command(async)]
 pub fn call_close(app: AppHandle) {
     let calls = app.state::<Calls>();
     let mut inner = calls.lock();
+    if let CallUi::Recording { panel, .. } = &mut inner.ui {
+        *panel = false;
+        present(&app, &mut inner);
+        return_focus(&app, &inner);
+        return;
+    }
     if matches!(
         inner.ui,
         CallUi::Error { .. } | CallUi::Notice { .. } | CallUi::Saved { .. }
@@ -1058,6 +1097,24 @@ pub fn menu_action(app: &AppHandle) {
         } else if let Some(call_app) = inner.detector.call_in_progress().and_then(apps::app_by_id) {
             begin_recording(&handle, inner, call_app);
         }
+    });
+}
+
+/// Opens the recording controls (menu bar → Show Recording Controls).
+pub fn show_controls(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let calls = handle.state::<Calls>();
+        let mut inner = calls.lock();
+        let Some(mut view) = inner.recording_view.clone() else {
+            return;
+        };
+        if let CallUi::Recording { panel, .. } = &mut view {
+            *panel = true;
+        }
+        inner.ui = view;
+        inner.hide_at = None;
+        present(&handle, &mut inner);
     });
 }
 

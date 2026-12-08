@@ -226,3 +226,17 @@ pub fn style_floating_window(window: &impl raw_window_handle::HasWindowHandle, c
         }
     }
 }
+
+/// See [`crate::steady_status_item`].
+pub fn steady_status_item(item: &objc2_app_kit::NSStatusItem) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(button) = item.button(mtm) else {
+        return;
+    };
+    let size = objc2_app_kit::NSFont::menuBarFontOfSize(0.0).pointSize();
+    // Weight 0.0 is NSFontWeightRegular.
+    let font = objc2_app_kit::NSFont::monospacedDigitSystemFontOfSize_weight(size, 0.0);
+    button.setFont(Some(&font));
+}

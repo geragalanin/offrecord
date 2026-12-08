@@ -35,6 +35,8 @@ export type CallUi =
       mic_note: string | null;
       video: boolean;
       video_note: string | null;
+      /** The controls are open (the user asked for them in the menu bar). */
+      panel: boolean;
     }
   | {
       mode: "notice";
@@ -50,6 +52,13 @@ export type CallUi =
       message: string;
       permission: PermissionKind | null;
     };
+
+/** Loudness of the two recorded sides, sent every second while the controls are open. */
+export interface CallLevels {
+  mic: number;
+  remote: number;
+  seconds: number;
+}
 
 export interface CallAppStatus {
   id: string;

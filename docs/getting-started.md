@@ -71,8 +71,12 @@ can be recorded from the icon.
 
 - Your microphone is recorded only while you are unmuted in Meet or Teams.
 - Recording stops when you press Stop or leave the call.
-- The recording appears in Offrecord, then gets transcribed and summarized
-  automatically (you can turn that off in Settings).
+- The recording shows in Offrecord right away (**Recording**, then
+  **Processing…** for a minute or two after a long call), then gets
+  transcribed and summarized automatically (you can turn that off in
+  Settings).
+- Long recordings are transcribed in parts. If one person shows up as two
+  speakers, use **Merge** next to their name on the meeting page.
 
 ## 6. Record a call in the Microsoft Teams app
 

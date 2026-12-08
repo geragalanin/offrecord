@@ -36,6 +36,11 @@
 - Collections and tags.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
+- Long recordings: send OpenAI short samples of each voice from the first part
+  (known speaker references), so speakers stay linked even when silent where
+  two parts meet; keep each part's offset with the raw responses.
+- Finalize long recordings faster: one ffmpeg pass for all outputs instead of
+  one per file.
 
 ## v2
 

@@ -32,6 +32,40 @@ apps/desktop dev` and open http://localhost:1420: a development-only mock
 
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder, and
 `OFFRECORD_SKIP_HELPER_INSTALL=1` to keep the app from registering helpers.
+The app logs to `<app data>/logs/app.log`; `OFFRECORD_LOG` sets the filter
+(for example `info,offrecord_capture=debug`).
+
+The desktop crate bundles the helpers (`externalBin`), so run
+`bash scripts/prepare-sidecars.sh debug` once in a fresh checkout before
+`cargo clippy` or `cargo test` on the workspace.
+
+The call windows can be reviewed in the browser too:
+`http://localhost:1420/prompt.html?ui=prompt` (also `starting`, `recording`,
+`notice`, `saved`, `saved&key`, `error`) and `setup.html` for the first-launch
+permission setup.
+
+## Testing desktop call recording (macOS 14.2+)
+
+macOS ties the System Audio Recording, Microphone and Screen Recording
+permissions to the app's bundle id and code signature, so test a signed
+bundle, not `bun run dev`:
+
+```bash
+cd apps/desktop
+bun run tauri build --debug --bundles app --config '{"build":{"beforeBuildCommand":"bash ../../scripts/prepare-sidecars.sh debug && bun run build"}}'
+cd ../..
+codesign --force --deep -s - target/debug/bundle/macos/Offrecord.app
+open -n --env OFFRECORD_HOME=/tmp/offrecord-test --env OFFRECORD_SKIP_HELPER_INSTALL=1 \
+  --env OFFRECORD_LOG=info,offrecord_capture=debug target/debug/bundle/macos/Offrecord.app
+```
+
+- An ad-hoc signature changes with every build, so macOS may ask for System
+  Audio Recording and the microphone again, Screen Recording has to be
+  allowed again (then restart the app), and the keychain may ask whether the
+  new build may read the API keys.
+- A solo "Meet now" in Teams is enough to test detection, recording and the
+  automatic stop when you leave.
+- A debug bundle needs several GB in `target/`.
 
 ## Building a release
 

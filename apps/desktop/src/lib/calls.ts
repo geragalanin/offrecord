@@ -21,7 +21,8 @@ export type CallUi =
       mode: "prompt";
       app: CallAppView;
       shown_at_ms: number;
-      expires_at_ms: number;
+      /** When it shrinks to a pill; null = stays until answered. */
+      expires_at_ms: number | null;
       record_mic: boolean;
     }
   | { mode: "offer"; app: CallAppView }
@@ -63,6 +64,7 @@ export interface CallsStatus {
   detect: boolean;
   record_mic: boolean;
   record_video: boolean;
+  shrink_prompt: boolean;
   apps: CallAppStatus[];
   permissions: Record<PermissionKind, Permission>;
   recording: string | null;
@@ -75,6 +77,7 @@ export type CallsPatch = Partial<{
   detect: boolean;
   record_mic: boolean;
   record_video: boolean;
+  shrink_prompt: boolean;
   /** [app id, ask] */
   app: [string, boolean];
 }>;
@@ -90,4 +93,5 @@ export const callsApi = {
   requestPermission: (kind: PermissionKind) =>
     invoke<Permission>("calls_request_permission", { kind }),
   openSettings: (kind: PermissionKind) => invoke<void>("calls_open_settings", { kind }),
+  restart: () => invoke<void>("calls_restart"),
 };

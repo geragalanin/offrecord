@@ -338,7 +338,7 @@ function callUi(): CallUi {
         mode: "prompt",
         app: teams,
         shown_at_ms: now,
-        expires_at_ms: now + 20_000,
+        expires_at_ms: null,
         record_mic: true,
       };
   }
@@ -349,6 +349,7 @@ const callsStatus: CallsStatus = {
   detect: true,
   record_mic: true,
   record_video: true,
+  shrink_prompt: false,
   apps: [
     {
       id: "microsoft-teams",

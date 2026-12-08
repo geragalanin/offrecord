@@ -93,8 +93,8 @@ function Prompt({ ui }: { ui: Extract<CallUi, { mode: "prompt" }> }) {
     setBusy(true);
     void callsApi.respond(a).finally(() => setBusy(false));
   };
-  const total = Math.max(1, ui.expires_at_ms - ui.shown_at_ms);
-  const left = Math.max(0, ui.expires_at_ms - Date.now());
+  const total = ui.expires_at_ms ? Math.max(1, ui.expires_at_ms - ui.shown_at_ms) : 0;
+  const left = ui.expires_at_ms ? Math.max(0, ui.expires_at_ms - Date.now()) : 0;
   const name = ui.app.short_name;
   return (
     <Card>
@@ -143,16 +143,18 @@ function Prompt({ ui }: { ui: Extract<CallUi, { mode: "prompt" }> }) {
           </div>
         </div>
       </div>
-      {/* Time left before the prompt hides by itself. */}
-      <div className="absolute right-0 bottom-0 left-0 h-[2px] bg-subtle">
-        <div
-          className="h-full bg-border-strong"
-          style={{
-            width: `${(left / total) * 100}%`,
-            animation: `shrink ${left}ms linear forwards`,
-          }}
-        />
-      </div>
+      {/* Time left before the prompt shrinks to a pill (if it does). */}
+      {total > 0 ? (
+        <div className="absolute right-0 bottom-0 left-0 h-[2px] bg-subtle">
+          <div
+            className="h-full bg-border-strong"
+            style={{
+              width: `${(left / total) * 100}%`,
+              animation: `shrink ${left}ms linear forwards`,
+            }}
+          />
+        </div>
+      ) : null}
     </Card>
   );
 }
@@ -164,6 +166,42 @@ function Pill({ children }: { children: ReactNode }) {
         {children}
       </div>
     </Card>
+  );
+}
+
+/** A status icon in the indicator; clickable when it can fix something. */
+function IconButton({
+  title,
+  tone,
+  onClick,
+  children,
+}: {
+  title: string;
+  tone: "fg" | "subtle" | "muted" | "danger";
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  const color = {
+    fg: "text-fg",
+    subtle: "text-fg-subtle",
+    muted: "text-fg-subtle opacity-60",
+    danger: "text-danger",
+  }[tone];
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      disabled={!onClick}
+      onClick={onClick}
+      className={clsx(
+        "flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
+        color,
+        onClick ? "hover:bg-subtle" : "cursor-default",
+      )}
+    >
+      {children}
+    </button>
   );
 }
 
@@ -193,24 +231,24 @@ function Recording({ ui }: { ui: Extract<CallUi, { mode: "recording" }> }) {
           {clock((now - ui.started_at_ms) / 1000)}
         </span>
       </div>
-      <span
+      <IconButton
         title={micTitle}
-        className={clsx(
-          "flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
-          !ui.mic ? "text-danger" : speaking ? "text-fg" : "text-fg-subtle",
-        )}
+        tone={!ui.mic ? "danger" : speaking ? "fg" : "subtle"}
+        onClick={ui.mic ? undefined : () => void callsApi.openSettings("microphone")}
       >
         {ui.mic ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-      </span>
-      <span
+      </IconButton>
+      <IconButton
         title={ui.video ? "Recording the call window" : (ui.video_note ?? "Video is off")}
-        className={clsx(
-          "flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
-          ui.video ? "text-fg-subtle" : "text-fg-subtle opacity-60",
-        )}
+        tone={ui.video ? "subtle" : "muted"}
+        onClick={
+          ui.video || !ui.video_note?.includes("Screen Recording")
+            ? undefined
+            : () => void callsApi.openSettings("screen_recording")
+        }
       >
         {ui.video ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
-      </span>
+      </IconButton>
       <button
         type="button"
         disabled={stopping}

@@ -88,6 +88,9 @@ pub struct CallsConfig {
     pub record_mic: bool,
     /// Record the call window's video (needs Screen Recording permission).
     pub record_video: bool,
+    /// Shrink an unanswered prompt to a small pill after 20 s. Off: the
+    /// prompt stays until the user answers or the call ends.
+    pub shrink_prompt: bool,
 }
 
 impl Default for CallsConfig {
@@ -97,6 +100,7 @@ impl Default for CallsConfig {
             ignored_apps: Vec::new(),
             record_mic: true,
             record_video: true,
+            shrink_prompt: false,
         }
     }
 }

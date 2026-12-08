@@ -5,10 +5,11 @@ import { type ReactNode, useState } from "react";
 import { Button, clsx, Notice } from "../components/ui";
 import { type AppInfo, api, errorText } from "../lib/api";
 import { keys } from "../lib/data";
+import { CallPermissions } from "./CallsSettings";
 import { ApiKeys, ExtensionGuide } from "./Settings";
 
-type Step = "folder" | "keys" | "extension";
-const STEPS: Step[] = ["folder", "keys", "extension"];
+type Step = "folder" | "keys" | "calls" | "extension";
+const STEPS: Step[] = ["folder", "keys", "calls", "extension"];
 
 function Shell({
   step,
@@ -118,12 +119,33 @@ export function Onboarding({ info, onDone }: { info: AppInfo; onDone: () => void
         title="Add your AI keys"
         description="Keys stay in your system keychain. One xAI or OpenAI key is enough for transcripts and notes; add more to choose the best provider for each and fall back when one fails."
         footer={
-          <Button variant={anyStt ? "primary" : "secondary"} onClick={() => setStep("extension")}>
+          <Button variant={anyStt ? "primary" : "secondary"} onClick={() => setStep("calls")}>
             {anyStt ? "Continue" : "Skip for now"}
           </Button>
         }
       >
         <ApiKeys info={info} />
+      </Shell>
+    );
+  }
+
+  if (step === "calls") {
+    return (
+      <Shell
+        step={step}
+        title="Record calls from desktop apps"
+        description="When a call starts in Microsoft Teams, Zoom, Webex or Slack, Offrecord offers to record it. Allow these now so macOS doesn't ask in the middle of your first call."
+        footer={
+          <Button variant="primary" onClick={() => setStep("extension")}>
+            Continue
+          </Button>
+        }
+      >
+        <CallPermissions restartable={false} />
+        <p className="mt-4 text-[12px] text-fg-muted">
+          Skipped one? Settings → Calls shows what is missing and opens the right page of System
+          Settings.
+        </p>
       </Shell>
     );
   }

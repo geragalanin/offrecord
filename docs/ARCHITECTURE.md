@@ -107,10 +107,11 @@ listed in `offrecord_capture::apps` and work the same way).
 2. **Prompt.** A small always-on-top window (`prompt.html`, label
    `call-prompt`) appears in the top-right corner without taking focus:
    app icon, "Record this Teams call?", **Record**, **Not now** and **Don't
-   ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It hides
-   after 20 s or when the call ends. After **Record** it turns into a small,
-   draggable recording indicator with **Stop**; the menu bar menu has **Stop
-   Recording** too.
+   ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It stays
+   until answered or the call ends (`calls.shrink_prompt` shrinks it to a
+   small Record pill after 20 s instead). During a call the menu bar menu and
+   Settings → Calls can start a recording too. After **Record** it turns into
+   a small, draggable recording indicator with **Stop**.
 3. **Capture.** A Core Audio process tap (`CATapDescription`, stereo mixdown of
    all the app's processes, private, unmuted) inside a private tap-only
    aggregate device records what the call app plays: everyone else. A HAL
@@ -133,6 +134,11 @@ listed in `offrecord_capture::apps` and work the same way).
    as interrupted. From here on nothing differs from a Meet recording: the
    staging watcher finalizes it (tracks/mic + tracks/remote), then the pipeline
    transcribes, summarizes and indexes it.
+
+Permissions are asked ahead of time (an onboarding step and Settings →
+Calls); at Record time the microphone and system audio dialogs still appear
+if they were never answered, but Screen Recording is never asked mid-call
+(macOS applies it only after a restart), so such a call is recorded as audio.
 
 The call app's mute state is not read, so the microphone is recorded for the
 whole call (the prompt and Settings say so); **Settings → Calls → Record my

@@ -17,17 +17,17 @@ const PERMISSIONS: { kind: PermissionKind; label: string; hint: string }[] = [
   {
     kind: "system_audio",
     label: "System Audio Recording",
-    hint: "Lets Offrecord hear the call app, so everyone else is in the recording.",
+    hint: "Needed. Lets Offrecord hear the call app, so everyone else is in the recording.",
   },
   {
     kind: "microphone",
     label: "Microphone",
-    hint: "Records your own voice on a separate track.",
+    hint: "Your own voice, on a separate track.",
   },
   {
     kind: "screen_recording",
     label: "Screen Recording",
-    hint: "For video of the call window. After allowing it, video starts with the next call.",
+    hint: "For video of the call window only. macOS applies it after Offrecord restarts.",
   },
 ];
 
@@ -41,7 +41,7 @@ function StatusBadge({ status }: { status: Permission }) {
   }
   const text = {
     denied: "Not allowed",
-    not_determined: "Not asked yet",
+    not_determined: "Not allowed yet",
     unknown: "Asked when first needed",
     unsupported: "Not available",
   }[status];
@@ -53,47 +53,110 @@ function PermissionRow({
   label,
   hint,
   status,
+  restartable,
   onChanged,
 }: {
   kind: PermissionKind;
   label: string;
   hint: string;
   status: Permission;
+  restartable: boolean;
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  // macOS asks only once; after that only System Settings can change it.
-  // Screen Recording cannot tell "not asked" from "denied", so it always
-  // offers System Settings next to the request.
-  const canAsk = status === "not_determined";
+  const [asked, setAsked] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // macOS shows its dialog only once; after that (or if the user said no)
+  // only System Settings can change it, so the button goes there instead.
+  // Screen Recording cannot tell "not asked yet" from "not allowed".
+  const canAsk = status === "not_determined" && !asked;
+  const screen = kind === "screen_recording";
+  const showRestart = screen && restartable && asked && status !== "granted";
+  const ask = async () => {
+    setBusy(true);
+    setAsked(true);
+    await callsApi.requestPermission(kind).catch(() => undefined);
+    setBusy(false);
+    onChanged();
+  };
+  const openSettings = () => {
+    setAsked(true);
+    void callsApi.openSettings(kind);
+  };
   return (
-    <Field label={label} hint={hint}>
-      <StatusBadge status={status} />
-      {canAsk ? (
-        <Button
-          size="sm"
-          loading={busy}
-          onClick={async () => {
-            setBusy(true);
-            await callsApi.requestPermission(kind).catch(() => undefined);
-            setBusy(false);
-            onChanged();
-          }}
-        >
-          Allow…
-        </Button>
+    <div className="border-b border-border py-4 last:border-b-0">
+      <div className="flex items-start justify-between gap-6">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium">{label}</div>
+          <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <StatusBadge status={status} />
+          {status === "granted" || status === "unsupported" ? null : canAsk ? (
+            <Button size="sm" variant="primary" loading={busy} onClick={() => void ask()}>
+              Allow…
+            </Button>
+          ) : (
+            <Button size="sm" onClick={openSettings}>
+              Open System Settings <ExternalLink className="h-3 w-3" />
+            </Button>
+          )}
+        </div>
+      </div>
+      {showRestart ? (
+        <div className="mt-3 flex items-center gap-3 rounded-lg border border-border bg-subtle px-3 py-2 text-[12px] text-fg-muted">
+          <span className="flex-1">
+            Turned Offrecord on under Screen Recording? Restart Offrecord to start recording video.
+          </span>
+          <Button
+            size="sm"
+            onClick={() => {
+              setError(null);
+              callsApi.restart().catch((e) => setError(errorText(e)));
+            }}
+          >
+            Restart Offrecord
+          </Button>
+        </div>
       ) : null}
-      {status !== "granted" && status !== "unsupported" ? (
-        <Button
-          size="sm"
-          variant={canAsk ? "ghost" : "secondary"}
-          title="Open System Settings"
-          onClick={() => void callsApi.openSettings(kind)}
-        >
-          {canAsk ? <ExternalLink className="h-3.5 w-3.5" /> : "Open System Settings"}
-        </Button>
+      {error ? (
+        <Notice tone="danger" className="mt-2">
+          {error}
+        </Notice>
       ) : null}
-    </Field>
+    </div>
+  );
+}
+
+/** The permissions calls need, with what to do for each. */
+export function CallPermissions({ restartable = true }: { restartable?: boolean }) {
+  const client = useQueryClient();
+  const { data: status } = useQuery({
+    queryKey: KEY,
+    queryFn: callsApi.status,
+    refetchInterval: 3_000,
+  });
+  if (!status) return null;
+  const refresh = () => void client.invalidateQueries({ queryKey: KEY });
+  const missingAudio = status.permissions.system_audio === "denied";
+  return (
+    <div>
+      {missingAudio ? (
+        <Notice className="mb-2">
+          Without System Audio Recording, recordings have only your microphone. Open System Settings
+          and turn on Offrecord under System Audio Recording Only.
+        </Notice>
+      ) : null}
+      {PERMISSIONS.map((p) => (
+        <PermissionRow
+          key={p.kind}
+          {...p}
+          status={status.permissions[p.kind]}
+          restartable={restartable}
+          onChanged={refresh}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -204,6 +267,16 @@ export function CallsSettings() {
               />
             </Field>
             <Field
+              label="Shrink the prompt after 20 seconds"
+              hint="Off: the prompt stays until you answer it or the call ends. On: an unanswered prompt shrinks to a small Record button."
+            >
+              <Switch
+                checked={status.shrink_prompt}
+                label="Shrink the prompt after 20 seconds"
+                onChange={(shrink_prompt) => patch({ shrink_prompt })}
+              />
+            </Field>
+            <Field
               label="Record my microphone"
               hint="Your microphone is recorded for the whole call, even while you're muted in the call app: Offrecord can't see its mute button. Turn this off to record only the other participants."
             >
@@ -249,18 +322,12 @@ export function CallsSettings() {
 
             <h2 className="mt-8 mb-1 text-[13px] font-semibold">Permissions</h2>
             <p className="text-[12px] text-fg-muted">
-              macOS asks for each permission once. To change an answer later, use System Settings →
-              Privacy & Security.
+              macOS asks for each permission once. Allowing them here, before your next call, saves
+              dialogs during the call. Changed your mind later? The buttons open the right page of
+              System Settings.
             </p>
             <div className="mt-1">
-              {PERMISSIONS.map((p) => (
-                <PermissionRow
-                  key={p.kind}
-                  {...p}
-                  status={status.permissions[p.kind]}
-                  onChanged={refresh}
-                />
-              ))}
+              <CallPermissions />
             </div>
           </>
         ) : null}

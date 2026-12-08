@@ -17,8 +17,9 @@
 //!               off for END_AFTER in any phase ─▶ (none), Stop if Recording
 //! ```
 //!
-//! The offer never disappears by itself while the call goes on: after
-//! `prompt_for_ms` it only shrinks. A call can also be recorded by hand
+//! The offer never disappears by itself while the call goes on. By default it
+//! stays as it is until answered; with `shrink` it becomes a small pill after
+//! `prompt_for_ms`. A call can also be recorded by hand
 //! ([`Detector::record`]) in any phase, e.g. from the menu bar.
 
 use std::collections::BTreeMap;
@@ -59,6 +60,9 @@ pub struct Observation<'a> {
     pub ignored: &'a [String],
     /// Something else is being recorded (a Meet tab, or another call).
     pub busy: bool,
+    /// Shrink an unanswered prompt to a small pill after `prompt_for_ms`
+    /// (off: it stays until answered or the call ends).
+    pub shrink: bool,
 }
 
 /// What the app should do.
@@ -191,6 +195,7 @@ impl Detector {
                 call.phase = Phase::Quiet;
                 actions.push(Action::HidePrompt(id));
             } else if let Phase::Prompting { shown_at_ms } = call.phase
+                && o.shrink
                 && o.now_ms.saturating_sub(shown_at_ms) >= t.prompt_for_ms
             {
                 call.phase = Phase::Offered;
@@ -279,6 +284,7 @@ mod tests {
         enabled: bool,
         ignored: Vec<String>,
         busy: bool,
+        shrink: bool,
     }
 
     impl Sim {
@@ -289,6 +295,7 @@ mod tests {
                 enabled: true,
                 ignored: Vec::new(),
                 busy: false,
+                shrink: true,
             }
         }
 
@@ -304,6 +311,7 @@ mod tests {
                     enabled: self.enabled,
                     ignored: &self.ignored,
                     busy: self.busy,
+                    shrink: self.shrink,
                 }));
             }
             out
@@ -334,6 +342,16 @@ mod tests {
         assert!(s.run(10, &[]).is_empty());
         assert_eq!(s.d.phase(TEAMS), None);
         assert_eq!(s.run(3, &[TEAMS]), vec![Action::Prompt(TEAMS)]);
+    }
+
+    #[test]
+    fn without_shrinking_the_prompt_stays_until_answered() {
+        let mut s = Sim::new();
+        s.shrink = false;
+        assert_eq!(s.run(3, &[TEAMS]), vec![Action::Prompt(TEAMS)]);
+        assert!(s.run(120, &[TEAMS]).is_empty());
+        assert!(matches!(s.d.phase(TEAMS), Some(Phase::Prompting { .. })));
+        assert_eq!(s.d.dismiss(TEAMS), Some(Action::HidePrompt(TEAMS)));
     }
 
     #[test]

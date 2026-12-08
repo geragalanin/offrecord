@@ -52,7 +52,8 @@ pub enum CallUi {
     Prompt {
         app: AppView,
         shown_at_ms: i64,
-        expires_at_ms: i64,
+        /// When it shrinks to a pill; `None` = stays until answered.
+        expires_at_ms: Option<i64>,
         record_mic: bool,
     },
     /// The prompt nobody answered, shrunk to a small "Record" pill that
@@ -356,16 +357,18 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
         mic_note = Some("Your mic isn't recorded (Settings → Calls).".to_string());
         false
     };
-    // Video needs Screen Recording. Without it the call is recorded as audio
-    // and macOS is asked (it shows its own dialog once); video starts with
-    // the next call after the user allows it.
+    // Video needs Screen Recording. It is never asked for mid-call (macOS
+    // sends the user to System Settings and wants a restart): the call is
+    // recorded as audio and the indicator says how to turn video on.
     let mut video_note = None;
     let video_encoder = if !config.calls.record_video {
         None
     } else if offrecord_capture::permission(PermissionKind::ScreenRecording) != Permission::Granted
     {
-        offrecord_capture::request_permission(PermissionKind::ScreenRecording, Box::new(|_| {}));
-        video_note = Some("No video: allow Screen Recording for Offrecord.".to_string());
+        video_note = Some(
+            "No video: allow Screen Recording for Offrecord, then restart it (Settings → Calls)."
+                .to_string(),
+        );
         None
     } else if let Some(enc) = ffmpeg.h264_encoder() {
         Some(enc.to_string())
@@ -497,6 +500,7 @@ fn tick(app: &AppHandle, tick_no: u64) {
             && offrecord_capture::support().is_ok(),
         ignored: &config.calls.ignored_apps,
         busy,
+        shrink: config.calls.shrink_prompt,
     });
     let mut stop = false;
     for action in actions {
@@ -512,7 +516,10 @@ fn tick(app: &AppHandle, tick_no: u64) {
                 inner.ui = CallUi::Prompt {
                     app: view,
                     shown_at_ms: shown,
-                    expires_at_ms: shown + Timing::default().prompt_for_ms as i64,
+                    expires_at_ms: config
+                        .calls
+                        .shrink_prompt
+                        .then(|| shown + Timing::default().prompt_for_ms as i64),
                     record_mic: config.calls.record_mic,
                 };
                 inner.hide_at = None;
@@ -723,6 +730,7 @@ pub struct CallsStatus {
     detect: bool,
     record_mic: bool,
     record_video: bool,
+    shrink_prompt: bool,
     apps: Vec<AppStatus>,
     permissions: Permissions,
     /// App id being recorded right now.
@@ -758,6 +766,7 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
         detect: config.calls.detect,
         record_mic: config.calls.record_mic,
         record_video: config.calls.record_video,
+        shrink_prompt: config.calls.shrink_prompt,
         apps,
         permissions: Permissions {
             microphone: offrecord_capture::permission(PermissionKind::Microphone),
@@ -775,6 +784,7 @@ pub struct CallsPatch {
     detect: Option<bool>,
     record_mic: Option<bool>,
     record_video: Option<bool>,
+    shrink_prompt: Option<bool>,
     /// `(app id, ask)`: whether to offer recording calls in that app.
     app: Option<(String, bool)>,
 }
@@ -791,6 +801,9 @@ pub fn calls_update(app: AppHandle, patch: CallsPatch) -> Result<(), String> {
     }
     if let Some(v) = patch.record_video {
         config.calls.record_video = v;
+    }
+    if let Some(v) = patch.shrink_prompt {
+        config.calls.shrink_prompt = v;
     }
     if let Some((id, ask)) = patch.app {
         if apps::app_by_id(&id).is_none() {
@@ -811,6 +824,15 @@ pub async fn calls_request_permission(kind: PermissionKind) -> Permission {
     tauri::async_runtime::spawn_blocking(move || ensure(kind))
         .await
         .unwrap_or(Permission::Unknown)
+}
+
+/// Restarts Offrecord (macOS applies Screen Recording after a restart).
+#[tauri::command(async)]
+pub fn calls_restart(app: AppHandle) -> Result<(), String> {
+    if app.state::<Calls>().lock().recording.is_some() {
+        return Err("Stop the recording before restarting Offrecord.".into());
+    }
+    app.restart()
 }
 
 #[tauri::command(async)]

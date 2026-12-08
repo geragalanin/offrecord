@@ -77,19 +77,22 @@ on the Meet page works too.
 No extension needed (macOS 14.2 or later). Keep Offrecord running; closing
 its window keeps it in the menu bar.
 
+0. Allow the permissions once, ahead of time: the setup asks for them, or go
+   to **Settings → Calls → Permissions** (System Audio Recording, Microphone,
+   and Screen Recording for video; restart Offrecord after Screen Recording).
+   Declined one? The button there opens the right page of System Settings.
 1. Start or join a call in the Teams app. A small window appears in the
-   top-right corner: **Record this Teams call?**
-2. Click **Record**. The first time, macOS asks to let Offrecord record
-   **system audio** (to hear the others) and the **microphone** (your voice).
-   Allow both. For video of the call window macOS also asks for **Screen
-   Recording**; once you allow it in System Settings, video starts with the
-   next call (until then calls are recorded as audio).
+   top-right corner: **Record this Teams call?** It stays until you answer
+   it or the call ends.
+2. Click **Record**. If you skipped step 0, macOS now asks for **system
+   audio** and the **microphone**; allow both. Without Screen Recording the
+   call is recorded as audio, and the indicator links to the setting.
 3. A small indicator shows the recording time; drag it anywhere. Recording
    stops when the call ends, or press **Stop** (also in the menu bar menu).
 
-If you don't answer, the prompt shrinks to a small **Record** pill that stays
-until the call ends; the menu bar menu also offers **Record Teams Call**
-during a call. **Not now** skips this call; **Don't ask for Teams** stops asking for Teams
+During a call the menu bar menu also offers **Record Teams Call**. Prefer a
+less visible prompt? **Settings → Calls → Shrink the prompt after 20
+seconds** turns an unanswered prompt into a small **Record** pill. **Not now** skips this call; **Don't ask for Teams** stops asking for Teams
 calls. **Settings → Calls** turns detection on or off per app, shows the
 permissions and opens the right System Settings pane if you declined one.
 

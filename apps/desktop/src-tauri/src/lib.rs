@@ -154,10 +154,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while starting Offrecord");
 
-    app.run(|handle, event| {
+    app.run(|_handle, _event| {
         // Clicking the Dock icon (or opening the app again) shows the window.
-        if let tauri::RunEvent::Reopen { .. } = event {
-            tray::show_main(handle);
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = _event {
+            tray::show_main(_handle);
         }
     });
 }

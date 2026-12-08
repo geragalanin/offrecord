@@ -48,6 +48,17 @@ fail() {
   exit 1
 }
 
+# Ejects a disk image. Right after mounting, Spotlight may still hold it
+# ("Resource busy"), so it tries a few times before forcing it.
+detach() {
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    hdiutil detach "$1" -quiet 2>/dev/null && return 0
+    sleep "$attempt"
+  done
+  hdiutil detach "$1" -force -quiet
+}
+
 # What the package step sets up, taken down however the script ends.
 tmp=""
 keychain=""
@@ -55,8 +66,7 @@ keychain_password=""
 mounted=""
 cleanup() {
   if [[ -n "$mounted" ]]; then
-    hdiutil detach "$mounted" -quiet >/dev/null 2>&1 ||
-      hdiutil detach "$mounted" -force -quiet >/dev/null 2>&1 || true
+    detach "$mounted" >/dev/null 2>&1 || true
   fi
   if [[ -n "$keychain" ]]; then
     security delete-keychain "$keychain" >/dev/null 2>&1 || true
@@ -230,7 +240,7 @@ package() {
   xcrun stapler validate "$mounted/Offrecord.app" >/dev/null ||
     fail "the app inside the disk image lost its notarization ticket."
   [[ -L "$mounted/Applications" ]] || fail "the disk image has no Applications shortcut."
-  hdiutil detach "$mounted" -quiet
+  detach "$mounted"
   mounted=""
   codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$dmg"
 

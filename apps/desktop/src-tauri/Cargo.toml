@@ -38,3 +38,13 @@ tauri-plugin-updater = "2.14.1"
 # Windows and Linux start a second copy when Offrecord is opened again.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2"
+
+# Asks whether a folder is writable without writing into it (updates.rs).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1.6", features = ["process"] }

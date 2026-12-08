@@ -25,7 +25,7 @@
 //! .deb package is installed by dpkg after the user enters their password.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use offrecord_core::paths;
@@ -361,6 +361,10 @@ fn install_when_quiet(app: &AppHandle) {
     tracing::info!("Offrecord is idle: installing the update");
     let app = app.clone();
     std::thread::spawn(move || {
+        // Again, right before: a call or a job may have started meanwhile.
+        if !quiet(&app) {
+            return;
+        }
         if let Err(e) = install(&app) {
             tracing::warn!("automatic update: {e}");
         }
@@ -393,44 +397,62 @@ fn quiet(app: &AppHandle) -> bool {
 }
 
 /// Whether the update can replace Offrecord without asking for a password,
-/// which an automatic update must never do: the user can write to the
-/// folder the update replaces files in, and the package isn't one that only
-/// root can install.
+/// which an automatic update must never do: the user can write to every
+/// folder the update renames files in, and the package isn't one that only
+/// root can install. Worked out once: it doesn't change while Offrecord runs.
 fn installs_without_password(app: &AppHandle) -> bool {
-    let exe = std::env::current_exe().ok();
-    #[cfg(target_os = "linux")]
-    let appimage = app.env().appimage.map(PathBuf::from);
-    #[cfg(not(target_os = "linux"))]
-    let appimage: Option<PathBuf> = {
-        let _ = app;
-        None
-    };
-    match replaced_folder(Installer::current(), exe.as_deref(), appimage.as_deref()) {
-        Some(folder) => writable(&folder),
-        None => false,
-    }
+    static ANSWER: OnceLock<bool> = OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        let exe = std::env::current_exe().ok();
+        #[cfg(target_os = "linux")]
+        let appimage = app.env().appimage.map(PathBuf::from);
+        #[cfg(not(target_os = "linux"))]
+        let appimage: Option<PathBuf> = {
+            let _ = app;
+            None
+        };
+        replaced_folders(Installer::current(), exe.as_deref(), appimage.as_deref())
+            .is_some_and(|folders| folders.iter().all(|f| writable(f)))
+    })
 }
 
-/// The folder an update writes into, or `None` when it needs root (the
-/// .deb) or this copy can't be updated.
-fn replaced_folder(
+/// The folders an update renames files in, or `None` when it needs root
+/// (the .deb) or this copy can't be updated.
+fn replaced_folders(
     installer: Option<Installer>,
     exe: Option<&Path>,
     appimage: Option<&Path>,
-) -> Option<PathBuf> {
+) -> Option<Vec<PathBuf>> {
     match installer? {
-        // .../Offrecord.app/Contents/MacOS/offrecord-desktop: the folder
-        // holding Offrecord.app.
-        Installer::App => exe?.ancestors().nth(4).map(Path::to_path_buf),
+        // .../Offrecord.app/Contents/MacOS/offrecord-desktop. The updater
+        // swaps Offrecord.app for the new bundle: a folder moved to another
+        // folder must be writable itself (its `..` changes), as must the
+        // folder holding it. Where the swap is refused (Offrecord.app belongs
+        // to another user, say), the updater asks for an administrator
+        // password.
+        Installer::App => {
+            let bundle = exe?.ancestors().nth(3)?;
+            Some(vec![bundle.parent()?.to_path_buf(), bundle.to_path_buf()])
+        }
         // The install folder, where the installer replaces the executables.
-        Installer::Nsis => exe?.parent().map(Path::to_path_buf),
+        Installer::Nsis => Some(vec![exe?.parent()?.to_path_buf()]),
         // The new AppImage is written next to the old one, which is moved
         // aside first.
-        Installer::AppImage => appimage?.parent().map(Path::to_path_buf),
+        Installer::AppImage => Some(vec![appimage?.parent()?.to_path_buf()]),
         Installer::Deb => None,
     }
 }
 
+/// Whether this user may create, rename and delete entries in `folder`.
+/// Asked of the system on Unix, without writing anything into
+/// /Applications or the AppImage's folder.
+#[cfg(unix)]
+fn writable(folder: &Path) -> bool {
+    rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_ok()
+}
+
+/// Windows has no such question for folders: try it.
+#[cfg(not(unix))]
 fn writable(folder: &Path) -> bool {
     let probe = folder.join(format!(".offrecord-update-{}", std::process::id()));
     let writable = std::fs::create_dir(&probe).is_ok();
@@ -524,33 +546,58 @@ mod tests {
     }
 
     #[test]
-    fn folder_each_update_writes_into() {
+    fn folders_each_update_writes_into() {
         let mac = Path::new("/Applications/Offrecord.app/Contents/MacOS/offrecord-desktop");
         assert_eq!(
-            replaced_folder(Some(Installer::App), Some(mac), None),
-            Some(PathBuf::from("/Applications"))
+            replaced_folders(Some(Installer::App), Some(mac), None),
+            Some(vec![
+                PathBuf::from("/Applications"),
+                PathBuf::from("/Applications/Offrecord.app")
+            ])
         );
         let win = Path::new("/Users/me/AppData/Local/Offrecord/offrecord-desktop.exe");
         assert_eq!(
-            replaced_folder(Some(Installer::Nsis), Some(win), None),
-            Some(PathBuf::from("/Users/me/AppData/Local/Offrecord"))
+            replaced_folders(Some(Installer::Nsis), Some(win), None),
+            Some(vec![PathBuf::from("/Users/me/AppData/Local/Offrecord")])
         );
         // Inside an AppImage the executable lives in a temporary mount; the
         // file to replace is the AppImage itself.
         let mounted = Path::new("/tmp/.mount_OffrecXYZ/usr/bin/offrecord-desktop");
         let appimage = Path::new("/home/me/Applications/Offrecord.AppImage");
         assert_eq!(
-            replaced_folder(Some(Installer::AppImage), Some(mounted), Some(appimage)),
-            Some(PathBuf::from("/home/me/Applications"))
+            replaced_folders(Some(Installer::AppImage), Some(mounted), Some(appimage)),
+            Some(vec![PathBuf::from("/home/me/Applications")])
         );
         assert_eq!(
-            replaced_folder(Some(Installer::AppImage), Some(mounted), None),
+            replaced_folders(Some(Installer::AppImage), Some(mounted), None),
             None
         );
         // dpkg runs as root: never without the user's password.
         let deb = Path::new("/usr/bin/offrecord-desktop");
-        assert_eq!(replaced_folder(Some(Installer::Deb), Some(deb), None), None);
-        assert_eq!(replaced_folder(None, Some(deb), None), None);
+        assert_eq!(
+            replaced_folders(Some(Installer::Deb), Some(deb), None),
+            None
+        );
+        assert_eq!(replaced_folders(None, Some(deb), None), None);
+    }
+
+    /// A folder of another user's (here: one without write permission) is
+    /// not writable, so the update would need a password.
+    #[cfg(unix)]
+    #[test]
+    fn writable_follows_the_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        assert!(writable(dir.path()));
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let running_as_root = rustix::process::geteuid().is_root();
+        assert_eq!(writable(&locked), running_as_root);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!writable(&dir.path().join("missing")));
+        // Nothing was written to find out.
+        assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 0);
     }
 }
 

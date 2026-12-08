@@ -464,9 +464,11 @@ one job per platform and a last one that puts them together:
   read-only copy macOS makes of a fresh download (App Translocation),
   Offrecord can't update itself and is gone with the disk. At launch from
   such a place it offers to move itself to Applications
-  (`src-tauri/src/applications.rs`): it copies itself there (the copy
-  already there goes to the Trash, as with Finder's Replace), drops the
-  quarantine flag the user already went past, quits, opens the new copy and
+  (`src-tauri/src/applications.rs`): it copies itself there under a hidden
+  name, and only once the copy is complete sends the copy already there to
+  the Trash (as Finder's Replace does) and renames its own into place, so a
+  failed copy changes nothing. It drops the quarantine flag the user already
+  went past, quits, opens the new copy once the old process is gone and
   ejects the disk image.
 - **Secrets apart from the build.** Each platform job compiles in one step
   and signs in the next, so dependencies' build scripts never see the keys.
@@ -515,7 +517,11 @@ one job per platform and a last one that puts them together:
   user's next launch). How the new version replaces the old one depends on
   the package, which the bundler writes into the executable:
   - macOS: the archive replaces Offrecord.app, then Offrecord restarts. The
-    folder that must be writable is the one holding Offrecord.app.
+    updater swaps the bundle for the new one, so both Offrecord.app and the
+    folder holding it must be writable; where they aren't (an Offrecord.app
+    another user installed, say), the swap needs an administrator password.
+    Write access is asked of the system (`access`), not tried, so nothing is
+    written into /Applications to find out.
   - Windows: the downloaded installer runs in passive mode (a progress bar,
     no questions), closes Offrecord, replaces the files in the install
     folder and starts the new version with the same arguments. The marker is

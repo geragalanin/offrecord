@@ -30,8 +30,9 @@
 
 - Ship ffmpeg inside the app (signed with it), so a download needs nothing
   else.
-- Windows and Linux wording in the UI: it says "menu bar", "Finder" and
-  ⌥⇧R everywhere; the window keeps room for macOS's window buttons.
+- Windows and Linux wording in the UI: it says "menu bar", "Finder", ⌥⇧R
+  and ⌘⇧G (the extension steps) everywhere; the window keeps room for
+  macOS's window buttons.
 - Linux on ARM (aarch64) and Windows on ARM builds.
 - Build releases and run CI on Apple-silicon runners again (`macos-latest`)
   before GitHub retires its Intel macOS images in fall 2027.

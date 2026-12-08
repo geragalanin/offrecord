@@ -132,11 +132,12 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // Opening Offrecord again starts a second copy on Windows and Linux
     // (macOS reopens the running one): it would watch the same staging
-    // folder. The second copy quits and the first shows its window. First
-    // plugin, so the second copy quits before setting anything up.
+    // folder. The second copy quits and the first shows its window, as the
+    // Dock icon does on macOS (`tray::reopen`). First plugin, so the second
+    // copy quits before setting anything up.
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        tray::show_main(app);
+        tray::reopen(app);
     }));
     let mut builder = builder
         .plugin(tauri_plugin_opener::init())

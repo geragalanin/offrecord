@@ -65,6 +65,19 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
+/// The Dock icon or Open Offrecord: the window, and the call setup in front
+/// of it while it is open (a step to finish first). Not for every
+/// `show_main`: the setup's own Add key opens Settings, which must not end up
+/// behind it.
+pub fn reopen(app: &AppHandle) {
+    show_main(app);
+    if let Some(setup) = app.get_webview_window(crate::calls::SETUP_WINDOW)
+        && setup.is_visible().unwrap_or(false)
+    {
+        let _ = setup.set_focus();
+    }
+}
+
 /// Hides the main window and the Dock icon; the app keeps running.
 pub fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -149,7 +162,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show_main(app),
+            "open" => reopen(app),
             "import" => open_and_emit(app, "import"),
             "usage" => open_and_emit(app, "usage"),
             "settings" | "app-settings" => open_and_emit(app, "settings"),

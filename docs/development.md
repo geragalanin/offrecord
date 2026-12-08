@@ -300,7 +300,8 @@ pinned by version and hash in the workflow).
 ### Cutting a release
 
 1. Set the version in `Cargo.toml` (`[workspace.package] version`): `0.2.0`,
-   or `0.2.0-rc.1` for a pre-release. It is the app's only version number.
+   or `0.2.0-rc.1` for a pre-release. It is the app's only version number;
+   the bundled Chrome extension takes it too.
 2. Commit, tag `v<version>` and push both:
 
    ```bash

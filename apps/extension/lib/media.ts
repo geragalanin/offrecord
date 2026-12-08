@@ -27,8 +27,10 @@ export function blobToBase64(blob: Blob): Promise<string> {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
     reader.onload = () => {
+      // `data:<type>;base64,<data>`. The type can hold commas itself
+      // (`video/mp4;codecs=avc1.42E01F,mp4a.40.2`); the data never does.
       const url = String(reader.result);
-      resolve(url.slice(url.indexOf(",") + 1));
+      resolve(url.slice(url.lastIndexOf(",") + 1));
     };
     reader.readAsDataURL(blob);
   });

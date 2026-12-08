@@ -85,10 +85,16 @@ Studio) can write notes without any key.
 ## 4. Install the Chrome extension
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and choose the extension folder (**Settings →
-   Chrome extension → Show extension folder**).
+2. Drag the extension folder onto that page: **Settings → Chrome extension
+   → Show in Finder** opens it inside the app. Or click **Load unpacked**,
+   press <kbd>⌘⇧G</kbd>, paste
+   `/Applications/Offrecord.app/Contents/Resources/extension` (the same
+   settings page has a copy button), press Return and click **Select**; that
+   window doesn't look inside apps on its own. Updates of the app update the
+   extension too; Chrome picks them up when it restarts.
 3. Pin Offrecord from the puzzle icon, and allow the microphone on the setup
-   page that opens.
+   page that opens: in Chrome's question choose **Allow while visiting the
+   site**. The site is the extension itself, so that covers every call.
 
 Works in Chrome, Arc, Brave, Edge and other Chromium browsers (on Windows:
 Chrome, Edge, Brave and Chromium; on Linux: Chrome, Chromium, Brave, Edge

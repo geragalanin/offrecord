@@ -1,4 +1,18 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "wxt";
+
+/**
+ * The app's version (Cargo.toml, [workspace.package]): the extension ships
+ * inside the app, so it carries the same one. Chrome's `version` takes only
+ * numbers, so WXT makes 0.2.0 out of 0.2.0-rc.1 and shows the whole of it as
+ * `version_name`.
+ */
+function appVersion(): string {
+  const cargo = readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8");
+  const version = cargo.match(/^\[workspace\.package\][^[]*?^version\s*=\s*"([^"]+)"/m)?.[1];
+  if (!version) throw new Error("No [workspace.package] version in Cargo.toml");
+  return version;
+}
 
 /**
  * Public half of the extension signing key. It pins the extension ID to
@@ -11,6 +25,7 @@ const PUBLIC_KEY =
 export default defineConfig({
   manifest: {
     name: "Offrecord",
+    version_name: appVersion(),
     description: "Record Google Meet and Microsoft Teams calls to your own computer.",
     key: PUBLIC_KEY,
     minimum_chrome_version: "126",

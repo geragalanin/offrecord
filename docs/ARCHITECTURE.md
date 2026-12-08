@@ -503,7 +503,10 @@ one job per platform and a last one that puts them together:
   with their own certificate, would replace itself with ours and lose its
   macOS permissions with the change of signature.
 - **One version.** `[workspace.package] version` in Cargo.toml is the app's
-  version (tauri.conf.json has none), and the tag must be `v<version>`.
+  version (tauri.conf.json has none), and the tag must be `v<version>`. The
+  Chrome extension ships inside the app and takes it too (`wxt.config.ts`):
+  Chrome's `version` holds only numbers (0.2.0), `version_name` the whole
+  (0.2.0-rc.1).
 
 ## MCP
 

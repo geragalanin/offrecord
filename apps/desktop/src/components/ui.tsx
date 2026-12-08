@@ -199,11 +199,12 @@ export function Segmented<T extends string>({
   options: { value: T; label: string }[];
 }) {
   return (
-    <div className="inline-flex rounded-md bg-subtle p-0.5">
+    <div className="inline-flex shrink-0 rounded-md bg-subtle p-0.5">
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
+          aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}
           className={clsx(
             "h-7 rounded-[6px] px-3 text-[13px] font-medium transition-colors",

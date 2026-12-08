@@ -36,7 +36,7 @@ prompt and in Settings → Calls. Turn off **Record my microphone** there to
 record only the other participants.
 
 Video of a desktop call contains only the call window, never the rest of your
-screen, and can be turned off in Settings → Calls.
+screen. Settings → Calls → Video or audio records any service as audio only.
 
 Offrecord only records a desktop call after you click **Record**. Detecting a call reads which apps use the microphone; it records
 nothing.

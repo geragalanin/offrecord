@@ -204,7 +204,7 @@ export function PermissionChecklist({
   const items = ITEMS.filter(
     (i) =>
       (i.kind !== "microphone" || status.record_mic) &&
-      (i.kind !== "screen_recording" || status.record_video),
+      (i.kind !== "screen_recording" || status.records_video),
   );
   return (
     <ul

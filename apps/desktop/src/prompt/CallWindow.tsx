@@ -1,5 +1,17 @@
 import { listen } from "@tauri-apps/api/event";
-import { AlertCircle, Check, Mic, MicOff, Phone, Square, Video, VideoOff, X } from "lucide-react";
+import {
+  AlertCircle,
+  AudioLines,
+  Check,
+  type LucideIcon,
+  Mic,
+  MicOff,
+  Phone,
+  Square,
+  Video,
+  VideoOff,
+  X,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { clsx, Spinner } from "../components/ui";
 import {
@@ -86,32 +98,58 @@ function CloseButton({ onClick, label }: { onClick: () => void; label: string })
   );
 }
 
+/** Video and audio, or audio only, for this call (Settings → Calls sets the default). */
+function ModeToggle({ video, onChange }: { video: boolean; onChange: (video: boolean) => void }) {
+  const item = (on: boolean, label: string, Icon: LucideIcon) => (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={video === on}
+      onClick={() => onChange(on)}
+      className={clsx(
+        "flex h-5 w-6 items-center justify-center rounded-[5px]",
+        video === on ? "bg-bg text-fg ring-1 ring-border" : "text-fg-subtle hover:text-fg",
+      )}
+    >
+      <Icon className="h-3 w-3" />
+    </button>
+  );
+  return (
+    <div className="flex shrink-0 rounded-md bg-subtle p-0.5">
+      {item(true, "Video and audio", Video)}
+      {item(false, "Audio only", AudioLines)}
+    </div>
+  );
+}
+
 function Prompt({ ui }: { ui: Extract<CallUi, { mode: "prompt" }> }) {
   const [busy, setBusy] = useState(false);
+  const [video, setVideo] = useState(ui.video);
   const answer = (a: "record" | "not_now" | "dont_ask") => {
     setBusy(true);
-    void callsApi.respond(a).finally(() => setBusy(false));
+    void callsApi.respond(a, a === "record" ? video : undefined).finally(() => setBusy(false));
   };
   const total = ui.expires_at_ms ? Math.max(1, ui.expires_at_ms - ui.shown_at_ms) : 0;
   const left = ui.expires_at_ms ? Math.max(0, ui.expires_at_ms - Date.now()) : 0;
   const name = ui.app.short_name;
+  const what = video ? "Video and audio" : "Audio only";
   return (
     <Card>
       <div className="flex h-full gap-3 px-3.5 pt-3.5 pb-3">
         <AppIcon app={ui.app} />
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-start gap-2">
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] font-semibold leading-5">
-                Record this {name} {ui.app.call_noun}?
-              </div>
-              <div className="mt-0.5 text-[12px] leading-4 text-fg-muted">
-                {ui.record_mic
-                  ? `Includes your microphone, even while you're muted in ${name}.`
-                  : "Only the other participants are recorded."}
-              </div>
+            <div className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-5">
+              Record this {name} {ui.app.call_noun}?
             </div>
+            <ModeToggle video={video} onChange={setVideo} />
             <CloseButton label="Not now" onClick={() => answer("not_now")} />
+          </div>
+          <div className="mt-0.5 text-[12px] leading-4 text-fg-muted">
+            {ui.record_mic
+              ? `${what}, with your microphone even while you're muted in ${name}.`
+              : `${what}. Only the other participants are recorded.`}
           </div>
           <div className="mt-auto flex items-center gap-1.5">
             <button

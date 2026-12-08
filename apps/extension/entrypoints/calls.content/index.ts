@@ -6,6 +6,8 @@ import {
   type BackgroundRequest,
   type CallState,
   DEFAULT_OPTIONS,
+  defaultMode,
+  type HostStatus,
   type RecorderState,
   type RecordOptions,
   type StartResult,
@@ -33,6 +35,9 @@ export default defineContentScript({
     const ownTabId = initial?.tabId;
     let myTabRecording = false;
     let options: RecordOptions = DEFAULT_OPTIONS;
+    /** The user picked video or audio on this page; the app's default no longer applies. */
+    let modeChosen = false;
+    let defaultAsked = false;
     let popoverOpen = false;
     let notice: string | null = null;
     let busy = false;
@@ -54,6 +59,17 @@ export default defineContentScript({
     });
     ui.mount();
     const root = ui.mounted as HTMLDivElement;
+
+    /** Preselects the app's choice for this service (Settings → Calls). */
+    async function loadDefaultMode(): Promise<void> {
+      const host = await send<HostStatus>({ type: "host-status" }).catch(() => null);
+      if (modeChosen || !host) return;
+      const mode = defaultMode(host, platform.id, options.mode);
+      if (mode !== options.mode) {
+        options = { ...options, mode };
+        render();
+      }
+    }
 
     async function startRecording(): Promise<void> {
       busy = true;
@@ -82,6 +98,7 @@ export default defineContentScript({
             type: "button",
             onclick: () => {
               options = { ...options, mode };
+              modeChosen = true;
               render();
             },
           },
@@ -194,6 +211,8 @@ export default defineContentScript({
             onclick: () => {
               popoverOpen = !popoverOpen;
               notice = recorder.error ?? null;
+              // Settings may have changed since the page loaded.
+              if (popoverOpen) void loadDefaultMode();
               render();
             },
           },
@@ -214,6 +233,10 @@ export default defineContentScript({
     let lastParticipantsAt = 0;
     const tick = () => {
       call = platform.readState();
+      if (call.inCall && !defaultAsked) {
+        defaultAsked = true;
+        void loadDefaultMode();
+      }
       const serialized = JSON.stringify(call);
       if (serialized !== lastCall) {
         lastCall = serialized;

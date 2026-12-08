@@ -214,7 +214,7 @@ export function CallSetup({
   const steps = STEPS.filter(
     (s) =>
       (s.id !== "microphone" || status.record_mic) &&
-      (s.id !== "screen_recording" || status.record_video) &&
+      (s.id !== "screen_recording" || status.records_video) &&
       (s.id !== "key" || showKey),
   );
   const stateOf = (s: StepInfo): State => {

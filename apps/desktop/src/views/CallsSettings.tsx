@@ -1,12 +1,113 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Phone, Square } from "lucide-react";
+import { Globe, Phone, Square } from "lucide-react";
 import { useState } from "react";
 import { PermissionChecklist, useCallsStatus } from "../components/PermissionChecklist";
-import { Button, Field, Notice, Switch } from "../components/ui";
+import { Button, Field, Notice, Segmented, Switch } from "../components/ui";
 import { errorText } from "../lib/api";
-import { type CallAppStatus, type CallsPatch, callsApi } from "../lib/calls";
+import {
+  type CallAppStatus,
+  type CallsPatch,
+  type CallsStatus,
+  callsApi,
+  type RecordingMode,
+} from "../lib/calls";
 
 const KEY = ["calls"] as const;
+
+/** Call services the extension records in Chrome (apps/extension/lib/platforms). */
+const WEB_SERVICES = [
+  { id: "google-meet", name: "Google Meet" },
+  { id: "microsoft-teams", name: "Microsoft Teams" },
+];
+/** Any other tab the extension records. */
+const OTHER_TABS = { id: "browser-tab", name: "Other Chrome tabs" };
+
+const MODES: { value: RecordingMode; label: string }[] = [
+  { value: "video", label: "Video + audio" },
+  { value: "audio", label: "Audio only" },
+];
+
+interface Service {
+  id: string;
+  name: string;
+  /** Where Offrecord records it. */
+  where: string;
+  icon: string | null;
+  web: boolean;
+}
+
+/** Every service once: Chrome-only ones, the call apps (Teams also in Chrome), other tabs. */
+function services(apps: CallAppStatus[]): Service[] {
+  const out: Service[] = WEB_SERVICES.filter((w) => !apps.some((a) => a.id === w.id)).map((w) => ({
+    ...w,
+    where: "In Chrome",
+    icon: null,
+    web: true,
+  }));
+  for (const a of apps) {
+    const inChrome = WEB_SERVICES.some((w) => w.id === a.id);
+    out.push({
+      id: a.id,
+      name: a.name,
+      where: inChrome ? "App and Chrome" : "App",
+      icon: a.icon,
+      web: false,
+    });
+  }
+  out.push({ ...OTHER_TABS, where: "In Chrome", icon: null, web: true });
+  return out;
+}
+
+function ServiceIcon({ icon, web = false }: { icon: string | null; web?: boolean }) {
+  if (icon) return <img src={icon} alt="" width={28} height={28} draggable={false} />;
+  const Icon = web ? Globe : Phone;
+  return (
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-fg-subtle">
+      <Icon className="h-3.5 w-3.5" />
+    </span>
+  );
+}
+
+/** Video + audio or audio only, per service. */
+function Modes({
+  status,
+  onChange,
+}: {
+  status: CallsStatus;
+  onChange: (id: string, mode: RecordingMode) => void;
+}) {
+  return (
+    <>
+      <h2 className="mt-8 mb-1 text-[13px] font-semibold">Video or audio</h2>
+      <p className="text-[12px] text-fg-muted">
+        Choose for each service. You can still change it for one call when you start recording.
+      </p>
+      <div className="mt-1">
+        {services(status.apps).map((s) => (
+          <div
+            key={s.id}
+            className="flex items-center gap-3 border-b border-border py-2.5 last:border-b-0"
+          >
+            <ServiceIcon icon={s.icon} web={s.web} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-medium">{s.name}</div>
+              <div className="text-[12px] text-fg-muted">{s.where}</div>
+            </div>
+            <Segmented
+              value={status.modes[s.id] ?? "video"}
+              onChange={(mode) => onChange(s.id, mode)}
+              options={MODES}
+            />
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-[12px] text-fg-muted">
+        Video of a desktop app shows only its call window, never the rest of your screen. It needs
+        Screen Recording and takes about 0.5 GB per hour.
+      </p>
+    </>
+  );
+}
 
 /** The permissions calls need, with what to do for each (also used in onboarding). */
 export function CallPermissions({ restartable = true }: { restartable?: boolean }) {
@@ -41,13 +142,7 @@ function AppRow({
         : "Not installed";
   return (
     <div className="flex items-center gap-3 border-b border-border py-3 last:border-b-0">
-      {app.icon ? (
-        <img src={app.icon} alt="" width={28} height={28} draggable={false} />
-      ) : (
-        <span className="flex h-7 w-7 items-center justify-center rounded-md border border-border text-fg-subtle">
-          <Phone className="h-3.5 w-3.5" />
-        </span>
-      )}
+      <ServiceIcon icon={app.icon} />
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium">{app.name}</div>
         {state ? (
@@ -92,6 +187,11 @@ export function CallsSettings() {
       .update(p)
       .then(refresh)
       .catch((e) => setError(errorText(e)));
+  };
+  const setMode = (id: string, mode: RecordingMode) => {
+    // Show the choice at once; the next status read confirms it.
+    client.setQueryData<CallsStatus>(KEY, (s) => s && { ...s, modes: { ...s.modes, [id]: mode } });
+    patch({ mode: [id, mode] });
   };
 
   return (
@@ -142,16 +242,7 @@ export function CallsSettings() {
               />
             </Field>
 
-            <Field
-              label="Record video of the call window"
-              hint="Only the call window, never the rest of your screen. Needs Screen Recording; about 0.5 GB per hour. Without it, calls are recorded as audio."
-            >
-              <Switch
-                checked={status.record_video}
-                label="Record video of the call window"
-                onChange={(record_video) => patch({ record_video })}
-              />
-            </Field>
+            <Modes status={status} onChange={setMode} />
 
             <h2 className="mt-8 mb-1 text-[13px] font-semibold">Apps</h2>
             <div>

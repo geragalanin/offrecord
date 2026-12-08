@@ -70,7 +70,8 @@ Studio) can write notes without any key.
    window doesn't look inside apps on its own. Updates of the app update the
    extension too; Chrome picks them up when it restarts.
 3. Pin Offrecord from the puzzle icon, and allow the microphone on the setup
-   page that opens.
+   page that opens: in Chrome's question choose **Allow while visiting the
+   site**. The site is the extension itself, so that covers every call.
 
 Works in Chrome, Arc, Brave, Edge and other Chromium browsers.
 

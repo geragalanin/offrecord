@@ -45,7 +45,7 @@ fn convert(state: &AppState, id: &str, dir: &Path) -> Result<KeptAudio, String> 
     state.busy.lock().expect("busy lock").remove(id);
     let done = result?;
     state.reindex(dir);
-    let (in_trash, note) = match trash::delete(&done.video_path) {
+    let (in_trash, note) = match crate::commands::move_to_trash(&done.video_path) {
         Ok(()) => (true, None),
         Err(e) => {
             tracing::warn!(video = %done.video_path.display(), "could not trash the video: {e}");

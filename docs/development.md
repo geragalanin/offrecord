@@ -59,7 +59,8 @@ open -n --env OFFRECORD_HOME=/tmp/offrecord-test --env OFFRECORD_SKIP_HELPER_INS
   --env OFFRECORD_LOG=info,offrecord_capture=debug target/debug/bundle/macos/Offrecord.app
 ```
 
-- `scripts/sign-dev-app.sh` signs with your Developer ID Application or
+- `scripts/sign-dev-app.sh` signs like a release (hardened runtime and
+  `Entitlements.plist`), with your Developer ID Application or
   Apple Development certificate if the keychain has one (or
   `OFFRECORD_SIGN_IDENTITY`). That signature stays the same across builds, so
   macOS keeps the permissions and, after one **Always Allow**, lets every
@@ -73,14 +74,152 @@ open -n --env OFFRECORD_HOME=/tmp/offrecord-test --env OFFRECORD_SKIP_HELPER_INS
   automatic stop when you leave.
 - A debug bundle needs several GB in `target/`.
 
-## Building a release
+## Building from source
+
+No certificate or account is needed:
 
 ```bash
+bun install
 bun run --cwd apps/desktop tauri build
 ```
 
-Produces `target/release/bundle/macos/Offrecord.app` and a `.dmg`. Builds are
-not signed or notarized yet.
+This makes `target/release/bundle/macos/Offrecord.app` and a `.dmg` for your
+Mac's architecture, signed ad hoc. A build from source doesn't update itself
+(only release builds do); Settings → About links to the releases instead.
+
+macOS keeps the permissions (System Audio Recording, Microphone, Screen
+Recording) and the keychain's trust per code signature, and an ad-hoc
+signature changes with every build. With an Apple Development or Developer ID
+certificate in your keychain, sign each build to keep them:
+
+```bash
+bash scripts/sign-dev-app.sh target/release/bundle/macos/Offrecord.app
+```
+
+## Releases
+
+A version tag runs `.github/workflows/release.yml` on a macOS runner. It
+builds a universal app with `scripts/release-macos.sh`, signs every
+executable with the Developer ID certificate, the hardened runtime and
+`apps/desktop/src-tauri/Entitlements.plist`, has Apple notarize the app and
+the disk image, checks the result and uploads to a **draft** release:
+
+- `Offrecord_<version>_universal.dmg`, the download;
+- `Offrecord_<version>_universal.app.tar.gz` and its `.sig`, the update;
+- `latest.json`, which installed apps read to find the update.
+
+Compiling runs without secrets; only the signing step gets them.
+
+### Setting up releases (once)
+
+The repository has to be public: GitHub serves release files (the `.dmg`,
+`latest.json`, the update) without sign-in only for public repositories.
+
+Nothing below goes into the repository. Each `gh secret set NAME` without
+input asks for the value and stores it encrypted in the repository's
+settings.
+
+1. **Developer ID certificate.** In Keychain Access, open the login
+   keychain → My Certificates, right-click **Developer ID Application: …**,
+   choose **Export…**, save it as `developer-id.p12` with a new password.
+   Then:
+
+   ```bash
+   base64 -i developer-id.p12 | gh secret set APPLE_CERTIFICATE
+   gh secret set APPLE_CERTIFICATE_PASSWORD
+   security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1 | gh secret set APPLE_SIGNING_IDENTITY
+   rm developer-id.p12
+   ```
+
+2. **Notarization**, with an App Store Connect API key (preferred): in
+   App Store Connect → Users and Access → Integrations → App Store Connect
+   API → Team Keys, add a key with the Developer role and download
+   `AuthKey_<key id>.p8` (it can be downloaded once). Then:
+
+   ```bash
+   gh secret set APPLE_API_KEY
+   gh secret set APPLE_API_ISSUER
+   gh secret set APPLE_API_PRIVATE_KEY < AuthKey_XXXXXXXXXX.p8
+   ```
+
+   `APPLE_API_KEY` is the key ID, `APPLE_API_ISSUER` the Issuer ID shown
+   above the list of keys. Or, with your Apple ID: make an app-specific
+   password at account.apple.com → Sign-In and Security → App-Specific
+   Passwords, and set `APPLE_ID`, `APPLE_PASSWORD` (that password) and
+   `APPLE_TEAM_ID` (the ten characters in brackets in the certificate's
+   name) the same way.
+
+3. **Updater key pair.** Updates are signed with the private key; installed
+   apps check them with the public key in `tauri.conf.json`. Keep the key
+   file and its password in a password manager too: without them, apps out
+   there can't be updated anymore.
+
+   ```bash
+   bun run --cwd apps/desktop tauri signer generate -w ~/.tauri/offrecord-updater.key
+   gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/offrecord-updater.key
+   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+   ```
+
+   Put the contents of `~/.tauri/offrecord-updater.key.pub` into
+   `plugins.updater.pubkey` in `apps/desktop/src-tauri/tauri.conf.json` and
+   commit it. A release fails while it is empty.
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_CERTIFICATE` | the Developer ID Application certificate with its private key, `.p12`, base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | the password of that `.p12` |
+| `APPLE_SIGNING_IDENTITY` | the certificate's name, `Developer ID Application: <name> (<team id>)` |
+| `APPLE_API_KEY` | App Store Connect API key ID |
+| `APPLE_API_ISSUER` | its Issuer ID |
+| `APPLE_API_PRIVATE_KEY` | the contents of `AuthKey_<key id>.p8` |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | instead of the API key: Apple ID, app-specific password, team ID |
+| `TAURI_SIGNING_PRIVATE_KEY` | the updater private key (contents of the `.key` file) |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
+
+### Cutting a release
+
+1. Set the version in `Cargo.toml` (`[workspace.package] version`): `0.2.0`,
+   or `0.2.0-rc.1` for a pre-release. It is the app's only version number.
+2. Commit, tag `v<version>` and push both:
+
+   ```bash
+   cargo update --workspace
+   git commit -am "Release 0.2.0"
+   git tag v0.2.0
+   git push origin main v0.2.0
+   ```
+
+3. The Release workflow takes about half an hour (the first notarization of
+   a new Developer ID can take longer). It fails before building if a secret
+   is missing or the tag doesn't match the version.
+4. Open the draft release, download the `.dmg` and install it: it should open
+   without a Gatekeeper warning. Publish it. A full release becomes the
+   latest one, which installed apps pick up within a day; a version with a
+   `-` is published as a pre-release, which they never get.
+
+A maintainer can build a release on a Mac too, with the same environment
+variables (`APPLE_API_KEY_PATH` pointing at the `.p8` file):
+`bash scripts/release-macos.sh all v0.2.0` leaves the files in
+`target/release-assets/` for `gh release create`.
+
+### Testing an update
+
+Installed apps look only at the latest full release. To try an update from
+a published pre-release, quit Offrecord and start an earlier version pointed
+at the newer pre-release's `latest.json`:
+
+```bash
+open -n --env OFFRECORD_UPDATE_URL=https://github.com/geragalanin/offrecord/releases/download/v0.2.0-rc.2/latest.json /Applications/Offrecord.app
+```
+
+Settings → About → **Check for updates**, then **Restart to update**. The app
+restarts as the new version (the variable is gone after the restart).
+
+To try the updater without GitHub, build with `OFFRECORD_UPDATES=1` and
+`createUpdaterArtifacts`, sign the update with a throwaway key
+(`tauri signer generate`), and serve `latest.json` and the archive from
+`http://127.0.0.1` (debug builds accept plain HTTP); pass that key's public
+half and the address with `--config` instead of editing `tauri.conf.json`.
 
 ## Recording without the app (CLI)
 

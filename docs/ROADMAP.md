@@ -20,9 +20,14 @@
 - Video or audio only per service (Meet, Teams, Zoom, Webex, Slack, other
   tabs), changeable for a single call.
 - Light and dark themes.
+- Releases: a signed and notarized universal macOS app on GitHub Releases,
+  built by CI from a version tag, with automatic updates that can be turned
+  off. Next: check a release on a clean Mac.
 
 ## v1.1
 
+- Ship ffmpeg inside the app (signed with it), so a download needs nothing
+  else.
 - OpenAI without the deprecated diarization model (before 2027-02-26):
   transcribe our own voice-activity segments of the microphone and meeting
   tracks with `gpt-transcribe`, which returns text without timestamps.
@@ -56,5 +61,5 @@
 - Clips and highlights, speaker insights, follow-up emails.
 - Export to Notion, Obsidian, Slack.
 - MCP write tools and HTTP transport.
-- Signed and notarized builds, auto-update, Homebrew cask.
+- Homebrew cask.
 - Windows and Linux releases.

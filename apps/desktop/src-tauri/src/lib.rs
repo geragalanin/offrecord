@@ -5,6 +5,7 @@ mod pending;
 mod state;
 mod storage;
 mod tray;
+mod updates;
 
 use std::path::PathBuf;
 
@@ -91,13 +92,18 @@ fn extension_dir(app: &tauri::App) -> Option<PathBuf> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_logging();
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![tray::BACKGROUND_ARG]),
-        ))
+        ));
+    // Only builds from GitHub Releases update themselves (see updates.rs).
+    if updates::ENABLED {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let app = builder
         .setup(|app| {
             let (tx, rx) = mpsc::unbounded_channel();
             let state = AppState::new(tx, extension_dir(app))?;
@@ -113,8 +119,11 @@ pub fn run() {
             jobs::resume_interrupted(&app.state::<AppState>());
             jobs::spawn_staging_watcher(app.handle().clone());
             calls::setup(app.handle());
-            // Started at login: stay in the menu bar until the user opens the window.
-            if std::env::args().any(|a| a == tray::BACKGROUND_ARG) {
+            updates::setup(app.handle());
+            // Started at login: stay in the menu bar until the user opens the
+            // window (unless it was open when Offrecord restarted to update).
+            let reopen = updates::take_reopen_marker();
+            if std::env::args().any(|a| a == tray::BACKGROUND_ARG) && !reopen {
                 tray::hide_main(app.handle());
             } else {
                 tray::show_main(app.handle());
@@ -174,6 +183,9 @@ pub fn run() {
             calls::calls_restart,
             calls::calls_open_app,
             calls::calls_setup_done,
+            updates::update_status,
+            updates::update_check,
+            updates::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Offrecord");

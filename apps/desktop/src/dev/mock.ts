@@ -6,6 +6,7 @@
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
+import type { UpdateStatus } from "../lib/updates";
 
 const now = Date.now();
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -102,6 +103,7 @@ const info: AppInfo = {
       language: null,
       fallback: true,
     },
+    check_for_updates: true,
   },
   library_ok: true,
   suggested_library: "/Users/you/Offrecord",
@@ -428,6 +430,31 @@ const callsStatus: CallsStatus = {
   active: ["microsoft-teams"],
 };
 
+/**
+ * Preview Settings → About with `?update=ready|downloading|checking|failed|source|never`
+ * (default: up to date).
+ */
+function updateStatus(): UpdateStatus {
+  const mode = new URLSearchParams(location.search).get("update");
+  const base = { enabled: mode !== "source", checked_at_ms: mode === "never" ? null : now - H };
+  switch (mode) {
+    case "ready":
+      return { ...base, state: "ready", version: "0.2.0" };
+    case "downloading":
+      return { ...base, state: "downloading", version: "0.2.0" };
+    case "checking":
+      return { ...base, state: "checking" };
+    case "failed":
+      return {
+        ...base,
+        state: "failed",
+        error: "Couldn't reach GitHub. Check your internet connection.",
+      };
+    default:
+      return { ...base, state: "idle" };
+  }
+}
+
 function usageView() {
   const day = (n: number) => {
     const d = new Date(now - n * 24 * H);
@@ -554,6 +581,11 @@ export function install() {
         return "granted";
       case "usage_summary":
         return usageView();
+      case "update_status":
+      case "update_check":
+        return updateStatus();
+      case "update_install":
+        return null;
       case "get_launch_at_login":
         return true;
       case "waveform": {

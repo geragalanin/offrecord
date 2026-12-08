@@ -63,6 +63,11 @@ bun run test
   call app when clicked.
 - **Permissions ahead of time.** First-launch setup asks for them; Screen
   Recording is never requested mid-call (that call is recorded as audio).
+- **Releases run with the hardened runtime.** A new protected resource
+  (camera, Apple Events...) needs its entitlement in
+  `apps/desktop/src-tauri/Entitlements.plist`, or a notarized build is
+  silently refused it; `scripts/sign-dev-app.sh` signs test builds the same
+  way. Only release builds (`OFFRECORD_UPDATES=1`) update themselves.
 - **Providers declare capabilities** (diarization, size and length limits)
   and the pipeline adapts: long audio is cut at pauses into overlapping
   parts, rejected parts are halved, parts are stitched so a speaker keeps one

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Hardened runtime entitlements, applied to the app and to the helpers
+	     bundled next to it (offrecord-host, offrecord-mcp).
+
+	     Audio input: the microphone is recorded through Core Audio during
+	     desktop calls. Without it a hardened app gets silence, even after the
+	     user allowed the microphone. The process tap that records the call
+	     app is covered by the System Audio Recording permission
+	     (NSAudioCaptureUsageDescription in Info.plist).
+
+	     Deliberately absent: ScreenCaptureKit needs only the Screen Recording
+	     permission; WKWebView runs its JIT in WebKit's own processes; no
+	     third-party libraries are loaded; no Apple Events are sent (the Trash
+	     is used through NSFileManager, not Finder). -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

@@ -13,8 +13,14 @@
 # Application certificate (then local builds and released ones count as the
 # same app), else the first Apple Development one, else ad hoc. The private
 # key never leaves the keychain; nothing here is committed or uploaded.
+#
+# Like a release, the build gets the hardened runtime and the release
+# entitlements, so it is allowed exactly what a notarized build is (no
+# microphone without the audio-input entitlement, for example).
 set -euo pipefail
 
+root="$(cd "$(dirname "$0")/.." && pwd)"
+entitlements="$root/apps/desktop/src-tauri/Entitlements.plist"
 app="${1:-target/debug/bundle/macos/Offrecord.app}"
 if [[ ! -d "$app" ]]; then
   echo "No app at $app" >&2
@@ -35,5 +41,15 @@ if [[ -z "$identity" ]]; then
 fi
 
 # No timestamp: it only matters for distribution and needs the network.
-codesign --force --deep --timestamp=none -s "$identity" "$app"
+sign() {
+  codesign --force --timestamp=none --options runtime --entitlements "$entitlements" \
+    -s "$identity" "$1"
+}
+# Inside out: the helpers next to the app's executable, then the app.
+for helper in "$app"/Contents/MacOS/offrecord-host "$app"/Contents/MacOS/offrecord-mcp; do
+  if [[ -f "$helper" ]]; then
+    sign "$helper"
+  fi
+done
+sign "$app"
 codesign -dv "$app" 2>&1 | grep -m1 -E '^(Authority|Signature)=' >&2 || true

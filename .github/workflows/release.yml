@@ -1,0 +1,116 @@
+name: Release
+
+# A version tag (v0.2.0, or v0.2.0-rc.1 for a pre-release) builds the macOS
+# app, signs it with the Developer ID certificate, notarizes it and uploads
+# the disk image and the update files to a draft release, which a maintainer
+# reviews and publishes. Setup and secrets: docs/development.md, "Releases".
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS (universal)
+    runs-on: macos-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write # create the draft release
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      # Sees only whether each secret is set, not its value.
+      - name: Check the secrets
+        env:
+          HAS_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+          HAS_API_KEY: ${{ secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '' && secrets.APPLE_API_PRIVATE_KEY != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+        run: |
+          missing=()
+          [ "$HAS_CERTIFICATE" = true ] ||
+            missing+=("APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY")
+          [ "$HAS_API_KEY" = true ] || [ "$HAS_APPLE_ID" = true ] ||
+            missing+=("APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_PRIVATE_KEY (or APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID)")
+          [ "$HAS_UPDATER_KEY" = true ] ||
+            missing+=("TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD")
+          for m in "${missing[@]}"; do echo "::error::Set the secrets $m (docs/development.md, Releases)."; done
+          [ ${#missing[@]} -eq 0 ]
+
+      # Actions pinned to commits: this job holds the signing keys.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - run: bun install --frozen-lockfile
+      - name: Tools
+        run: brew install minisign
+
+      # No secrets here: build scripts of dependencies run in this step.
+      - name: Build
+        run: bash scripts/release-macos.sh build "$TAG"
+
+      - name: Sign, notarize and check
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          # Secrets that are not set arrive empty; the bundler reads some of
+          # them by presence alone.
+          for name in APPLE_API_KEY APPLE_API_ISSUER APPLE_API_PRIVATE_KEY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then unset "$name"; fi
+          done
+          if [ -n "${APPLE_API_PRIVATE_KEY:-}" ]; then
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+            (umask 077 && printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH")
+            unset APPLE_API_PRIVATE_KEY
+          fi
+          bash scripts/release-macos.sh package "$TAG"
+
+      - name: Upload to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="${TAG#v}"
+          assets=(target/release-assets/*)
+          if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            # A re-run: replace the files of the draft, never of a published release.
+            if [ "$draft" != "true" ]; then
+              echo "::error::Release $TAG is already published."
+              exit 1
+            fi
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Download **Offrecord_${version}_universal.dmg**, open it and drag Offrecord to Applications (macOS 13 or later; recording calls in desktop apps needs macOS 14.2). Offrecord needs ffmpeg: \`brew install ffmpeg\`. The Chrome extension comes with the app: Settings → Chrome extension.
+
+          Offrecord from an earlier release updates itself (Settings → About).
+          EOF
+          flags=(--draft --verify-tag --title "Offrecord $version" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes)
+          if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" "${assets[@]}" "${flags[@]}"
+
+      - name: Remove the notarization key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"

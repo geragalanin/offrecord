@@ -2,18 +2,22 @@
 
 ## 1. Install the app
 
-Download `Offrecord.dmg` from the releases page (or build it, see
-[development.md](development.md)), open it and drag Offrecord to
-Applications.
-
-Builds are not notarized yet. The first time, right-click Offrecord in
-Applications and choose **Open**, or run:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Offrecord.app
-```
+Download `Offrecord_<version>_universal.dmg` from the
+[releases page](https://github.com/geragalanin/offrecord/releases/latest) (or
+build it, see [development.md](development.md#building-from-source)), open it
+and drag Offrecord to Applications. Releases are signed and notarized by
+Apple, so macOS opens them without a warning.
 
 Offrecord needs ffmpeg for now: `brew install ffmpeg`.
+
+### Updates
+
+Offrecord asks GitHub for a new version at launch and once a day and
+downloads it in the background. When it is ready, **Restart to Update**
+appears in the menu bar menu and in **Settings → About** (it waits while a
+call is recorded). Settings → About also has **Check for updates**, and a
+switch that turns the automatic check off. Your permissions, keys and
+settings stay as they are. A copy you build yourself doesn't update itself.
 
 ## 2. Choose the library folder
 

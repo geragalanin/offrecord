@@ -7,6 +7,27 @@ read your meetings through MCP.
 
 > Status: early development (pre-v1). Not ready for everyday use yet.
 
+## Install
+
+1. Download `Offrecord_<version>_universal.dmg` from the
+   [latest release](https://github.com/geragalanin/offrecord/releases/latest),
+   open it and drag Offrecord to Applications. It is signed and notarized by
+   Apple and runs on macOS 13 or later, on Apple silicon and Intel (recording
+   calls in desktop apps needs macOS 14.2).
+2. Install ffmpeg, which Offrecord uses for audio and video:
+   `brew install ffmpeg`.
+3. Add the Chrome extension, which comes with the app: open **Settings →
+   Chrome extension** in Offrecord and follow the steps (**Load unpacked** on
+   `chrome://extensions`). A Chrome Web Store listing comes later.
+
+Offrecord updates itself: it downloads a new version in the background and
+offers **Restart to Update** in the menu bar menu and in **Settings → About**.
+It asks GitHub for new versions at launch and once a day; turn that off in
+Settings → About.
+
+Prefer to build it yourself? No certificate is needed: see
+[docs/development.md](docs/development.md#building-from-source).
+
 ## Why
 
 - **Your files, your folder.** Recordings, transcripts and notes live in a folder

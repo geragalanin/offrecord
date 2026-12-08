@@ -23,8 +23,11 @@ pub struct TrayItems {
     /// Opens the recording controls; in the menu only while a desktop call
     /// is recorded.
     controls: MenuItem<Wry>,
+    /// Installs a downloaded update; in the menu only while one waits.
+    update: MenuItem<Wry>,
     menu: Menu<Wry>,
     controls_shown: Mutex<bool>,
+    update_shown: Mutex<bool>,
     login: CheckMenuItem<Wry>,
     /// When the ongoing recording started (ms since the epoch).
     recording: Mutex<Option<i64>>,
@@ -71,6 +74,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let update = MenuItem::with_id(app, "update", "Restart to Update", true, None::<&str>)?;
     let login_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let login = CheckMenuItem::with_id(
         app,
@@ -126,6 +130,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             }
             "call" => crate::calls::menu_action(app),
             "controls" => crate::calls::show_controls(app),
+            "update" => crate::updates::menu_action(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -145,8 +150,10 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         status,
         call,
         controls,
+        update,
         menu,
         controls_shown: Mutex::new(false),
+        update_shown: Mutex::new(false),
         login,
         recording: Mutex::new(None),
     });
@@ -217,6 +224,8 @@ pub fn set_recording(app: &AppHandle, since_ms: Option<i64>) {
     } else {
         "Not recording"
     });
+    // Restarting would end the recording.
+    let _ = items.update.set_enabled(!recording);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         // The idle icon follows the menu bar color (template); the recording
         // icon keeps its red dot.
@@ -267,6 +276,37 @@ pub fn set_call_item(app: &AppHandle, item: CallItem) {
             }
             *shown = recording;
         }
+    }
+}
+
+/// Whether anything records now (a desktop call or the extension).
+pub fn is_recording(app: &AppHandle) -> bool {
+    app.try_state::<TrayItems>()
+        .is_some_and(|items| items.recording.lock().expect("tray lock").is_some())
+}
+
+/// Shows Restart to Update right above Quit while a downloaded update waits.
+pub fn set_update_ready(app: &AppHandle, ready: bool) {
+    let Some(items) = app.try_state::<TrayItems>() else {
+        return;
+    };
+    let mut shown = items.update_shown.lock().expect("tray lock");
+    if ready == *shown {
+        return;
+    }
+    let result = if ready {
+        let _ = items.update.set_enabled(!is_recording(app));
+        items.menu.items().and_then(|all| {
+            items
+                .menu
+                .insert(&items.update, all.len().saturating_sub(1))
+        })
+    } else {
+        items.menu.remove(&items.update)
+    };
+    match result {
+        Ok(()) => *shown = ready,
+        Err(e) => tracing::warn!("tray menu: {e}"),
     }
 }
 

@@ -351,6 +351,52 @@ shift every second; the status line in the menu runs the same time. During a
 desktop call recording the menu also has **Stop Recording Teams Call** and
 **Show Recording Controls**, an item added only while recording.
 
+## Releases and updates
+
+Releases are built by `.github/workflows/release.yml` from a version tag
+(`scripts/release-macos.sh`): one universal app (Apple silicon and Intel)
+signed with a Developer ID certificate, notarized by Apple with the ticket
+stapled, in a disk image that is notarized too. Every release is signed with
+the same certificate, so updates keep the app's identity: macOS keeps its
+permissions and the keychain keeps trusting it (see API keys above).
+
+- **Hardened runtime.** Notarization requires it. Every executable in the
+  bundle (the app, `offrecord-host`, `offrecord-mcp`) is signed with it and
+  with `src-tauri/Entitlements.plist`, which grants audio input and nothing
+  else: a hardened app records silence from the microphone without it.
+  ScreenCaptureKit and the process tap need only their permissions. The app
+  sends no Apple Events: the Trash is used through NSFileManager, because
+  asking Finder needs another entitlement and an "Offrecord wants to control
+  Finder" prompt. `scripts/sign-dev-app.sh` signs test builds the same way,
+  so they are allowed exactly what a release is.
+- **Secrets apart from the build.** The workflow compiles in one step and
+  signs in the next, so dependencies' build scripts never see the keys. Before
+  uploading, the release script checks that every executable has the hardened
+  runtime, the Developer ID signature, a secure timestamp and both
+  architectures, that Gatekeeper accepts the app and the disk image as
+  notarized, and that the update signature matches the public key in
+  tauri.conf.json. The release stays a draft until a maintainer publishes it.
+- **Updates** (`tauri-plugin-updater`, `src-tauri/src/updates.rs`). A release
+  carries `latest.json` (version, archive URL, signature). The app reads it
+  from `releases/latest/download/latest.json`, which GitHub serves from the
+  newest published full release, so pre-releases reach only testers
+  (`OFFRECORD_UPDATE_URL` points an app at one). The archive is verified with
+  the public key in tauri.conf.json, and `requireSignedVersion` rejects an
+  archive signed for another version than `latest.json` announces, so a
+  tampered manifest cannot install an older release. A new version downloads
+  in the background and is installed by **Restart to Update**, never during a
+  recording; the window comes back if it was open. Checks run at launch and
+  once a day while `config.json` → `check_for_updates` is on (Settings →
+  About); [PRIVACY.md](PRIVACY.md) says what GitHub sees. Downloads and
+  updates work only while the repository is public: GitHub serves release
+  files without sign-in only then.
+- **Builds from source don't update.** Only the release workflow compiles
+  with `OFFRECORD_UPDATES=1`. Otherwise a build someone made, and maybe signed
+  with their own certificate, would replace itself with ours and lose its
+  macOS permissions with the change of signature.
+- **One version.** `[workspace.package] version` in Cargo.toml is the app's
+  version (tauri.conf.json has none), and the tag must be `v<version>`.
+
 ## MCP
 
 `offrecord-mcp` is a stdio server that opens the index read-only per call, so it

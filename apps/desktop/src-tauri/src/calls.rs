@@ -860,6 +860,12 @@ pub fn shutdown(app: &AppHandle) {
     }
 }
 
+/// Whether a desktop call is being recorded.
+pub fn is_recording(app: &AppHandle) -> bool {
+    app.try_state::<Calls>()
+        .is_some_and(|calls| calls.lock().recording.is_some())
+}
+
 // ---------- commands ----------
 
 // Commands run off the main thread (`async`): window getters used while

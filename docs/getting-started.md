@@ -13,11 +13,14 @@ Offrecord needs ffmpeg for now: `brew install ffmpeg`.
 ### Updates
 
 Offrecord asks GitHub for a new version at launch and once a day and
-downloads it in the background. When it is ready, **Restart to Update**
-appears in the menu bar menu and in **Settings → About** (it waits while a
-call is recorded). Settings → About also has **Check for updates**, and a
-switch that turns the automatic check off. Your permissions, keys and
-settings stay as they are. A copy you build yourself doesn't update itself.
+downloads it in the background. Then it installs it by restarting at a
+quiet moment: not during a call, while it records or processes a meeting, or
+while its window is open. To update right away, choose **Restart to Update**
+in the menu bar menu or **Restart to update** in **Settings → About**.
+**Offrecord → Check for Updates…** (or **Check for updates** in Settings →
+About) checks now. Switches there turn off automatic checks or automatic
+installs. Your permissions, keys and settings stay as they are. A copy you
+build yourself doesn't update itself.
 
 ## 2. Choose the library folder
 

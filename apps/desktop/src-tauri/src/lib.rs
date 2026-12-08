@@ -103,6 +103,8 @@ pub fn run() {
     if updates::ENABLED {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(tray::app_menu);
     let app = builder
         .setup(|app| {
             let (tx, rx) = mpsc::unbounded_channel();
@@ -121,12 +123,12 @@ pub fn run() {
             calls::setup(app.handle());
             updates::setup(app.handle());
             // Started at login: stay in the menu bar until the user opens the
-            // window (unless it was open when Offrecord restarted to update).
-            let reopen = updates::take_reopen_marker();
-            if std::env::args().any(|a| a == tray::BACKGROUND_ARG) && !reopen {
-                tray::hide_main(app.handle());
-            } else {
+            // window. After a restart for an update: as the window was.
+            let background = std::env::args().any(|a| a == tray::BACKGROUND_ARG);
+            if updates::take_restart_marker().unwrap_or(!background) {
                 tray::show_main(app.handle());
+            } else {
+                tray::hide_main(app.handle());
             }
             Ok(())
         })

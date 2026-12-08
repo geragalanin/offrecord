@@ -104,6 +104,7 @@ const info: AppInfo = {
       fallback: true,
     },
     check_for_updates: true,
+    install_updates: true,
   },
   library_ok: true,
   suggested_library: "/Users/you/Offrecord",

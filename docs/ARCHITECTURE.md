@@ -383,11 +383,18 @@ permissions and the keychain keeps trusting it (see API keys above).
   (`OFFRECORD_UPDATE_URL` points an app at one). The archive is verified with
   the public key in tauri.conf.json, and `requireSignedVersion` rejects an
   archive signed for another version than `latest.json` announces, so a
-  tampered manifest cannot install an older release. A new version downloads
-  in the background and is installed by **Restart to Update**, never during a
-  recording; the window comes back if it was open. Checks run at launch and
-  once a day while `config.json` → `check_for_updates` is on (Settings →
-  About); [PRIVACY.md](PRIVACY.md) says what GitHub sees. Downloads and
+  tampered manifest cannot install an older release. Checks run at launch
+  and once a day while `config.json` → `check_for_updates` is on; Settings →
+  About and Offrecord → **Check for Updates…** in the app menu check on
+  demand. [PRIVACY.md](PRIVACY.md) says what GitHub sees. A new version
+  downloads in the background and is installed by a restart, never during a
+  recording: when the user picks **Restart to Update** (About, or the menu
+  bar menu), or, with `install_updates` on (the default, as in most apps), at
+  the first quiet moment: no call going on (its prompt would come back after a
+  restart), nothing recorded, saved or processed, no window open, and an app
+  folder the user can write to (an automatic update must never ask for an
+  administrator password). A restart keeps the launch arguments but not the
+  window, so a marker file says whether to show it again. Downloads and
   updates work only while the repository is public: GitHub serves release
   files without sign-in only then.
 - **Builds from source don't update.** Only the release workflow compiles

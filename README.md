@@ -20,10 +20,10 @@ read your meetings through MCP.
    Chrome extension** in Offrecord and follow the steps (**Load unpacked** on
    `chrome://extensions`). A Chrome Web Store listing comes later.
 
-Offrecord updates itself: it downloads a new version in the background and
-offers **Restart to Update** in the menu bar menu and in **Settings → About**.
-It asks GitHub for new versions at launch and once a day; turn that off in
-Settings → About.
+Offrecord updates itself: it asks GitHub for new versions at launch and once
+a day, downloads them in the background and restarts to install them when it
+is idle (never during a call or a recording). **Offrecord → Check for
+Updates…** checks now. Both can be turned off in Settings → About.
 
 Prefer to build it yourself? No certificate is needed: see
 [docs/development.md](docs/development.md#building-from-source).

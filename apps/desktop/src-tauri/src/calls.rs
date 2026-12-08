@@ -866,6 +866,17 @@ pub fn is_recording(app: &AppHandle) -> bool {
         .is_some_and(|calls| calls.lock().recording.is_some())
 }
 
+/// Whether a desktop call is going on, recorded or not, or its window is up
+/// (a restart now would ask about the call again).
+pub fn in_call(app: &AppHandle) -> bool {
+    app.try_state::<Calls>().is_some_and(|calls| {
+        let inner = calls.lock();
+        inner.recording.is_some()
+            || inner.detector.call_in_progress().is_some()
+            || !matches!(inner.ui, CallUi::Hidden)
+    })
+}
+
 // ---------- commands ----------
 
 // Commands run off the main thread (`async`): window getters used while

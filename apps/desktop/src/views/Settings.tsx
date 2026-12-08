@@ -793,15 +793,18 @@ function Agents({ info }: { info: AppInfo }) {
   );
 }
 
-function updateHint(status: UpdateStatus, recording: boolean): ReactNode {
+function updateHint(status: UpdateStatus, info: AppInfo): ReactNode {
   switch (status.state) {
     case "checking":
       return "Checking GitHub…";
     case "downloading":
       return `Downloading version ${status.version}…`;
     case "ready":
-      return recording
-        ? `Version ${status.version} is ready. Restart after the recording ends.`
+      if (info.recording) {
+        return `Version ${status.version} is ready. Restart after the recording ends.`;
+      }
+      return info.config.check_for_updates && info.config.install_updates
+        ? `Version ${status.version} is ready. It installs itself when Offrecord is idle.`
         : `Version ${status.version} is ready.`;
     case "installing":
       return `Installing version ${status.version}…`;
@@ -839,9 +842,7 @@ function Updates({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
     <>
       <Field
         label="Updates"
-        hint={
-          error ? <span className="text-danger">{error}</span> : updateHint(status, info.recording)
-        }
+        hint={error ? <span className="text-danger">{error}</span> : updateHint(status, info)}
       >
         {status.state === "ready" || status.state === "installing" ? (
           <Button
@@ -872,6 +873,17 @@ function Updates({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
           checked={info.config.check_for_updates}
           onChange={(v) => patch({ check_for_updates: v })}
           label="Check for updates automatically"
+        />
+      </Field>
+      <Field
+        label="Install updates automatically"
+        hint="Offrecord restarts to update when it is idle: never during a call, while it records or processes a meeting, or while its window is open."
+      >
+        <Switch
+          checked={info.config.install_updates}
+          disabled={!info.config.check_for_updates}
+          onChange={(v) => patch({ install_updates: v })}
+          label="Install updates automatically"
         />
       </Field>
     </>

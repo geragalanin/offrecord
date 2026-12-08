@@ -6,20 +6,28 @@
 //!
 //! The updater reads `latest.json` from the latest GitHub release, at launch
 //! and once a day while "Check for updates automatically" is on (Settings →
-//! About); "Check for updates" there works either way. A newer version is
-//! downloaded in the background and verified against the public key in
-//! tauri.conf.json (and the version it was signed for). It is installed when
-//! the user picks Restart to Update, in Settings or in the menu bar menu,
-//! never during a recording: restarting would end it.
+//! About); "Check for updates" there, and Offrecord → Check for Updates… in
+//! the app menu, work either way. A newer version is downloaded in the
+//! background and verified against the public key in tauri.conf.json (and the
+//! version it was signed for).
+//!
+//! It is installed by a restart: when the user picks Restart to Update (in
+//! Settings or the menu bar menu), or, with "Install updates automatically"
+//! on, at the first quiet moment: nothing recorded, no call going on, nothing
+//! being saved or processed, no window open. Never during a recording, which
+//! a restart would end.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use offrecord_core::paths;
+use offrecord_core::staging::{SessionState, list_sessions};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
+
+use crate::state::AppState;
 
 /// Whether this build updates itself; see the module docs.
 pub const ENABLED: bool = option_env!("OFFRECORD_UPDATES").is_some();
@@ -103,13 +111,10 @@ pub fn setup(app: &AppHandle) {
         loop {
             // Wall-clock time: a sleeping Mac checks soon after it wakes.
             let due = app.state::<Updates>().lock().next_check_ms <= now_ms();
-            let auto = app
-                .state::<crate::state::AppState>()
-                .config()
-                .check_for_updates;
-            if due && auto {
+            if due && app.state::<AppState>().config().check_for_updates {
                 check(&app).await;
             }
+            install_when_quiet(&app);
             tokio::time::sleep(Duration::from_secs(10 * 60)).await;
         }
     });
@@ -217,6 +222,9 @@ async fn download(app: &AppHandle, mut update: Update) {
     };
     crate::tray::set_update_ready(app, ready);
     changed(app);
+    if ready {
+        install_when_quiet(app);
+    }
 }
 
 fn check_error(e: &Error) -> String {
@@ -270,16 +278,77 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         return Err("Couldn't install the update.".into());
     }
     tracing::info!(version = %update.version, "update installed, restarting");
-    // A restart keeps the launch arguments, `--background` included: bring
-    // the window back if it was open.
+    // A restart keeps the launch arguments (`--background` or none), not the
+    // state of the window: say whether it was open.
     let open = app
         .get_webview_window("main")
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
-    if open {
-        let _ = std::fs::write(reopen_marker(), b"");
-    }
+    let _ = std::fs::write(restart_marker(), if open { "show" } else { "hide" });
     app.restart()
+}
+
+/// With "Install updates automatically" on, installs a waiting update once
+/// a restart would interrupt nothing.
+fn install_when_quiet(app: &AppHandle) {
+    let config = app.state::<AppState>().config();
+    let waiting = matches!(app.state::<Updates>().lock().phase, Phase::Ready { .. });
+    if !(waiting && config.check_for_updates && config.install_updates) {
+        return;
+    }
+    if !quiet(app) || !can_replace_app() {
+        return;
+    }
+    tracing::info!("Offrecord is idle: installing the update");
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = install(&app) {
+            tracing::warn!("automatic update: {e}");
+        }
+    });
+}
+
+/// Nothing a restart would interrupt: no recording, no call going on (its
+/// prompt would come back), no recording waiting to be saved or meeting
+/// being processed, and no window open (the user is not looking at it).
+fn quiet(app: &AppHandle) -> bool {
+    if crate::tray::is_recording(app) || crate::calls::in_call(app) {
+        return false;
+    }
+    if !app
+        .state::<AppState>()
+        .busy
+        .lock()
+        .expect("busy lock")
+        .is_empty()
+    {
+        return false;
+    }
+    let staged = list_sessions(&paths::staging_dir()).unwrap_or_default();
+    if staged.iter().any(|s| s.state != SessionState::Failed) {
+        return false;
+    }
+    !app.webview_windows()
+        .values()
+        .any(|w| w.is_visible().unwrap_or(true))
+}
+
+/// Whether the update can replace the app without asking for an
+/// administrator password, which an automatic update must never do.
+fn can_replace_app() -> bool {
+    // .../Offrecord.app/Contents/MacOS/offrecord-desktop
+    let Some(folder) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.ancestors().nth(4).map(Path::to_path_buf))
+    else {
+        return false;
+    };
+    let probe = folder.join(format!(".offrecord-update-{}", std::process::id()));
+    let writable = std::fs::create_dir(&probe).is_ok();
+    if writable {
+        let _ = std::fs::remove_dir(&probe);
+    }
+    writable
 }
 
 /// Restart to Update in the menu bar menu.
@@ -289,26 +358,40 @@ pub fn menu_action(app: &AppHandle) {
         if let Err(e) = install(&app) {
             tracing::warn!("restart to update: {e}");
             // Settings → About says what went wrong.
-            crate::tray::show_main(&app);
-            let route = serde_json::json!({ "view": "settings", "section": "about" });
-            let _ = app.emit_to("main", "navigate", route);
+            show_about(&app);
         }
     });
 }
 
-fn reopen_marker() -> PathBuf {
-    paths::app_data_dir().join(".reopen-after-update")
+/// Offrecord → Check for Updates… in the app menu: Settings → About, which
+/// shows the check and, once an update is ready, Restart to update.
+pub fn check_from_menu(app: &AppHandle) {
+    show_about(app);
+    if ENABLED {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            check(&app).await;
+        });
+    }
 }
 
-/// Whether Offrecord restarted to install an update while its window was
-/// open (then the window opens even when started in the background).
-pub fn take_reopen_marker() -> bool {
-    let marker = reopen_marker();
-    let found = marker.exists();
-    if found {
-        let _ = std::fs::remove_file(&marker);
-    }
-    found
+fn show_about(app: &AppHandle) {
+    crate::tray::show_main(app);
+    let route = serde_json::json!({ "view": "settings", "section": "about" });
+    let _ = app.emit_to("main", "navigate", route);
+}
+
+fn restart_marker() -> PathBuf {
+    paths::app_data_dir().join(".restart-after-update")
+}
+
+/// After a restart for an update: whether the window should open (it was
+/// open before). `None` on an ordinary launch.
+pub fn take_restart_marker() -> Option<bool> {
+    let marker = restart_marker();
+    let window = std::fs::read_to_string(&marker).ok()?;
+    let _ = std::fs::remove_file(&marker);
+    Some(window.trim() == "show")
 }
 
 // ---------- commands ----------

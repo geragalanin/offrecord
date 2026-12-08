@@ -212,8 +212,10 @@ at the newer pre-release's `latest.json`:
 open -n --env OFFRECORD_UPDATE_URL=https://github.com/geragalanin/offrecord/releases/download/v0.2.0-rc.2/latest.json /Applications/Offrecord.app
 ```
 
-Settings → About → **Check for updates**, then **Restart to update**. The app
-restarts as the new version (the variable is gone after the restart).
+Offrecord → **Check for Updates…**, then **Restart to update**. The app
+restarts as the new version. A restart doesn't keep environment variables
+(this one, `OFFRECORD_HOME`...), and with the window closed and **Install
+updates automatically** on, the app restarts by itself.
 
 To try the updater without GitHub, build with `OFFRECORD_UPDATES=1` and
 `createUpdaterArtifacts`, sign the update with a throwaway key

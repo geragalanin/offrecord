@@ -186,6 +186,7 @@ pub struct ConfigPatch {
     summary_language: Option<Option<String>>,
     summary_fallback: Option<bool>,
     check_for_updates: Option<bool>,
+    install_updates: Option<bool>,
 }
 
 #[tauri::command]
@@ -236,6 +237,9 @@ pub fn update_config(state: State<'_, AppState>, patch: ConfigPatch) -> CmdResul
     }
     if let Some(v) = patch.check_for_updates {
         config.check_for_updates = v;
+    }
+    if let Some(v) = patch.install_updates {
+        config.install_updates = v;
     }
     config.save().map_err(err)?;
     Ok(config.clone())

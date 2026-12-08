@@ -64,6 +64,33 @@ fn open_and_emit(app: &AppHandle, action: &'static str) {
     let _ = app.emit("tray-action", TrayAction { action });
 }
 
+/// The macOS menus while the window is open: Tauri's defaults (Edit keeps
+/// copy and paste working), with Check for Updates… and Settings… in the app
+/// menu, where Mac apps have them. Their clicks arrive in the tray's menu
+/// handler, which hears every menu.
+#[cfg(target_os = "macos")]
+pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::default(app)?;
+    if let Some(tauri::menu::MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        // Right after About Offrecord.
+        app_menu.insert_items(
+            &[
+                &MenuItem::with_id(
+                    app,
+                    "check-updates",
+                    "Check for Updates…",
+                    true,
+                    None::<&str>,
+                )?,
+                &PredefinedMenuItem::separator(app)?,
+                &MenuItem::with_id(app, "app-settings", "Settings…", true, Some("CmdOrCtrl+,"))?,
+            ],
+            1,
+        )?;
+    }
+    Ok(menu)
+}
+
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Not recording", false, None::<&str>)?;
     let call = MenuItem::with_id(app, "call", "Record Call", false, None::<&str>)?;
@@ -110,7 +137,8 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_main(app),
             "import" => open_and_emit(app, "import"),
             "usage" => open_and_emit(app, "usage"),
-            "settings" => open_and_emit(app, "settings"),
+            "settings" | "app-settings" => open_and_emit(app, "settings"),
+            "check-updates" => crate::updates::check_from_menu(app),
             "login" => {
                 let manager = app.autolaunch();
                 let enabled = manager.is_enabled().unwrap_or(false);

@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useState } from "react";
 
 export type Route =
   | { view: "library"; filter: "all" | "recorded" | "imported" }
@@ -27,6 +28,13 @@ export function useRouter() {
     () => setStack((s) => (s.length > 1 ? s.slice(0, -1) : [{ view: "library", filter: "all" }])),
     [],
   );
+  // The backend can open a page, e.g. Settings → API keys from the call window.
+  useEffect(() => {
+    const unlisten = listen<Route>("navigate", (e) => go(e.payload));
+    return () => {
+      void unlisten.then((f) => f());
+    };
+  }, [go]);
   return { route, go, replace, back };
 }
 

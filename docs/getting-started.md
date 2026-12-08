@@ -88,7 +88,8 @@ its window keeps it in the menu bar.
    checklist of what to allow and why; each item opens the macOS dialog or
    the right page of System Settings, and **Start recording** unlocks once
    the needed ones are ticked. Without Screen Recording the call is recorded
-   as audio.
+   as audio. The same list suggests an API key for transcripts (optional:
+   **Add key** opens Settings → API keys, **Later** skips it).
 3. A small indicator shows the recording time; drag it anywhere. Recording
    stops when the call ends, or press **Stop** (also in the menu bar menu).
 

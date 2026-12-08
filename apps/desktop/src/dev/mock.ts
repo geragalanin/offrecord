@@ -324,10 +324,11 @@ function callUi(): CallUi {
         video_note: null,
       };
     case "permissions":
-      return { mode, app: teams, rows: 3 };
+      return { mode, app: teams, rows: 4 };
     case "starting":
-    case "saved":
       return { mode, app: teams };
+    case "saved":
+      return { mode, app: teams, needs_key: true };
     case "error":
       return {
         mode,
@@ -372,6 +373,7 @@ const callsStatus: CallsStatus = {
   },
   recording: null,
   recordable: "microsoft-teams",
+  transcription: null,
   active: ["microsoft-teams"],
 };
 

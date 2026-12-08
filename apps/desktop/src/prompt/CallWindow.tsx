@@ -282,16 +282,18 @@ function PermissionsCard({ ui }: { ui: Extract<CallUi, { mode: "permissions" }> 
           <AppIcon app={ui.app} size={32} />
           <div className="min-w-0 flex-1">
             <div className="text-[13px] font-semibold leading-5">
-              To record {ui.app.short_name}, allow Offrecord to:
+              Before you record {ui.app.short_name}
             </div>
             <div className="text-[12px] leading-4 text-fg-muted">
-              macOS asks once for each. Nothing is recorded until you press Start.
+              macOS asks once for each permission. Nothing is recorded until you press Start.
             </div>
           </div>
           <CloseButton label="Not now" onClick={() => void callsApi.respond("not_now")} />
         </div>
         <div className="mt-2 min-h-0 flex-1">
-          {status ? <PermissionChecklist status={status} refresh={refresh} compact /> : null}
+          {status ? (
+            <PermissionChecklist status={status} refresh={refresh} compact showKey />
+          ) : null}
         </div>
         <div className="flex items-center justify-end gap-1.5 pt-2">
           <button
@@ -406,8 +408,22 @@ export function CallWindow({ ui }: { ui: CallUi }) {
         <Pill>
           <Check className="h-4 w-4 shrink-0 text-success" />
           <div className="min-w-0 flex-1 truncate text-[12px] font-medium">
-            Saved. Offrecord is processing it.
+            {ui.needs_key
+              ? "Saved. Add a key to transcribe it."
+              : "Saved. Offrecord is processing it."}
           </div>
+          {ui.needs_key ? (
+            <button
+              type="button"
+              onClick={() => {
+                void callsApi.openApp("keys");
+                void callsApi.close();
+              }}
+              className="inline-flex h-7 shrink-0 items-center rounded-md border border-border px-2 text-[12px] font-medium hover:bg-subtle"
+            >
+              Add key
+            </button>
+          ) : null}
           <CloseButton label="Close" onClick={() => void callsApi.close()} />
         </Pill>
       );

@@ -37,7 +37,7 @@ export type CallUi =
       video: boolean;
       video_note: string | null;
     }
-  | { mode: "saved"; app: CallAppView }
+  | { mode: "saved"; app: CallAppView; needs_key: boolean }
   | {
       mode: "error";
       app: CallAppView | null;
@@ -71,6 +71,8 @@ export interface CallsStatus {
   recording: string | null;
   /** App whose call is going on and can be recorded by hand. */
   recordable: string | null;
+  /** Provider that will transcribe recordings; null = no API key yet. */
+  transcription: string | null;
   active: string[];
 }
 
@@ -96,4 +98,6 @@ export const callsApi = {
     invoke<Permission>("calls_request_permission", { kind }),
   openSettings: (kind: PermissionKind) => invoke<void>("calls_open_settings", { kind }),
   restart: () => invoke<void>("calls_restart"),
+  /** Shows the main window at a Settings section ("keys"...). */
+  openApp: (section: string) => invoke<void>("calls_open_app", { section }),
 };

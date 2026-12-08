@@ -141,7 +141,10 @@ macOS dialog, the exact System Settings pane, or offers a restart for Screen
 Recording (macOS applies it only after one). If Record is pressed while a
 needed permission is missing, the floating window shows the same checklist
 and starts recording once they are ticked; Screen Recording is optional, a
-call without it is recorded as audio.
+call without it is recorded as audio. The checklist also suggests an API key
+for transcription (optional; it opens for that alone only once,
+`calls.key_suggested`), and the end-of-call message says when no key can
+transcribe the recording.
 
 The call app's mute state is not read, so the microphone is recorded for the
 whole call (the prompt and Settings say so); **Settings → Calls → Record my

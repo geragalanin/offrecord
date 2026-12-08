@@ -15,8 +15,9 @@ use offrecord_capture::apps::{self, CallApp};
 use offrecord_capture::detect::{Action, Detector, Observation, Timing};
 use offrecord_capture::recorder::{AudioCodec, Levels};
 use offrecord_capture::{CallRecording, Permission, PermissionKind, StartOptions};
-use offrecord_core::paths;
+use offrecord_core::config::Config;
 use offrecord_core::staging::{SessionState, list_sessions};
+use offrecord_core::{paths, providers, secrets};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
@@ -86,6 +87,8 @@ pub enum CallUi {
     },
     Saved {
         app: AppView,
+        /// No API key can transcribe it: say so instead of "processing".
+        needs_key: bool,
     },
     Error {
         app: Option<AppView>,
@@ -102,6 +105,9 @@ impl CallUi {
             Self::Hidden => None,
             Self::Prompt { .. } | Self::Error { .. } => Some((360.0, 128.0)),
             Self::Permissions { rows, .. } => Some((380.0, 140.0 + 64.0 * f64::from(*rows))),
+            Self::Saved {
+                needs_key: true, ..
+            } => Some((380.0, 48.0)),
             Self::Offer { .. }
             | Self::Starting { .. }
             | Self::Recording { .. }
@@ -138,6 +144,9 @@ struct Inner {
     shown: Option<bool>,
     /// What the menu bar item shows.
     menu: Option<crate::tray::CallItem>,
+    /// Transcription provider name (None = no key), checked at most every
+    /// few seconds: keys live in the keychain and the checklist polls.
+    stt: Option<(Instant, Option<&'static str>)>,
     styled: bool,
 }
 
@@ -160,6 +169,7 @@ impl Calls {
                 hide_at: None,
                 shown: None,
                 menu: None,
+                stt: None,
                 styled: false,
             }),
         }
@@ -302,10 +312,25 @@ fn other_recording(inner: &Inner) -> bool {
         .any(|s| s.state == SessionState::Recording && Some(&s.id) != ours.as_ref())
 }
 
+/// The provider that will transcribe recordings, if a key allows one.
+fn transcription(inner: &mut Inner, config: &Config) -> Option<&'static str> {
+    if let Some((at, name)) = inner.stt
+        && at.elapsed() < Duration::from_secs(3)
+    {
+        return name;
+    }
+    let has_key = |p: &str| secrets::get_api_key(p).ok().flatten().is_some();
+    let name = providers::stt_candidates(config, &has_key)
+        .ok()
+        .and_then(|v| v.first().map(|r| r.provider.name));
+    inner.stt = Some((Instant::now(), name));
+    name
+}
+
 /// Whether a permission a recording needs is missing (System Audio
 /// Recording, and the microphone if it is recorded). Statuses macOS does not
 /// let us read count as fine: it asks when recording starts.
-fn missing_required(config: &offrecord_core::config::Config) -> bool {
+fn missing_required(config: &Config) -> bool {
     let ok = |kind| {
         matches!(
             offrecord_capture::permission(kind),
@@ -454,15 +479,29 @@ fn begin_recording(
     mut inner: std::sync::MutexGuard<'_, Inner>,
     call_app: &'static CallApp,
 ) {
-    // Explain missing permissions first instead of firing macOS dialogs.
-    let config = app.state::<AppState>().config();
-    if inner.detector.phase(call_app.id).is_some() && missing_required(&config) {
-        let view = app_view(&mut inner, call_app);
-        let rows = 1 + u8::from(config.calls.record_mic) + u8::from(config.calls.record_video);
-        inner.ui = CallUi::Permissions { app: view, rows };
-        inner.hide_at = None;
-        present(app, &mut inner);
-        return;
+    // Explain missing permissions first instead of firing macOS dialogs, and
+    // suggest an API key for transcripts (once; it is optional).
+    let state = app.state::<AppState>();
+    let config = state.config();
+    if inner.detector.phase(call_app.id).is_some() {
+        let suggest_key = config.auto_transcribe
+            && !config.calls.key_suggested
+            && transcription(&mut inner, &config).is_none();
+        if missing_required(&config) || suggest_key {
+            if suggest_key {
+                let mut c = state.config.write().expect("config lock");
+                c.calls.key_suggested = true;
+                if let Err(e) = c.save() {
+                    tracing::warn!("saving config: {e}");
+                }
+            }
+            let view = app_view(&mut inner, call_app);
+            let rows = 2 + u8::from(config.calls.record_mic) + u8::from(config.calls.record_video);
+            inner.ui = CallUi::Permissions { app: view, rows };
+            inner.hide_at = None;
+            present(app, &mut inner);
+            return;
+        }
     }
     if inner.detector.record(call_app.id).is_none() {
         if matches!(inner.ui, CallUi::Prompt { .. } | CallUi::Offer { .. }) {
@@ -495,8 +534,13 @@ fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
             inner.detector.recording_stopped(call_app.id);
         }
         let view = app_view(&mut inner, call_app);
+        let config = app.state::<AppState>().config();
+        let needs_key = config.auto_transcribe && transcription(&mut inner, &config).is_none();
         inner.ui = if show_saved {
-            CallUi::Saved { app: view }
+            CallUi::Saved {
+                app: view,
+                needs_key,
+            }
         } else {
             CallUi::Hidden
         };
@@ -784,6 +828,8 @@ pub struct CallsStatus {
     recording: Option<&'static str>,
     /// App id whose call is going on and can be recorded by hand.
     recordable: Option<&'static str>,
+    /// Provider that will transcribe recordings; `None` = no API key yet.
+    transcription: Option<&'static str>,
     /// Call apps using the microphone right now.
     active: Vec<&'static str>,
 }
@@ -822,6 +868,7 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
         },
         recording: inner.recording_app,
         recordable: inner.detector.call_in_progress(),
+        transcription: transcription(&mut inner, &config),
         active: offrecord_capture::apps_using_mic(),
     }
 }
@@ -871,6 +918,18 @@ pub async fn calls_request_permission(kind: PermissionKind) -> Permission {
     tauri::async_runtime::spawn_blocking(move || ensure(kind))
         .await
         .unwrap_or(Permission::Unknown)
+}
+
+/// Shows the main window at a Settings section (e.g. `keys` from the call
+/// window, which cannot take keyboard input itself).
+#[tauri::command(async)]
+pub fn calls_open_app(app: AppHandle, section: String) {
+    crate::tray::show_main(&app);
+    let _ = app.emit_to(
+        "main",
+        "navigate",
+        serde_json::json!({ "view": "settings", "section": section }),
+    );
 }
 
 /// Restarts Offrecord (macOS applies Screen Recording after a restart).

@@ -168,7 +168,7 @@ package() {
   tmp="$(mktemp -d)"
   printf '%s' "$pubkey" | base64 --decode >"$tmp/updater.pub"
   base64 --decode -i "$archive.sig" >"$tmp/archive.minisig"
-  minisign -V -p "$tmp/updater.pub" -m "$archive" -x "$tmp/archive.minisig" >"$tmp/verified" ||
+  minisign -V -p "$tmp/updater.pub" -m "$archive" -x "$tmp/archive.minisig" >"$tmp/verified" 2>&1 ||
     fail "the update archive's signature does not match the public key in tauri.conf.json."
   comment="$(sed -n 's/^Trusted comment: //p' "$tmp/verified")"
   [[ $'\t'"$comment"$'\t' == *$'\t'"version:$version"$'\t'* ]] ||

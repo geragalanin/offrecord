@@ -33,8 +33,8 @@
 - Windows and Linux wording in the UI: it says "menu bar", "Finder" and
   ⌥⇧R everywhere; the window keeps room for macOS's window buttons.
 - Linux on ARM (aarch64) and Windows on ARM builds.
-- Build releases on Apple-silicon runners again (`macos-latest`) before
-  GitHub retires its Intel macOS images in fall 2027.
+- Build releases and run CI on Apple-silicon runners again (`macos-latest`)
+  before GitHub retires its Intel macOS images in fall 2027.
 - OpenAI without the deprecated diarization model (before 2027-02-26):
   transcribe our own voice-activity segments of the microphone and meeting
   tracks with `gpt-transcribe`, which returns text without timestamps.

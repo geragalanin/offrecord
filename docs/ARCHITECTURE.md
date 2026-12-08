@@ -225,9 +225,16 @@ Providers limit one request by size and some by length (OpenAI's gpt-4o
 transcription models take at most 1400 s; OpenRouter's upstreams give up after
 60 s of work, so parts there are 10 minutes at most;
 `Capabilities::max_duration_ms`). Audio over either limit is sent in parts
-(`offrecord_core::audio`), up to four at a time (`PARALLEL_PARTS`): OpenAI's
+(`offrecord_core::audio`), up to eight at a time (`PARALLEL_PARTS`): OpenAI's
 speaker-labeling model answers in about a third of the audio's length, so an
 hour in three parts takes as long as one part.
+
+Preparing is quick too: the number of parts follows from the upload bitrate
+(`upload_size`), so the recording is never encoded whole just to measure it;
+pauses come from the two tracks' loudness when there are tracks (read at the
+same time), else from one decode of the source; each part is encoded off the
+async threads and sent as soon as it is ready. For the 56-minute test call
+the local work went from 76 s to 15 s.
 
 - The number of parts leaves room for the overlap and for moving the cuts.
 - Each cut moves to the quietest half second within reach (30 s at most, and

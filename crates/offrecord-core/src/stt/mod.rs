@@ -39,6 +39,31 @@ impl SttError {
             Self::Io(_) => false,
         }
     }
+
+    /// Whether the provider turned the audio down as too long or too large
+    /// for one request (its limits are lower than we know, or changed).
+    pub fn is_too_long(&self) -> bool {
+        let Self::Api {
+            status, message, ..
+        } = self
+        else {
+            return false;
+        };
+        let m = message.to_lowercase();
+        *status == 413
+            || (*status == 400
+                && [
+                    "longer than",
+                    "too long",
+                    "too large",
+                    "duration",
+                    "exceeds",
+                    "exceeded",
+                    "file size",
+                ]
+                .iter()
+                .any(|w| m.contains(w)))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +72,8 @@ pub struct Capabilities {
     pub diarization: bool,
     /// Largest file accepted in one request.
     pub max_upload_bytes: u64,
+    /// Longest audio accepted in one request, when the provider has a limit.
+    pub max_duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -97,10 +124,12 @@ impl Transcriber {
             Self::Xai(_) => Capabilities {
                 diarization: true,
                 max_upload_bytes: 480 * 1024 * 1024,
+                max_duration_ms: None,
             },
             Self::OpenAi(c) => Capabilities {
                 diarization: c.diarizes(),
                 max_upload_bytes: 24 * 1024 * 1024,
+                max_duration_ms: c.max_duration_ms(),
             },
         }
     }

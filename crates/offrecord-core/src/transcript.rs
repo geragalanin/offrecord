@@ -144,6 +144,22 @@ fn starts_with_punctuation(s: &str) -> bool {
     s.starts_with([',', '.', '!', '?', ';', ':', '…', '、', '。'])
 }
 
+/// Words as one line of text (no space before punctuation).
+pub(crate) fn join_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    for w in words {
+        let w = w.trim();
+        if w.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !starts_with_punctuation(w) {
+            text.push(' ');
+        }
+        text.push_str(w);
+    }
+    text
+}
+
 /// `hh:mm:ss` (or `mm:ss` under an hour).
 pub fn format_timestamp(ms: u64) -> String {
     let total = ms / 1000;

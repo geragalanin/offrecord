@@ -11,6 +11,82 @@ pub const FRAME_MS: u64 = 50;
 const ENVELOPE_RATE: u32 = 8000;
 const SAMPLES_PER_FRAME: usize = (ENVELOPE_RATE as u64 * FRAME_MS / 1000) as usize;
 
+/// What one speech-to-text request may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadLimits {
+    pub max_bytes: u64,
+    /// `None`: no limit on length.
+    pub max_duration_ms: Option<u64>,
+}
+
+/// A piece of the recording sent in one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadPart {
+    pub path: PathBuf,
+    /// Where the piece starts and ends in the recording.
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// How far each part runs into the next one. Speech there is transcribed
+/// twice, which tells which speaker label in the next part is which person
+/// (see [`crate::stitch`]).
+pub const OVERLAP_MS: u64 = 60_000;
+/// Share of a limit a planned part may use: cuts move to pauses, and the
+/// bitrate is not perfectly even.
+const HEADROOM: f64 = 0.9;
+/// How far a cut may move to reach a pause.
+const MAX_REACH_MS: u64 = 30_000;
+/// Loudness is compared over half a second: a pause, not a gap between
+/// syllables.
+const PAUSE_FRAMES: usize = 10;
+
+/// Opus in Ogg when available (about 7–11 MB per hour of speech), otherwise
+/// MP3 or AAC.
+fn upload_codec(ff: &Ffmpeg) -> (&'static str, &'static str) {
+    if ff.has_encoder("libopus") {
+        ("ogg", "libopus")
+    } else if ff.has_encoder("libmp3lame") {
+        ("mp3", "libmp3lame")
+    } else {
+        ("m4a", "aac")
+    }
+}
+
+fn secs(ms: u64) -> String {
+    format!("{:.3}", ms as f64 / 1000.0)
+}
+
+/// Encodes `input`, or the `range_ms` of it, as a speech upload file (mono,
+/// 16 kHz) at `base` plus the codec's extension. Cuts are exact: the input
+/// is decoded from the cut, not copied from the nearest page.
+fn encode_upload(
+    ff: &Ffmpeg,
+    input: &Path,
+    base: &Path,
+    kbps: u32,
+    range_ms: Option<(u64, u64)>,
+) -> Result<PathBuf, FfmpegError> {
+    let (ext, codec) = upload_codec(ff);
+    let out = base.with_extension(ext);
+    let mut args: Vec<String> = Vec::new();
+    if let Some((start, _)) = range_ms {
+        args.extend(["-ss".into(), secs(start)]);
+    }
+    args.extend(["-i".into(), input.display().to_string()]);
+    if let Some((start, end)) = range_ms {
+        args.extend(["-t".into(), secs(end.saturating_sub(start))]);
+    }
+    args.extend(
+        ["-vn", "-ac", "1", "-ar", "16000", "-c:a", codec, "-b:a"]
+            .into_iter()
+            .map(String::from),
+    );
+    args.extend([format!("{kbps}k"), out.display().to_string()]);
+    ff.run(args)?;
+    Ok(out)
+}
+
 /// Speech-optimized upload file: mono, 16 kHz, Opus in Ogg when available
 /// (about 7–11 MB per hour), otherwise MP3 or AAC.
 pub fn prepare_upload(
@@ -24,69 +100,148 @@ pub fn prepare_upload(
         program: "mkdir".into(),
         source,
     })?;
-    let (ext, codec) = if ff.has_encoder("libopus") {
-        ("ogg", "libopus")
-    } else if ff.has_encoder("libmp3lame") {
-        ("mp3", "libmp3lame")
-    } else {
-        ("m4a", "aac")
+    encode_upload(ff, input, &out_dir.join(stem), kbps, None)
+}
+
+/// How many parts keep each one within both limits, counting the overlap
+/// and the room cuts need to reach a pause.
+pub fn part_count(size: u64, duration_ms: u64, limits: UploadLimits) -> u64 {
+    if duration_ms == 0 {
+        return 1;
+    }
+    let fits_bytes = size <= limits.max_bytes;
+    let fits_length = limits.max_duration_ms.is_none_or(|max| duration_ms <= max);
+    if fits_bytes && fits_length {
+        return 1;
+    }
+    let bytes_per_ms = size as f64 / duration_ms as f64;
+    let mut longest = limits.max_bytes as f64 / bytes_per_ms.max(f64::MIN_POSITIVE);
+    if let Some(max) = limits.max_duration_ms {
+        longest = longest.min(max as f64);
+    }
+    let part_ms = (longest * HEADROOM - OVERLAP_MS as f64).max(60_000.0);
+    (duration_ms as f64 / part_ms).ceil().max(1.0) as u64
+}
+
+/// Times that split `duration_ms` into `parts` pieces of about equal
+/// length, each moved to the quietest half second within reach so that no
+/// word is cut in half. `envelope` is [`loudness_envelope`] of the audio.
+pub fn quiet_cuts(envelope: &[f32], duration_ms: u64, parts: u64) -> Vec<u64> {
+    if parts <= 1 {
+        return Vec::new();
+    }
+    let part_ms = duration_ms / parts;
+    // A cut moving by 1/20 of a part keeps parts within `HEADROOM`.
+    let reach = (part_ms / 20).min(MAX_REACH_MS);
+    // Loudness averaged over the half second starting at each frame.
+    let mut prefix = vec![0f32; envelope.len() + 1];
+    for (i, v) in envelope.iter().enumerate() {
+        prefix[i + 1] = prefix[i] + v;
+    }
+    let pause = |f: usize| {
+        let end = (f + PAUSE_FRAMES).min(envelope.len());
+        (prefix[end] - prefix[f]) / (end - f).max(1) as f32
     };
-    let out = out_dir.join(format!("{stem}.{ext}"));
-    ff.run([
-        "-i".to_string(),
-        input.display().to_string(),
-        "-vn".into(),
-        "-ac".into(),
-        "1".into(),
-        "-ar".into(),
-        "16000".into(),
-        "-c:a".into(),
-        codec.into(),
-        "-b:a".into(),
-        format!("{kbps}k"),
-        out.display().to_string(),
-    ])?;
+    (1..parts)
+        .map(|i| {
+            let target = i * part_ms;
+            let lo = (target.saturating_sub(reach) / FRAME_MS) as usize;
+            let hi = ((target + reach) / FRAME_MS) as usize;
+            let hi = hi.min(envelope.len().saturating_sub(PAUSE_FRAMES));
+            if lo >= hi {
+                return target;
+            }
+            let target_frame = (target / FRAME_MS) as usize;
+            let best = (lo..=hi)
+                .min_by(|&a, &b| {
+                    pause(a)
+                        .total_cmp(&pause(b))
+                        .then(a.abs_diff(target_frame).cmp(&b.abs_diff(target_frame)))
+                })
+                .unwrap_or(target_frame);
+            // The middle of the quiet half second.
+            best as u64 * FRAME_MS + PAUSE_FRAMES as u64 * FRAME_MS / 2
+        })
+        .collect()
+}
+
+/// Encodes the part of `source` between two times.
+fn encode_part(
+    ff: &Ffmpeg,
+    source: &Path,
+    upload: &Path,
+    kbps: u32,
+    start_ms: u64,
+    end_ms: u64,
+) -> Result<UploadPart, FfmpegError> {
+    let stem = upload
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "audio".into());
+    let dir = upload.parent().unwrap_or(Path::new("."));
+    let base = dir.join(format!("{stem}-{start_ms}-{end_ms}"));
+    let path = encode_upload(ff, source, &base, kbps, Some((start_ms, end_ms)))?;
+    Ok(UploadPart {
+        path,
+        start_ms,
+        end_ms,
+    })
+}
+
+/// The requests to make for `upload` (made from `source` by
+/// [`prepare_upload`] at `kbps`): the upload itself when it fits the
+/// provider's limits, otherwise parts cut in pauses, each running
+/// [`OVERLAP_MS`] into the next. Parts are encoded from `source`, so cuts
+/// are exact and the audio is compressed once.
+pub fn split_for_upload(
+    ff: &Ffmpeg,
+    source: &Path,
+    upload: &Path,
+    duration_ms: u64,
+    limits: UploadLimits,
+    kbps: u32,
+) -> Result<Vec<UploadPart>, FfmpegError> {
+    let size = std::fs::metadata(upload).map(|m| m.len()).unwrap_or(0);
+    let parts = part_count(size, duration_ms, limits);
+    if parts <= 1 {
+        return Ok(vec![UploadPart {
+            path: upload.to_path_buf(),
+            start_ms: 0,
+            end_ms: duration_ms,
+        }]);
+    }
+    let envelope = loudness_envelope(ff, upload).unwrap_or_default();
+    let cuts = quiet_cuts(&envelope, duration_ms, parts);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, cut) in cuts.iter().chain(std::iter::once(&duration_ms)).enumerate() {
+        let end = if i < cuts.len() {
+            (cut + OVERLAP_MS).min(duration_ms)
+        } else {
+            duration_ms
+        };
+        out.push(encode_part(ff, source, upload, kbps, start, end)?);
+        start = *cut;
+    }
     Ok(out)
 }
 
-/// Splits `input` into consecutive parts of at most `max_bytes` (by time),
-/// returning `(path, offset_ms)` pairs. Returns the input itself if it fits.
-pub fn split_for_upload(
+/// Splits a part the provider turned down as too long or too large into two
+/// halves cut in a pause (overlapping like other parts).
+pub fn halve_part(
     ff: &Ffmpeg,
-    input: &Path,
-    duration_ms: u64,
-    max_bytes: u64,
-) -> Result<Vec<(PathBuf, u64)>, FfmpegError> {
-    let size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
-    if size <= max_bytes || duration_ms == 0 {
-        return Ok(vec![(input.to_path_buf(), 0)]);
-    }
-    // 10% headroom for uneven bitrate.
-    let parts = (size as f64 / (max_bytes as f64 * 0.9)).ceil() as u64;
-    let part_ms = duration_ms.div_ceil(parts);
-    let ext = input
-        .extension()
-        .map(|e| e.to_string_lossy().to_string())
-        .unwrap_or_else(|| "ogg".into());
-    let dir = input.parent().unwrap_or(Path::new("."));
-    let mut out = Vec::new();
-    for i in 0..parts {
-        let offset = i * part_ms;
-        let path = dir.join(format!("part-{i:03}.{ext}"));
-        ff.run([
-            "-ss".to_string(),
-            format!("{:.3}", offset as f64 / 1000.0),
-            "-t".into(),
-            format!("{:.3}", part_ms as f64 / 1000.0),
-            "-i".into(),
-            input.display().to_string(),
-            "-c".into(),
-            "copy".into(),
-            path.display().to_string(),
-        ])?;
-        out.push((path, offset));
-    }
-    Ok(out)
+    source: &Path,
+    part: &UploadPart,
+    kbps: u32,
+) -> Result<[UploadPart; 2], FfmpegError> {
+    let length = part.end_ms.saturating_sub(part.start_ms);
+    let envelope = loudness_envelope(ff, &part.path).unwrap_or_default();
+    let cut = part.start_ms + quiet_cuts(&envelope, length, 2)[0];
+    let first_end = (cut + OVERLAP_MS / 2).min(part.end_ms);
+    Ok([
+        encode_part(ff, source, &part.path, kbps, part.start_ms, first_end)?,
+        encode_part(ff, source, &part.path, kbps, cut, part.end_ms)?,
+    ])
 }
 
 /// RMS loudness per 50 ms frame (linear, 0..1) of the first audio stream.
@@ -177,5 +332,66 @@ mod tests {
         assert_eq!(mean_between(&env, 50, 150), 1.0);
         assert_eq!(mean_between(&env, 0, 200), 0.5);
         assert_eq!(mean_between(&env, 500, 900), 0.0);
+    }
+
+    const MB: u64 = 1024 * 1024;
+
+    #[test]
+    fn short_audio_is_one_part() {
+        let openai = UploadLimits {
+            max_bytes: 24 * MB,
+            max_duration_ms: Some(1_400_000),
+        };
+        assert_eq!(part_count(2 * MB, 20 * 60_000, openai), 1);
+        assert_eq!(part_count(2 * MB, 0, openai), 1);
+    }
+
+    #[test]
+    fn long_audio_is_split_by_length_and_by_size() {
+        let openai = UploadLimits {
+            max_bytes: 24 * MB,
+            max_duration_ms: Some(1_400_000),
+        };
+        // The 56-minute call: 6 MB, but too long for one request.
+        let hour_call = 3_373_169;
+        let n = part_count(6 * MB, hour_call, openai);
+        assert_eq!(n, 3);
+        // Every part, with its overlap and the cut's reach, stays within 1400 s.
+        let part = hour_call / n;
+        assert!(part + OVERLAP_MS + 2 * (part / 20).min(MAX_REACH_MS) <= 1_400_000);
+
+        // No length limit: only size counts (50 MB at most 24 MB per part).
+        let xai_like = UploadLimits {
+            max_bytes: 24 * MB,
+            max_duration_ms: None,
+        };
+        assert_eq!(part_count(50 * MB, 3 * 3_600_000, xai_like), 3);
+        assert_eq!(part_count(20 * MB, 3 * 3_600_000, xai_like), 1);
+    }
+
+    #[test]
+    fn cuts_move_to_pauses() {
+        // 10 minutes of speech with a pause at 2:40 and one at 7:05.
+        let frames = (600_000 / FRAME_MS) as usize;
+        let mut env = vec![0.2f32; frames];
+        env[(160_000 / FRAME_MS) as usize..(161_000 / FRAME_MS) as usize].fill(0.0);
+        env[(425_000 / FRAME_MS) as usize..(426_000 / FRAME_MS) as usize].fill(0.0);
+        // Thirds at 3:20 and 6:40; a cut may move 10 s (1/20 of a part),
+        // so both pauses are out of reach and the cuts stay put.
+        let cuts = quiet_cuts(&env, 600_000, 3);
+        assert_eq!(cuts.len(), 2);
+        for (cut, target) in cuts.iter().zip([200_000u64, 400_000]) {
+            assert!(cut.abs_diff(target) <= 10_000 + 500, "{cut} vs {target}");
+        }
+
+        // With a pause within reach the cut lands in it.
+        let mut env = vec![0.2f32; frames];
+        env[(205_000 / FRAME_MS) as usize..(206_000 / FRAME_MS) as usize].fill(0.0);
+        let cuts = quiet_cuts(&env, 600_000, 3);
+        assert!((205_000..=206_000).contains(&cuts[0]), "{}", cuts[0]);
+
+        // No loudness data: plain even cuts.
+        assert_eq!(quiet_cuts(&[], 600_000, 3), vec![200_000, 400_000]);
+        assert!(quiet_cuts(&env, 600_000, 1).is_empty());
     }
 }

@@ -22,7 +22,7 @@ pub const ME: &str = "me";
 pub const REMOTE: &str = "remote";
 
 /// Share of loudness that must come from the microphone to count as "me".
-const ME_THRESHOLD: f32 = 0.65;
+pub(crate) const ME_THRESHOLD: f32 = 0.65;
 /// Mic level below which a segment says nothing about who spoke.
 const SILENCE: f32 = 0.003;
 
@@ -70,6 +70,32 @@ pub struct Tracks<'a> {
     pub remote: &'a [f32],
 }
 
+/// Duration-weighted share of microphone loudness per speaker id (speakers
+/// heard only in silence are left out).
+pub(crate) fn mic_shares(segments: &[Segment], t: &Tracks<'_>) -> Vec<(String, f32)> {
+    let mut score: HashMap<&str, (f64, f64)> = HashMap::new();
+    for s in segments {
+        let Some(id) = s.speaker.as_deref() else {
+            continue;
+        };
+        let mic = mean_between(t.mic, s.start_ms, s.end_ms);
+        let remote = mean_between(t.remote, s.start_ms, s.end_ms);
+        if mic < SILENCE && remote < SILENCE {
+            continue;
+        }
+        let share = mic / (mic + remote + 1e-6);
+        let w = s.end_ms.saturating_sub(s.start_ms).max(1) as f64;
+        let e = score.entry(id).or_insert((0.0, 0.0));
+        e.0 += share as f64 * w;
+        e.1 += w;
+    }
+    score
+        .into_iter()
+        .filter(|(_, (_, w))| *w > 0.0)
+        .map(|(id, (sum, w))| (id.to_string(), (sum / w) as f32))
+        .collect()
+}
+
 /// Assigns names to the speaker ids used in `segments`.
 pub fn attribute(
     segments: &[Segment],
@@ -100,32 +126,16 @@ pub fn attribute(
     if order.iter().any(|id| id == ME) {
         me_ids.push(ME.to_string());
     } else if let Some(t) = &tracks {
-        let mut score: HashMap<&str, (f64, f64)> = HashMap::new();
-        for s in segments {
-            let Some(id) = s.speaker.as_deref() else {
-                continue;
-            };
-            let mic = mean_between(t.mic, s.start_ms, s.end_ms);
-            let remote = mean_between(t.remote, s.start_ms, s.end_ms);
-            if mic < SILENCE && remote < SILENCE {
-                continue;
-            }
-            let share = mic / (mic + remote + 1e-6);
-            let w = s.end_ms.saturating_sub(s.start_ms).max(1) as f64;
-            let e = score.entry(id).or_insert((0.0, 0.0));
-            e.0 += share as f64 * w;
-            e.1 += w;
-        }
-        let mut candidates: Vec<(&str, u64)> = score
-            .iter()
-            .filter(|(_, (sum, w))| *w > 0.0 && (*sum / *w) as f32 >= ME_THRESHOLD)
-            .map(|(id, _)| (*id, talk.get(*id).copied().unwrap_or(0)))
-            .collect();
-        candidates.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        me_ids = candidates
+        let mut candidates: Vec<(String, u64)> = mic_shares(segments, t)
             .into_iter()
-            .map(|(id, _)| id.to_string())
+            .filter(|(_, share)| *share >= ME_THRESHOLD)
+            .map(|(id, _)| {
+                let ms = talk.get(&id).copied().unwrap_or(0);
+                (id, ms)
+            })
             .collect();
+        candidates.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        me_ids = candidates.into_iter().map(|(id, _)| id).collect();
     }
 
     let mut out = BTreeMap::new();

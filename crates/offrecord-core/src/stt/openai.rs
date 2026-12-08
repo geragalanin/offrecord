@@ -55,6 +55,13 @@ impl Client {
         self.model.contains("diarize")
     }
 
+    /// The gpt-4o transcription models take at most 1400 s of audio per
+    /// request ("... longer than 1400 seconds which is the maximum for this
+    /// model"); Whisper is limited by file size only.
+    pub fn max_duration_ms(&self) -> Option<u64> {
+        (!self.model.starts_with("whisper")).then_some(1_400_000)
+    }
+
     pub async fn transcribe(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
         let mut form = reqwest::multipart::Form::new().text("model", self.model.clone());
         if self.diarizes() {

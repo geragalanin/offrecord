@@ -50,6 +50,11 @@ Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder, and
 The app logs to `<app data>/logs/app.log`; `OFFRECORD_LOG` sets the filter
 (for example `info,offrecord_capture=debug`).
 
+CI (`.github/workflows/ci.yml`) checks pull requests on Linux and Windows,
+which nobody here can run, and macOS after a merge to `main` or when started
+from **Run workflow**: everyone works on a Mac and runs the checks
+(CLAUDE.md) there before pushing. A release builds and checks all three.
+
 The desktop crate bundles the helpers (`externalBin`), so run
 `bash scripts/prepare-sidecars.sh debug` once in a fresh checkout before
 `cargo clippy` or `cargo test` on the workspace.

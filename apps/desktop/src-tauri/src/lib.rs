@@ -152,6 +152,7 @@ pub fn run() {
             commands::set_launch_at_login,
             commands::usage_summary,
             commands::set_budget,
+            commands::waveform,
             storage::audio_only_estimate,
             storage::keep_audio_only,
             storage::storage_summary,

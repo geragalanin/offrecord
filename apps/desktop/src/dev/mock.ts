@@ -287,7 +287,7 @@ const detail: MeetingDetail = {
     },
   },
   dir: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync",
-  media_path: null,
+  media_path: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync/video.mp4",
   transcript: {
     language: "en",
     provider: "xai",
@@ -423,6 +423,19 @@ export function install() {
         return usageView();
       case "get_launch_at_login":
         return true;
+      case "waveform": {
+        // Speech-like loudness with pauses, the same every time.
+        let seed = String(a.id ?? "m").length * 9301 + 49297;
+        const rand = () => {
+          seed = (seed * 9301 + 49297) % 233280;
+          return seed / 233280;
+        };
+        const peaks = Array.from({ length: 600 }, (_, i) => {
+          const pause = Math.sin(i / 7) > 0.85 || Math.sin(i / 23) > 0.95;
+          return pause ? 0.05 + rand() * 0.08 : 0.35 + rand() * 0.6;
+        });
+        return { duration_ms: 46 * 60_000, peaks };
+      }
       case "audio_only_estimate":
         return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000 };
       case "keep_audio_only":

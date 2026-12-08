@@ -288,6 +288,7 @@ export const api = {
   usageSummary: (period: UsagePeriod) => invoke<UsageView>("usage_summary", { period }),
   setBudget: (budgetUsd: number | null, pause: boolean) =>
     invoke<void>("set_budget", { budgetUsd, pause }),
+  waveform: (id: string) => invoke<Waveform>("waveform", { id }),
   audioOnlyEstimate: (id: string) => invoke<AudioOnlyEstimate>("audio_only_estimate", { id }),
   keepAudioOnly: (id: string) => invoke<KeptAudio>("keep_audio_only", { id }),
   storageSummary: (olderThanDays: number) =>
@@ -296,6 +297,13 @@ export const api = {
   setAutoAudioOnly: (days: number | null, runNow: boolean) =>
     invoke<number>("set_auto_audio_only", { days, runNow }),
 };
+
+/** Loudness overview of a meeting's audio, for the player. */
+export interface Waveform {
+  duration_ms: number;
+  /** 0..1, evenly spread over the duration. */
+  peaks: number[];
+}
 
 export interface AudioOnlyEstimate {
   video_bytes: number;

@@ -27,3 +27,4 @@ pub mod stt;
 pub mod templates;
 pub mod transcript;
 pub mod usage;
+pub mod waveform;

@@ -706,6 +706,33 @@ pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> CmdResult<()> {
     Ok(())
 }
 
+// ---------- player ----------
+
+/// Loudness overview of the meeting's audio for the player (cached).
+#[tauri::command]
+pub async fn waveform(app: AppHandle, id: String) -> CmdResult<offrecord_core::waveform::Waveform> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let meeting = Meeting::load(&dir).map_err(err)?;
+    let media = meeting
+        .media
+        .as_ref()
+        .map(|m| dir.join(&m.file))
+        .filter(|p| p.is_file())
+        .ok_or("The media file is missing.")?;
+    let cache = paths::app_data_dir()
+        .join("cache")
+        .join("waveforms")
+        .join(format!("{id}.json"));
+    let ff = state.ffmpeg()?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        offrecord_core::waveform::load_or_compute(&ff, &media, &cache)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
 // ---------- usage ----------
 
 #[derive(Serialize)]

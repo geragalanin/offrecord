@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { MediaPlayer, useSpans } from "../components/MediaPlayer";
 import {
   Badge,
   Button,
@@ -33,7 +34,6 @@ import {
   type AudioOnlyEstimate,
   api,
   errorText,
-  fileUrl,
   type KeptAudio,
   type MeetingDetail,
   type ProviderInfo,
@@ -77,68 +77,7 @@ function ProducedBy({ info, p, what }: { info: AppInfo; p?: ProviderInfo; what: 
   );
 }
 
-// ---------- player ----------
-
-function Player({
-  detail,
-  mediaRef,
-  onTime,
-}: {
-  detail: MeetingDetail;
-  mediaRef: React.RefObject<HTMLMediaElement | null>;
-  onTime: (ms: number) => void;
-}) {
-  const audio = detail.meeting.media?.kind === "audio";
-  if (!detail.media_path) {
-    return audio ? (
-      <div className="flex items-center gap-2 rounded-xl border border-border bg-subtle p-4 text-[13px] text-fg-muted">
-        <AudioLines className="h-4 w-4" />
-        Audio file not found
-      </div>
-    ) : (
-      <div className="flex aspect-video items-center justify-center rounded-xl border border-border bg-subtle text-[13px] text-fg-muted">
-        Video file not found
-      </div>
-    );
-  }
-  const src = fileUrl(detail.media_path);
-  const onTimeUpdate = (e: React.SyntheticEvent<HTMLMediaElement>) =>
-    onTime(e.currentTarget.currentTime * 1000);
-  if (audio) {
-    return (
-      <div className="rounded-xl border border-border bg-subtle p-4">
-        <div className="mb-3 flex items-center gap-2 text-[13px] text-fg-muted">
-          <AudioLines className="h-4 w-4" />
-          {detail.meeting.video_removed
-            ? `Audio only (video removed ${formatDate(detail.meeting.video_removed.at)})`
-            : "Audio recording"}
-        </div>
-        <audio
-          ref={mediaRef as React.RefObject<HTMLAudioElement>}
-          src={src}
-          controls
-          preload="metadata"
-          onTimeUpdate={onTimeUpdate}
-          className="w-full"
-        >
-          <track kind="captions" />
-        </audio>
-      </div>
-    );
-  }
-  return (
-    <video
-      ref={mediaRef as React.RefObject<HTMLVideoElement>}
-      src={src}
-      controls
-      preload="metadata"
-      onTimeUpdate={onTimeUpdate}
-      className="aspect-video w-full rounded-xl border border-border bg-black"
-    >
-      <track kind="captions" />
-    </video>
-  );
-}
+// ---------- keep audio only ----------
 
 function KeepAudioOnlyDialog({
   meetingId,
@@ -706,6 +645,7 @@ export function MeetingView({
   const speakers = useSpeakers(
     detail ?? ({ transcript: null, meeting: { speakers: {} } } as unknown as MeetingDetail),
   );
+  const spans = useSpans(speakers);
 
   const seek = useCallback<Seek>((ms) => {
     const el = mediaRef.current;
@@ -865,6 +805,13 @@ export function MeetingView({
               ) : null}
               <Badge>{sourceLabel(meeting.source, meeting.platform ?? null)}</Badge>
               {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
+              {meeting.video_removed ? (
+                <Badge>
+                  <span title={`Video removed ${formatDate(meeting.video_removed.at)}`}>
+                    Audio only
+                  </span>
+                </Badge>
+              ) : null}
               <CostBadge usage={meeting.usage} />
               {meeting.recording && meeting.recording.mic_captured === false ? (
                 <Badge>Without your microphone</Badge>
@@ -881,7 +828,12 @@ export function MeetingView({
 
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
             <div className="flex min-w-0 flex-col gap-6">
-              <Player detail={detail} mediaRef={mediaRef} onTime={setCurrentMs} />
+              <MediaPlayer
+                detail={detail}
+                mediaRef={mediaRef}
+                onTime={setCurrentMs}
+                spans={spans}
+              />
               {speakers.length ? (
                 <section>
                   <h3 className="mb-3 text-[13px] font-semibold text-fg-muted">Speakers</h3>

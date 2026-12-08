@@ -46,6 +46,13 @@ and Windows only, and macOS after a merge to main (or from Run workflow).
 
 ## Pull requests and review comments
 
+Every change reaches `main` through a pull request: work on a branch, push
+it, open a PR, and merge only when the user says so. Never push to `main`
+directly and never merge on your own: a PR runs CI on every platform, gets
+reviewed and leaves the decision to the user. Work from another session's
+branch goes the same way: that session updates its branch from `main` and
+opens the PR.
+
 A pull request is not ready, and is not reported as ready to merge, until
 its review comments are handled. Codex (`chatgpt-codex-connector[bot]`)
 reviews a pull request a few minutes after it is opened (it reacts with 👍

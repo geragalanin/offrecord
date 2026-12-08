@@ -62,8 +62,12 @@ Studio) can write notes without any key.
 ## 4. Install the Chrome extension
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and choose the extension folder (**Settings →
-   Chrome extension → Show extension folder**).
+2. Click **Load unpacked**. The extension folder is inside the app, where
+   that window doesn't look on its own: press <kbd>⌘⇧G</kbd>, paste
+   `/Applications/Offrecord.app/Contents/Resources/extension` (**Settings →
+   Chrome extension** has the path with a copy button), press Return, then
+   **Select**. Updates of the app update the extension too; Chrome picks
+   them up when it restarts.
 3. Pin Offrecord from the puzzle icon, and allow the microphone on the setup
    page that opens.
 

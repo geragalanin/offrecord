@@ -705,13 +705,16 @@ export function ExtensionGuide({ info }: { info: AppInfo }) {
       </Step>
       <Step n={3} title="Click “Load unpacked” and choose the Offrecord extension folder">
         {info.extension_dir ? (
-          <Button
-            size="sm"
-            className="mt-1"
-            onClick={() => void api.revealPath(info.extension_dir as string)}
-          >
-            <FolderOpen className="h-3.5 w-3.5" /> Show extension folder
-          </Button>
+          <>
+            It's inside the app, where Chrome's window doesn't look on its own: press ⌘⇧G in that
+            window, paste the path, press Return, then click Select.
+            <div className="mt-2 flex items-center gap-2">
+              <code className="selectable min-w-0 truncate rounded bg-subtle px-1.5 py-0.5 text-[12px]">
+                {info.extension_dir}
+              </code>
+              <CopyButton text={info.extension_dir} label="Copy path" />
+            </div>
+          </>
         ) : (
           <span>The extension folder was not found in this build.</span>
         )}

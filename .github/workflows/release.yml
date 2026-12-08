@@ -1,34 +1,87 @@
 name: Release
 
-# A version tag (v0.2.0, or v0.2.0-rc.1 for a pre-release) builds the macOS
-# app, signs it with the Developer ID certificate, notarizes it and uploads
-# the disk image and the update files to a draft release, which a maintainer
-# reviews and publishes. Setup and secrets: docs/development.md, "Releases".
+# A version tag (v0.2.0, or v0.2.0-rc.1 for a pre-release) builds Offrecord
+# for macOS (universal, signed with the Developer ID certificate and
+# notarized), Windows (an NSIS installer, signed when the code signing
+# secrets are set) and Linux (an AppImage and a .deb). A last job checks
+# every update signature, writes latest.json for all of them and uploads
+# everything to a draft release, which a maintainer reviews and publishes.
+# Setup and secrets: docs/development.md, "Releases".
+#
+# A pull request that changes the release runs it as a dry run: Windows and
+# Linux are built and packaged, their updates signed with a throwaway key,
+# latest.json written and kept as an artifact. No secrets, no release, no
+# macOS (it needs the Apple certificate).
 
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/prepare-sidecars.sh
+      - scripts/release-*.sh
+      - scripts/sign-windows.ps1
+      - apps/desktop/src-tauri/tauri.conf.json
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
-  cancel-in-progress: false
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Actions are pinned to commits: these jobs hold the signing keys.
 jobs:
+  prepare:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      dry-run-key: ${{ steps.key.outputs.private }}
+      dry-run-pubkey: ${{ steps.key.outputs.public }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # Fails before anything builds when the tag and the version differ.
+      - id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "offrecord-desktop") | .version')"
+          tag="v$version"
+          if [ "$EVENT" = push ] && [ "$REF_NAME" != "$tag" ]; then
+            echo "::error::The tag $REF_NAME does not match the app version $version (Cargo.toml, [workspace.package])."
+            exit 1
+          fi
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      - if: github.event_name == 'pull_request'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - id: key
+        if: github.event_name == 'pull_request'
+        run: |
+          bun install --frozen-lockfile
+          bun run --cwd apps/desktop tauri signer generate --ci -w "$RUNNER_TEMP/dry-run.key" >/dev/null
+          echo "private=$(cat "$RUNNER_TEMP/dry-run.key")" >>"$GITHUB_OUTPUT"
+          echo "public=$(cat "$RUNNER_TEMP/dry-run.key.pub")" >>"$GITHUB_OUTPUT"
+          rm "$RUNNER_TEMP/dry-run.key"
+
   macos:
     name: macOS (universal)
+    needs: prepare
+    if: github.event_name == 'push'
     # Intel, same macOS and Xcode as macos-latest: GitHub's Apple-silicon
     # runners ran out of capacity and left release jobs unstarted, and a
     # universal app builds the same on either. Intel images retire in fall
     # 2027 (ROADMAP).
     runs-on: macos-26-intel
     timeout-minutes: 150
-    permissions:
-      contents: write # create the draft release
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       # Sees only whether each secret is set, not its value.
       - name: Check the secrets
@@ -48,7 +101,6 @@ jobs:
           for m in "${missing[@]}"; do echo "::error::Set the secrets $m (docs/development.md, Releases)."; done
           [ ${#missing[@]} -eq 0 ]
 
-      # Actions pinned to commits: this job holds the signing keys.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -90,13 +142,221 @@ jobs:
           fi
           bash scripts/release-macos.sh package "$TAG"
 
+      - name: Remove the notarization key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: target/release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux (x86_64)
+    needs: prepare
+    # The oldest Ubuntu Offrecord supports: an AppImage runs where glibc is
+    # as new or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Check the secrets
+        if: github.event_name == 'push'
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_UPDATER_KEY" != true ]; then
+            echo "::error::Set the secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (docs/development.md, Releases)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev libdbus-1-dev patchelf file
+      - run: bun install --frozen-lockfile
+
+      # No secrets here: build scripts of dependencies run in this step.
+      - name: Build
+        run: bash scripts/release-linux.sh build "$TAG"
+
+      - name: Package and check
+        if: github.event_name == 'push'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash scripts/release-linux.sh package "$TAG"
+      - name: Package and check (dry run)
+        if: github.event_name == 'pull_request'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.prepare.outputs.dry-run-key }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          OFFRECORD_UPDATER_PUBKEY: ${{ needs.prepare.outputs.dry-run-pubkey }}
+        run: bash scripts/release-linux.sh package "$TAG"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: target/release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows (x64)
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 120
+    outputs:
+      signed: ${{ steps.secrets.outputs.signing }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      # Code signing is optional: without its secrets the installer is
+      # unsigned and SmartScreen warns about it (docs/development.md).
+      - name: Check the secrets
+        id: secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+          HAS_SIGNING: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' && secrets.ARTIFACT_SIGNING_ENDPOINT != '' && secrets.ARTIFACT_SIGNING_ACCOUNT != '' && secrets.ARTIFACT_SIGNING_PROFILE != '' }}
+        run: |
+          if [ "$EVENT" != push ]; then
+            echo "signing=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$HAS_UPDATER_KEY" != true ]; then
+            echo "::error::Set the secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (docs/development.md, Releases)."
+            exit 1
+          fi
+          echo "signing=$HAS_SIGNING" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - run: bun install --frozen-lockfile
+
+      # No secrets here: build scripts of dependencies run in this step.
+      - name: Build
+        run: bash scripts/release-windows.sh build "$TAG"
+
+      # signtool from the Windows SDK and Microsoft's Artifact Signing
+      # client (pinned, checked against its hash) for scripts/sign-windows.ps1.
+      - name: Set up code signing
+        if: steps.secrets.outputs.signing == 'true'
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '1.0.151'
+          $sha256 = '35375a4bc4e1102da729fc3d8d9925f774c3baae6b8b7ff6398d948ca9ab0d8a'
+          $dir = Join-Path $env:RUNNER_TEMP 'artifact-signing'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $package = Join-Path $dir 'client.nupkg.zip'
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.ArtifactSigning.Client/$version" -OutFile $package
+          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne $sha256) { throw 'The Artifact Signing client does not match its pinned hash.' }
+          Expand-Archive $package (Join-Path $dir 'client')
+          $dlib = Join-Path $dir 'client\bin\x64\Azure.CodeSigning.Dlib.dll'
+          if (-not (Test-Path $dlib)) { throw "$dlib is missing." }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Where-Object { $_.Directory.Parent.Name -match '^\d+(\.\d+){3}$' } |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $signtool) { throw 'signtool.exe was not found.' }
+          # Only the service principal in AZURE_* signs: no other sign-in is tried.
+          $metadata = Join-Path $dir 'metadata.json'
+          @{
+            Endpoint = $env:ARTIFACT_SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:ARTIFACT_SIGNING_ACCOUNT
+            CertificateProfileName = $env:ARTIFACT_SIGNING_PROFILE
+            ExcludeCredentials = @('ManagedIdentityCredential', 'WorkloadIdentityCredential',
+              'SharedTokenCacheCredential', 'VisualStudioCredential', 'VisualStudioCodeCredential',
+              'AzureCliCredential', 'AzurePowerShellCredential', 'AzureDeveloperCliCredential',
+              'InteractiveBrowserCredential')
+          } | ConvertTo-Json | Set-Content -Encoding utf8 $metadata
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          "ARTIFACT_SIGNING_DLIB=$dlib" >> $env:GITHUB_ENV
+          "ARTIFACT_SIGNING_METADATA=$metadata" >> $env:GITHUB_ENV
+
+      - name: Package, sign and check
+        if: github.event_name == 'push'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: bash scripts/release-windows.sh package "$TAG"
+      - name: Package and check (dry run)
+        if: github.event_name == 'pull_request'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.prepare.outputs.dry-run-key }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          OFFRECORD_UPDATER_PUBKEY: ${{ needs.prepare.outputs.dry-run-pubkey }}
+        run: bash scripts/release-windows.sh package "$TAG"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: target/release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Draft release
+    needs: [prepare, macos, linux, windows]
+    # macOS is left out of dry runs only.
+    if: >-
+      !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      (needs.macos.result == 'success' || (github.event_name == 'pull_request' && needs.macos.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft release
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check the updates and write latest.json
+        env:
+          RELEASE_PLATFORMS: ${{ github.event_name == 'push' && 'macos linux windows' || 'linux windows' }}
+          OFFRECORD_UPDATER_PUBKEY: ${{ needs.prepare.outputs.dry-run-pubkey }}
+        run: bash scripts/release-manifest.sh "$TAG" dist
+
       - name: Upload to a draft release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          WINDOWS_SIGNED: ${{ needs.windows.outputs.signed }}
         run: |
           version="${TAG#v}"
-          assets=(target/release-assets/*)
+          assets=(dist/*)
           if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
             # A re-run: replace the files of the draft, never of a published release.
             if [ "$draft" != "true" ]; then
@@ -106,15 +366,28 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" --clobber
             exit 0
           fi
+          if [ "$WINDOWS_SIGNED" = true ]; then
+            smartscreen=""
+          else
+            smartscreen=" The installer is not code-signed yet: if Windows says it protected your PC, choose **More info** → **Run anyway**."
+          fi
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          Download **Offrecord_${version}_universal.dmg**, open it and drag Offrecord to Applications (macOS 13 or later; recording calls in desktop apps needs macOS 14.2). Offrecord needs ffmpeg: \`brew install ffmpeg\`. The Chrome extension comes with the app: Settings → Chrome extension.
+          **macOS** (13 or later): download **Offrecord_${version}_universal.dmg**, open it and drag Offrecord to Applications. Offrecord needs ffmpeg: \`brew install ffmpeg\`.
 
-          Offrecord from an earlier release updates itself (Settings → About).
+          **Windows** (10 and 11, x64): run **Offrecord_${version}_x64-setup.exe**; it installs for your user, no administrator rights needed.${smartscreen} Offrecord needs ffmpeg: \`winget install Gyan.FFmpeg\`.
+
+          **Linux** (x86_64): **Offrecord_${version}_amd64.deb** for Ubuntu and Debian (\`sudo apt install ./Offrecord_${version}_amd64.deb\`, which installs ffmpeg too), or **Offrecord_${version}_amd64.AppImage** anywhere else (make it executable; install ffmpeg with your package manager).
+
+          The Chrome extension comes with the app: Settings → Chrome extension. Recording calls in desktop apps (Teams, Zoom…) needs macOS 14.2; on Windows and Linux, record calls in Chrome. Offrecord from an earlier release updates itself (Settings → About).
           EOF
           flags=(--draft --verify-tag --title "Offrecord $version" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes)
           if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$TAG" "${assets[@]}" "${flags[@]}"
 
-      - name: Remove the notarization key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+      - name: Keep latest.json (dry run)
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dry-run-latest-json
+          path: dist/latest.json
+          retention-days: 7

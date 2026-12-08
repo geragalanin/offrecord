@@ -19,7 +19,7 @@ extension and Rust crates. Read these before changing behavior:
   Write files through write-to-temp + rename (`offrecord_core::fsutil`).
 - `unsafe` is forbidden in the workspace except in `crates/offrecord-capture`
   (`src/macos/` plus one `pre_exec`). Platform code compiles stubs on other
-  platforms, so the workspace builds and tests on Linux CI.
+  platforms, so the workspace builds and tests on Linux and Windows CI.
 - UI: flat (no shadows or gradients), neutral palette with a monochrome
   accent, red only for recording, Lucide icons, light and dark themes. Short,
   plain UI copy.
@@ -38,6 +38,9 @@ bun run lint
 bun run typecheck
 bun run test
 ```
+
+Run them on the Mac before every push: CI checks pull requests on Linux
+and Windows only, and macOS after a merge to main (or from Run workflow).
 
 ## Patterns
 

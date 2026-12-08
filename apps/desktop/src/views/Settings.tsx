@@ -809,7 +809,7 @@ function updateHint(status: UpdateStatus, info: AppInfo): ReactNode {
       if (info.recording) {
         return `Version ${status.version} is ready. Restart after the recording ends.`;
       }
-      return info.config.check_for_updates && info.config.install_updates
+      return info.config.check_for_updates && info.config.install_updates && status.unattended
         ? `Version ${status.version} is ready. It installs itself when Offrecord is idle.`
         : `Version ${status.version} is ready.`;
     case "installing":
@@ -883,11 +883,15 @@ function Updates({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
       </Field>
       <Field
         label="Install updates automatically"
-        hint="Offrecord restarts to update when it is idle: never during a call, while it records or processes a meeting, or while its window is open."
+        hint={
+          status.unattended
+            ? "Offrecord restarts to update when it is idle: never during a call, while it records or processes a meeting, or while its window is open."
+            : "Offrecord can't install updates by itself here (it would need your password, or a folder it can write to), so it waits for you to restart it."
+        }
       >
         <Switch
-          checked={info.config.install_updates}
-          disabled={!info.config.check_for_updates}
+          checked={info.config.install_updates && status.unattended}
+          disabled={!info.config.check_for_updates || !status.unattended}
           onChange={(v) => patch({ install_updates: v })}
           label="Install updates automatically"
         />

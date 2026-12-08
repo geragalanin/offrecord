@@ -9,22 +9,53 @@ read your meetings through MCP.
 
 ## Install
 
-1. Download `Offrecord_<version>_universal.dmg` from the
-   [latest release](https://github.com/geragalanin/offrecord/releases/latest),
-   open it and drag Offrecord onto the Applications folder next to it (opened
-   straight from the disk image, it offers to move itself there). It is
-   signed and notarized by Apple and runs on macOS 13 or later, on Apple
-   silicon and Intel (recording calls in desktop apps needs macOS 14.2).
+Download Offrecord from the
+[latest release](https://github.com/geragalanin/offrecord/releases/latest).
+
+**macOS** (13 or later, Apple silicon and Intel)
+
+1. Download `Offrecord_<version>_universal.dmg`, open it and drag Offrecord
+   onto the Applications folder next to it (opened straight from the disk
+   image, it offers to move itself there). It is signed and notarized by
+   Apple.
 2. Install ffmpeg, which Offrecord uses for audio and video:
    `brew install ffmpeg`.
-3. Add the Chrome extension, which comes with the app: open **Settings →
-   Chrome extension** in Offrecord and follow the steps (**Load unpacked** on
-   `chrome://extensions`). A Chrome Web Store listing comes later.
+
+**Windows** (10 and 11, x64)
+
+1. Download and run `Offrecord_<version>_x64-setup.exe`. It installs for your
+   user, without administrator rights. Until the installer is code-signed,
+   Windows may say it protected your PC: choose **More info → Run anyway**.
+2. Install ffmpeg: `winget install Gyan.FFmpeg`.
+
+**Linux** (x86_64)
+
+- Ubuntu, Debian and their relatives: download
+  `Offrecord_<version>_amd64.deb` and run
+  `sudo apt install ./Offrecord_<version>_amd64.deb`, which installs ffmpeg
+  too.
+- Anywhere else: download `Offrecord_<version>_amd64.AppImage`, make it
+  executable (`chmod +x`), keep it in a folder of your own such as
+  `~/Applications` and start it. Install ffmpeg with your package manager
+  (not as a snap, which can't read Offrecord's files).
+  The tray icon needs AppIndicator support (on GNOME, the AppIndicator
+  extension).
+
+Then add the Chrome extension, which comes with the app: open **Settings →
+Chrome extension** in Offrecord and follow the steps (**Load unpacked** on
+`chrome://extensions`). A Chrome Web Store listing comes later.
+
+Recording calls in desktop apps (such as the Microsoft Teams app) works on
+macOS 14.2 or later. On Windows and Linux, record calls in Chrome
+with the extension; everything else (import, transcription, notes, search,
+MCP) works the same on all three.
 
 Offrecord updates itself: it asks GitHub for new versions at launch and once
 a day, downloads them in the background and restarts to install them when it
-is idle (never during a call or a recording). **Offrecord → Check for
-Updates…** checks now. Both can be turned off in Settings → About.
+is idle (never during a call or a recording). **Settings → About** checks now,
+and both can be turned off there. On Windows the installer runs for a moment
+and starts the new version; the AppImage replaces itself; the .deb asks for
+your password, so it waits for you to choose **Restart to update**.
 
 Prefer to build it yourself? No certificate is needed: see
 [docs/development.md](docs/development.md#building-from-source).
@@ -42,8 +73,8 @@ Prefer to build it yourself? No certificate is needed: see
   page's participant names tell who said what.
 - **Know what you spend.** Every request records its cost, so you can see
   spending per service, per meeting and per period, and set a monthly budget.
-- **Out of the way.** Offrecord lives in the menu bar; closing the window keeps
-  it ready for the next call.
+- **Out of the way.** Offrecord lives in the menu bar (the tray on Windows and
+  Linux); closing the window keeps it ready for the next call.
 - **Agent-ready.** A built-in MCP server lets Claude, Cursor, Codex and other
   agents list, search and read your meetings.
 
@@ -82,7 +113,8 @@ Start with [docs/getting-started.md](docs/getting-started.md). See
 ## Development
 
 Requirements: Rust (stable), [Bun](https://bun.sh), ffmpeg on `PATH`, and on
-macOS the Xcode command line tools.
+macOS the Xcode command line tools (Windows and Linux:
+[docs/development.md](docs/development.md#prerequisites)).
 
 ```bash
 bun install

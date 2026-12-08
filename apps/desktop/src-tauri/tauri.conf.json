@@ -55,6 +55,19 @@
       "minimumSystemVersion": "13.0",
       "hardenedRuntime": true,
       "entitlements": "./Entitlements.plist"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      },
+      "deb": {
+        "depends": ["ffmpeg"]
+      }
     }
   },
   "plugins": {
@@ -63,7 +76,10 @@
       "endpoints": [
         "https://github.com/geragalanin/offrecord/releases/latest/download/latest.json"
       ],
-      "requireSignedVersion": true
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

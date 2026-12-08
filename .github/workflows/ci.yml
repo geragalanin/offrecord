@@ -1,9 +1,14 @@
 name: CI
 
+# Pull requests are checked on Linux and Windows, the systems nobody here
+# can run; everyone works on a Mac and runs the checks there before pushing
+# (CLAUDE.md). macOS is checked after a merge to main and when asked for
+# (Run workflow), and every release builds and checks it in full.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,8 +20,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # Intel macOS, as in the release workflow: GitHub's Apple-silicon
+        # runners ran out of capacity and left the job unstarted until it was
+        # cancelled. The code checked is the same on either (ROADMAP).
+        os: >-
+          ${{ github.event_name == 'pull_request'
+            && fromJSON('["ubuntu-latest", "windows-latest"]')
+            || fromJSON('["macos-26-intel", "ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        # Git Bash on Windows.
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

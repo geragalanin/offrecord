@@ -83,6 +83,16 @@ fn install_helpers() {
 fn extension_dir(app: &tauri::App) -> Option<PathBuf> {
     let bundled = app.path().resource_dir().ok().map(|d| d.join("extension"));
     if let Some(d) = bundled.filter(|d| d.join("manifest.json").is_file()) {
+        // An AppImage is mounted at a new temporary path at every launch,
+        // where Chrome would lose an extension loaded unpacked: show Chrome
+        // a copy in the app data folder, refreshed at every launch.
+        #[cfg(target_os = "linux")]
+        if app.env().appimage.is_some() {
+            match copy_extension(&d) {
+                Ok(copy) => return Some(copy),
+                Err(e) => tracing::error!("copying the extension out of the AppImage failed: {e}"),
+            }
+        }
         return Some(d);
     }
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension/.output/chrome-mv3");
@@ -91,10 +101,47 @@ fn extension_dir(app: &tauri::App) -> Option<PathBuf> {
         .then(|| dev.canonicalize().unwrap_or(dev))
 }
 
+/// Replaces `<app data>/extension` with a copy of `source`.
+#[cfg(target_os = "linux")]
+fn copy_extension(source: &std::path::Path) -> std::io::Result<PathBuf> {
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), &target)?;
+            }
+        }
+        Ok(())
+    }
+    let dest = paths::app_data_dir().join("extension");
+    let tmp = paths::app_data_dir().join(".extension.tmp");
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy_tree(source, &tmp)?;
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::rename(&tmp, &dest)?;
+    Ok(dest)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_logging();
-    let mut builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Opening Offrecord again starts a second copy on Windows and Linux
+    // (macOS reopens the running one): it would watch the same staging
+    // folder. The second copy quits and the first shows its window, as the
+    // Dock icon does on macOS (`tray::reopen`). First plugin, so the second
+    // copy quits before setting anything up. Release builds only: a
+    // development build shares the identifier and would hand over to an
+    // installed release instead of starting.
+    #[cfg(all(not(target_os = "macos"), not(debug_assertions)))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        tray::reopen(app);
+    }));
+    let mut builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(

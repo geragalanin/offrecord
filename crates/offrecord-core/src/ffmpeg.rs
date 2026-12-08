@@ -1,8 +1,10 @@
 //! Thin wrapper around the `ffmpeg` / `ffprobe` command-line tools.
 //!
-//! Release builds ship an LGPL ffmpeg next to the app; development uses the
-//! one on `PATH`. GUI apps on macOS do not inherit the shell `PATH`, so common
-//! Homebrew locations are searched too.
+//! ffmpeg is found next to the helpers, next to the app or on `PATH`. GUI
+//! apps on macOS do not inherit the shell `PATH`, so common Homebrew locations
+//! are searched too; on Windows the folders where winget, Scoop and
+//! Chocolatey put it, since an app started before the install still has the
+//! old `PATH`.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -79,10 +81,50 @@ fn candidates(name: &str, env_var: &str) -> Vec<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         out.extend(std::env::split_paths(&path).map(|d| d.join(&exe)));
     }
-    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        out.push(Path::new(dir).join(&exe));
+    if cfg!(windows) {
+        out.extend(windows_package_dirs().into_iter().map(|d| d.join(&exe)));
+    } else {
+        // Not /snap/bin: a snap's ffmpeg can't read hidden folders in home
+        // (the staging folder) or the system's /tmp.
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            out.push(Path::new(dir).join(&exe));
+        }
     }
     out
+}
+
+/// Where Windows package managers link the programs they install:
+/// `winget install Gyan.FFmpeg`, `scoop install ffmpeg`, `choco install ffmpeg`.
+fn windows_package_dirs() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let mut out = Vec::new();
+    if let Some(local) = var("LOCALAPPDATA") {
+        out.push(local.join(r"Microsoft\WinGet\Links"));
+    }
+    if let Some(scoop) = var("SCOOP") {
+        out.push(scoop.join("shims"));
+    }
+    if let Some(home) = var("USERPROFILE") {
+        out.push(home.join(r"scoop\shims"));
+    }
+    if let Some(data) = var("ProgramData") {
+        out.push(data.join(r"chocolatey\bin"));
+    }
+    out
+}
+
+/// A command for ffmpeg or ffprobe. On Windows it gets no console window:
+/// the app has none, so each run would otherwise flash one on screen.
+pub fn command(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 fn find(name: &str, env_var: &str) -> Option<PathBuf> {
@@ -121,7 +163,7 @@ impl Ffmpeg {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let mut cmd = Command::new(&self.ffmpeg);
+        let mut cmd = command(&self.ffmpeg);
         cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
             .args(args)
             .stdin(Stdio::null())
@@ -149,7 +191,7 @@ impl Ffmpeg {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let output = Command::new(program)
+        let output = command(program)
             .args(args)
             .stdin(Stdio::null())
             .output()

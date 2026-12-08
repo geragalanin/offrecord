@@ -19,6 +19,12 @@ export type UpdateStatus = UpdatePhase & {
   enabled: boolean;
   /** When GitHub last answered a check (ms since the epoch). */
   checked_at_ms: number | null;
+  /**
+   * Whether an update installs without asking for a password, so it can
+   * install by itself (not for the .deb package or a folder the user can't
+   * write to).
+   */
+  unattended: boolean;
 };
 
 export const RELEASES_URL = "https://github.com/geragalanin/offrecord/releases";

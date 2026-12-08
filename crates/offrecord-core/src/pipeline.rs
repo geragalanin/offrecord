@@ -2,12 +2,13 @@
 //! `meeting.json`, so it survives restarts and index rebuilds.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::Utc;
 use futures_util::{StreamExt, stream};
 
 use crate::attribution::{self, ME, REMOTE, Tracks};
-use crate::audio::{self, UploadLimits, UploadPart};
+use crate::audio::{self, PartRange, UploadLimits, UploadPart};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
@@ -64,15 +65,46 @@ fn upload_kbps(max_upload_bytes: u64) -> u32 {
 /// How many times a part the provider turns down as too long is halved
 /// again (its limits may be lower than we know, or change).
 const MAX_HALVINGS: u32 = 2;
-/// Parts sent at the same time. Some providers take a third of the audio's
-/// length to answer (OpenAI's speaker-labeling model does), so an hour in
-/// three parts takes as long as one part instead of three.
-const PARALLEL_PARTS: usize = 4;
+/// Parts in flight at once, each encoded and then sent. Some providers take
+/// a third of the audio's length to answer (OpenAI's speaker-labeling
+/// model), others need short parts (OpenRouter), so parts go out together.
+const PARALLEL_PARTS: usize = 8;
+
+/// What every part of one file needs to be encoded.
+struct PartJob {
+    ff: Ffmpeg,
+    source: PathBuf,
+    dir: PathBuf,
+    stem: String,
+    kbps: u32,
+    /// Loudness of the whole recording, for cutting in pauses.
+    envelope: Arc<Vec<f32>>,
+}
+
+impl PartJob {
+    /// Encodes a stretch off the async threads (ffmpeg takes seconds).
+    async fn encode(&self, range: PartRange) -> Result<UploadPart, PipelineError> {
+        let (ff, source, dir, stem, kbps) = (
+            self.ff.clone(),
+            self.source.clone(),
+            self.dir.clone(),
+            self.stem.clone(),
+            self.kbps,
+        );
+        tokio::task::spawn_blocking(move || {
+            audio::encode_part(&ff, &source, &dir, &stem, kbps, range)
+        })
+        .await
+        .map_err(|e| PipelineError::Io(std::io::Error::other(e)))?
+        .map_err(Into::into)
+    }
+}
 
 /// Transcribes one file. Audio longer or larger than the provider takes in
-/// one request goes in overlapping parts cut in pauses, sent in parallel;
-/// their transcripts are joined so that a speaker keeps one id throughout
-/// (`tracks` lets the user be recognized in every part by their microphone).
+/// one request goes in overlapping parts cut in pauses; each part is sent
+/// as soon as it is encoded, several at a time, and their transcripts are
+/// joined so that a speaker keeps one id throughout (`tracks` lets the user
+/// be recognized in every part by their microphone).
 async fn transcribe_file(
     ff: &Ffmpeg,
     stt: &Transcriber,
@@ -84,25 +116,39 @@ async fn transcribe_file(
 ) -> Result<(Vec<Segment>, Option<String>, Vec<serde_json::Value>), PipelineError> {
     let caps = stt.capabilities();
     let kbps = upload_kbps(caps.max_upload_bytes);
-    let upload = audio::prepare_upload(ff, input, work, stem, kbps)?;
-    let duration = ff.probe(&upload)?.duration_ms.unwrap_or(0);
+    let duration = ff.probe(input)?.duration_ms.unwrap_or(0);
     let limits = UploadLimits {
         max_bytes: caps.max_upload_bytes,
         max_duration_ms: caps.max_duration_ms,
     };
-    let planned = audio::split_for_upload(ff, input, &upload, duration, limits, kbps)?;
-    let count = planned.len();
+    let count = audio::part_count(audio::upload_size(duration, kbps), duration, limits);
+    // Where the pauses are: the recorded tracks already tell; otherwise the
+    // source is decoded once (seconds for an hour).
+    let envelope = match tracks {
+        Some(t) => audio::mix_envelope(t.mic, t.remote),
+        None if count > 1 => audio::loudness_envelope(ff, input).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let planned = audio::plan_parts(&envelope, duration, count);
+    let job = PartJob {
+        ff: ff.clone(),
+        source: input.to_path_buf(),
+        dir: work.to_path_buf(),
+        stem: stem.to_string(),
+        kbps,
+        envelope: Arc::new(envelope),
+    };
     let results: Vec<Result<Vec<(UploadPart, SttResult)>, PipelineError>> =
         stream::iter(planned.into_iter().enumerate())
-            .map(|(i, part)| {
+            .map(|(i, range)| {
                 tracing::info!(
                     part = i + 1,
                     of = count,
-                    from_ms = part.start_ms,
-                    to_ms = part.end_ms,
+                    from_ms = range.start_ms,
+                    to_ms = range.end_ms,
                     "transcribing"
                 );
-                transcribe_part(ff, stt, input, req, kbps, part, 0)
+                transcribe_part(stt, req, &job, range, 0)
             })
             .buffered(PARALLEL_PARTS)
             .collect()
@@ -138,31 +184,28 @@ async fn transcribe_file(
     Ok((segments, language, raws))
 }
 
-/// Transcribes one part; a part the provider turns down as too long or too
-/// large is halved and its halves sent in turn (the result keeps the order).
+/// Encodes and transcribes one stretch; a stretch the provider turns down as
+/// too long or too large is halved and its halves sent in turn (the result
+/// keeps the order).
 async fn transcribe_part(
-    ff: &Ffmpeg,
     stt: &Transcriber,
-    input: &Path,
     req: &SttRequest,
-    kbps: u32,
-    part: UploadPart,
+    job: &PartJob,
+    range: PartRange,
     halvings: u32,
 ) -> Result<Vec<(UploadPart, SttResult)>, PipelineError> {
+    let part = job.encode(range).await?;
     match stt.transcribe(&part.path, req).await {
         Ok(r) => Ok(vec![(part, r)]),
         Err(e)
             if e.is_too_long()
                 && halvings < MAX_HALVINGS
-                && part.end_ms.saturating_sub(part.start_ms) >= 120_000 =>
+                && range.end_ms.saturating_sub(range.start_ms) >= 120_000 =>
         {
             tracing::warn!("the provider turned down a part, halving it: {e}");
-            let [a, b] = audio::halve_part(ff, input, &part, kbps)?;
-            let mut out =
-                Box::pin(transcribe_part(ff, stt, input, req, kbps, a, halvings + 1)).await?;
-            out.extend(
-                Box::pin(transcribe_part(ff, stt, input, req, kbps, b, halvings + 1)).await?,
-            );
+            let [a, b] = audio::halve(&job.envelope, range);
+            let mut out = Box::pin(transcribe_part(stt, req, job, a, halvings + 1)).await?;
+            out.extend(Box::pin(transcribe_part(stt, req, job, b, halvings + 1)).await?);
             Ok(out)
         }
         Err(e) => Err(e.into()),
@@ -278,10 +321,16 @@ async fn run_transcription(
     // Loudness of the two tracks: tells the user's voice from the others in
     // every part of a long recording and when naming speakers.
     let envelopes = match &tracks {
-        Some((mic, remote)) => Some((
-            audio::loudness_envelope(ff, mic)?,
-            audio::loudness_envelope(ff, remote)?,
-        )),
+        // Both tracks at once: each takes seconds for an hour.
+        Some((mic, remote)) => {
+            let (mic, remote) = std::thread::scope(|scope| {
+                let mic = scope.spawn(|| audio::loudness_envelope(ff, mic));
+                let remote = scope.spawn(|| audio::loudness_envelope(ff, remote));
+                (mic.join(), remote.join())
+            });
+            let gone = |_| PipelineError::Io(std::io::Error::other("loudness thread failed"));
+            Some((mic.map_err(gone)??, remote.map_err(gone)??))
+        }
         None => None,
     };
     let track_levels = envelopes

@@ -53,15 +53,19 @@ fn parts_respect_the_limits_and_cover_the_recording() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("call.m4a");
     speechlike(&ff, &source, 300);
-    let upload = audio::prepare_upload(&ff, &source, tmp.path(), "mix", 16).unwrap();
-    let duration = ff.probe(&upload).unwrap().duration_ms.unwrap();
+    let duration = ff.probe(&source).unwrap().duration_ms.unwrap();
 
     // A provider that takes at most 150 s per request.
     let limits = UploadLimits {
         max_bytes: 24 * 1024 * 1024,
         max_duration_ms: Some(150_000),
     };
-    let parts = audio::split_for_upload(&ff, &source, &upload, duration, limits, 16).unwrap();
+    let count = audio::part_count(audio::upload_size(duration, 16), duration, limits);
+    let envelope = audio::loudness_envelope(&ff, &source).unwrap();
+    let parts: Vec<_> = audio::plan_parts(&envelope, duration, count)
+        .into_iter()
+        .map(|r| audio::encode_part(&ff, &source, tmp.path(), "mix", 16, r).unwrap())
+        .collect();
     assert!(parts.len() >= 3, "{} parts", parts.len());
     assert_eq!(parts[0].start_ms, 0);
     assert_eq!(parts.last().unwrap().end_ms, duration);

@@ -72,6 +72,21 @@ export interface AppInfo {
   mcp_path: string | null;
   recording: boolean;
   failed_recordings: string[];
+  /** Recordings not in the library yet, newest first. */
+  pending_recordings: PendingRecording[];
+}
+
+/** A recording still in progress, or stopped and being saved to the library. */
+export interface PendingRecording {
+  id: string;
+  /** The title the meeting will get. */
+  title: string;
+  platform: string;
+  started_at: string;
+  /** Known once the recording stopped. */
+  duration_ms: number | null;
+  media_kind: "video" | "audio";
+  state: "recording" | "processing";
 }
 
 export interface MeetingCard {

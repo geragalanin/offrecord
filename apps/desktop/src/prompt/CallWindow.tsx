@@ -354,18 +354,16 @@ export function CallWindow({ ui }: { ui: CallUi }) {
               ? "Saved. Add a key to transcribe it."
               : "Saved. Offrecord is processing it."}
           </div>
-          {ui.needs_key ? (
-            <button
-              type="button"
-              onClick={() => {
-                void callsApi.openApp("keys");
-                void callsApi.close();
-              }}
-              className="inline-flex h-7 shrink-0 items-center rounded-md border border-border px-2 text-[12px] font-medium hover:bg-subtle"
-            >
-              Add key
-            </button>
-          ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              void callsApi.openApp(ui.needs_key ? "keys" : undefined);
+              void callsApi.close();
+            }}
+            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border px-2 text-[12px] font-medium hover:bg-subtle"
+          >
+            {ui.needs_key ? "Add key" : "Open"}
+          </button>
           <CloseButton label="Close" onClick={() => void callsApi.close()} />
         </Pill>
       );

@@ -215,6 +215,26 @@ const info: AppInfo = {
   mcp_path: "/Users/you/Library/Application Support/Offrecord/bin/offrecord-mcp",
   recording: true,
   failed_recordings: [],
+  pending_recordings: [
+    {
+      id: "p1",
+      title: "Microsoft Teams call",
+      platform: "microsoft-teams",
+      started_at: new Date(now - 754_000).toISOString(),
+      duration_ms: null,
+      media_kind: "video",
+      state: "recording",
+    },
+    {
+      id: "p2",
+      title: "Weekly sync",
+      platform: "microsoft-teams",
+      started_at: new Date(now - 1.2 * H).toISOString(),
+      duration_ms: 56 * 60_000,
+      media_kind: "audio",
+      state: "processing",
+    },
+  ],
 };
 
 const lines: [string, number, string][] = [
@@ -345,7 +365,7 @@ function callUi(): CallUi {
     case "starting":
       return { mode, app: teams };
     case "saved":
-      return { mode, app: teams, needs_key: true };
+      return { mode, app: teams, needs_key: new URLSearchParams(location.search).has("key") };
     case "error":
       return {
         mode,

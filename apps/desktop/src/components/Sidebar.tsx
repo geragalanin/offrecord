@@ -84,7 +84,7 @@ export function Sidebar({
       {recording ? (
         <div className="mx-3 mb-3 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[12px]">
           <span className="h-2 w-2 animate-pulse rounded-full bg-record" />
-          Recording in Chrome…
+          Recording a call…
         </div>
       ) : null}
 

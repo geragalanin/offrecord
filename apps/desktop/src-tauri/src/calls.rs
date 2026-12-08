@@ -28,8 +28,9 @@ use crate::state::AppState;
 
 pub const WINDOW: &str = "call-prompt";
 const POLL: Duration = Duration::from_secs(1);
-/// How long "Saved" stays on screen after a recording ends.
-const SAVED_FOR: Duration = Duration::from_secs(4);
+/// How long "Saved" stays on screen after a recording ends (long enough to
+/// click Open).
+const SAVED_FOR: Duration = Duration::from_secs(8);
 /// How long an error stays on screen without an answer.
 const ERROR_FOR: Duration = Duration::from_secs(30);
 
@@ -97,13 +98,10 @@ impl CallUi {
         match self {
             Self::Hidden => None,
             Self::Prompt { .. } | Self::Error { .. } => Some((360.0, 128.0)),
-            Self::Saved {
-                needs_key: true, ..
-            } => Some((380.0, 48.0)),
-            Self::Offer { .. }
-            | Self::Starting { .. }
-            | Self::Recording { .. }
-            | Self::Saved { .. } => Some((340.0, 48.0)),
+            Self::Saved { .. } => Some((380.0, 48.0)),
+            Self::Offer { .. } | Self::Starting { .. } | Self::Recording { .. } => {
+                Some((340.0, 48.0))
+            }
         }
     }
 
@@ -516,6 +514,9 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
             tracing::info!(
                 app = call_app.id,
                 session = rec.session_id(),
+                mic = rec.mic().unwrap_or("-"),
+                video = rec.video(),
+                video_note = video_note.as_deref().or(rec.video_note()).unwrap_or("-"),
                 "call recording started"
             );
             if record_mic && rec.mic().is_none() {
@@ -968,15 +969,15 @@ pub fn calls_setup_done(app: AppHandle) {
 }
 
 /// Shows the main window at a Settings section (e.g. `keys` from the call
-/// window, which cannot take keyboard input itself).
+/// window, which cannot take keyboard input itself), or at the library.
 #[tauri::command(async)]
-pub fn calls_open_app(app: AppHandle, section: String) {
+pub fn calls_open_app(app: AppHandle, section: Option<String>) {
     crate::tray::show_main(&app);
-    let _ = app.emit_to(
-        "main",
-        "navigate",
-        serde_json::json!({ "view": "settings", "section": section }),
-    );
+    let route = match section {
+        Some(section) => serde_json::json!({ "view": "settings", "section": section }),
+        None => serde_json::json!({ "view": "library", "filter": "all" }),
+    };
+    let _ = app.emit_to("main", "navigate", route);
 }
 
 /// Restarts Offrecord (macOS applies Screen Recording after a restart).

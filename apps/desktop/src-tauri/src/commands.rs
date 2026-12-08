@@ -93,6 +93,8 @@ pub struct AppInfo {
     mcp_path: Option<String>,
     recording: bool,
     failed_recordings: Vec<String>,
+    /// Recordings that are not in the library yet (shown as cards meanwhile).
+    pending_recordings: Vec<crate::pending::PendingRecording>,
 }
 
 fn chain(
@@ -156,6 +158,10 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
             .filter(|s| s.state == SessionState::Failed)
             .map(|s| s.id.clone())
             .collect(),
+        pending_recordings: crate::pending::pending_recordings(
+            &sessions,
+            &state.queued_sessions.lock().expect("lock"),
+        ),
         config,
     }
 }

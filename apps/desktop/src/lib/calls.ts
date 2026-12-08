@@ -98,6 +98,6 @@ export const callsApi = {
   restart: () => invoke<void>("calls_restart"),
   /** The first-launch setup was finished or put off (closes its window). */
   setupDone: () => invoke<void>("calls_setup_done"),
-  /** Shows the main window at a Settings section ("keys"...). */
-  openApp: (section: string) => invoke<void>("calls_open_app", { section }),
+  /** Shows the main window at a Settings section ("keys"...), or the library. */
+  openApp: (section?: string) => invoke<void>("calls_open_app", { section: section ?? null }),
 };

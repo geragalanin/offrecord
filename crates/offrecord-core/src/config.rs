@@ -86,6 +86,8 @@ pub struct CallsConfig {
     pub ignored_apps: Vec<String>,
     /// Record the microphone too (left channel). Off records only the others.
     pub record_mic: bool,
+    /// Record the call window's video (needs Screen Recording permission).
+    pub record_video: bool,
 }
 
 impl Default for CallsConfig {
@@ -94,6 +96,7 @@ impl Default for CallsConfig {
             detect: true,
             ignored_apps: Vec::new(),
             record_mic: true,
+            record_video: true,
         }
     }
 }

@@ -118,7 +118,13 @@ listed in `offrecord_capture::apps` and work the same way).
    Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
    aligns them by host time, resamples to 48 kHz, fixes drift and gaps, and
    writes stereo PCM (left = microphone, right = call app) into ffmpeg, which
-   encodes Opus into a streaming WebM.
+   encodes Opus into a streaming WebM. With **Record video of the call
+   window** on (and the Screen Recording permission), ScreenCaptureKit also
+   captures that one window (never the rest of the screen) as NV12 frames
+   fitting 1280×720; a writer thread repeats the latest frame at 15 fps on the
+   same host clock as the audio and feeds them to ffmpeg on a second pipe
+   (fd 3), which encodes H.264 (VideoToolbox) next to the audio in a streaming
+   Matroska file.
 4. **Staging.** ffmpeg's output is appended to `staging/<id>/segment-000.webm`
    through the same `SessionWriter` the native host uses (`session.json` with
    `platform: "microsoft-teams"`, `progress.json`, `timeline.jsonl`, the
@@ -130,10 +136,10 @@ listed in `offrecord_capture::apps` and work the same way).
 
 The call app's mute state is not read, so the microphone is recorded for the
 whole call (the prompt and Settings say so); **Settings → Calls → Record my
-microphone** turns it off. Permissions: System Audio Recording (taps) and
-Microphone; Settings → Calls shows their status and opens the right System
-Settings pane. Video of the call window (ScreenCaptureKit, Screen Recording
-permission) is not recorded yet.
+microphone** turns it off. Permissions: System Audio Recording (taps),
+Microphone, and Screen Recording for video; Settings → Calls shows their status and opens the right System
+Settings pane. Without Screen Recording the call is recorded as audio and the
+indicator says why.
 
 All macOS code (Core Audio, AVFoundation, AppKit through `objc2`) is in
 `crates/offrecord-capture/src/macos/`, the only place in the workspace where

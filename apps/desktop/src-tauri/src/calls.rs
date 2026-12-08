@@ -71,6 +71,10 @@ pub enum CallUi {
         mic: Option<String>,
         /// Why the microphone is not recorded, if it is not.
         mic_note: Option<String>,
+        /// The call window's video is recorded.
+        video: bool,
+        /// Why there is no video although Settings asks for it.
+        video_note: Option<String>,
     },
     Saved {
         app: AppView,
@@ -92,7 +96,7 @@ impl CallUi {
             Self::Offer { .. }
             | Self::Starting { .. }
             | Self::Recording { .. }
-            | Self::Saved { .. } => Some((300.0, 48.0)),
+            | Self::Saved { .. } => Some((340.0, 48.0)),
         }
     }
 
@@ -352,6 +356,23 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
         mic_note = Some("Your mic isn't recorded (Settings → Calls).".to_string());
         false
     };
+    // Video needs Screen Recording. Without it the call is recorded as audio
+    // and macOS is asked (it shows its own dialog once); video starts with
+    // the next call after the user allows it.
+    let mut video_note = None;
+    let video_encoder = if !config.calls.record_video {
+        None
+    } else if offrecord_capture::permission(PermissionKind::ScreenRecording) != Permission::Granted
+    {
+        offrecord_capture::request_permission(PermissionKind::ScreenRecording, Box::new(|_| {}));
+        video_note = Some("No video: allow Screen Recording for Offrecord.".to_string());
+        None
+    } else if let Some(enc) = ffmpeg.h264_encoder() {
+        Some(enc.to_string())
+    } else {
+        video_note = Some("No video: ffmpeg has no H.264 encoder.".to_string());
+        None
+    };
 
     let result = CallRecording::start(
         call_app,
@@ -360,6 +381,7 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
             ffmpeg: ffmpeg.ffmpeg.clone(),
             codec: AudioCodec::pick(&ffmpeg),
             record_mic,
+            video_encoder,
             language: config.transcription.language.clone(),
             client: format!("Offrecord {}", env!("CARGO_PKG_VERSION")),
         },
@@ -381,6 +403,8 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
                 started_at_ms: now_ms(),
                 mic: rec.mic().map(str::to_string),
                 mic_note: mic_note.clone(),
+                video: rec.video(),
+                video_note: video_note.or_else(|| rec.video_note().map(str::to_string)),
             };
             inner.recording_started_ms = now_ms();
             inner.mic_note = mic_note;
@@ -698,6 +722,7 @@ pub struct CallsStatus {
     unsupported: Option<String>,
     detect: bool,
     record_mic: bool,
+    record_video: bool,
     apps: Vec<AppStatus>,
     permissions: Permissions,
     /// App id being recorded right now.
@@ -732,6 +757,7 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
         unsupported: offrecord_capture::support().err(),
         detect: config.calls.detect,
         record_mic: config.calls.record_mic,
+        record_video: config.calls.record_video,
         apps,
         permissions: Permissions {
             microphone: offrecord_capture::permission(PermissionKind::Microphone),
@@ -748,6 +774,7 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
 pub struct CallsPatch {
     detect: Option<bool>,
     record_mic: Option<bool>,
+    record_video: Option<bool>,
     /// `(app id, ask)`: whether to offer recording calls in that app.
     app: Option<(String, bool)>,
 }
@@ -761,6 +788,9 @@ pub fn calls_update(app: AppHandle, patch: CallsPatch) -> Result<(), String> {
     }
     if let Some(v) = patch.record_mic {
         config.calls.record_mic = v;
+    }
+    if let Some(v) = patch.record_video {
+        config.calls.record_video = v;
     }
     if let Some((id, ask)) = patch.app {
         if apps::app_by_id(&id).is_none() {

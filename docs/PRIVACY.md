@@ -33,8 +33,10 @@ whole call, including while you are muted, and says so in the recording
 prompt and in Settings → Calls. Turn off **Record my microphone** there to
 record only the other participants.
 
-Offrecord only records a desktop call after you click **Record** in its
-prompt. Detecting a call reads which apps use the microphone; it records
+Video of a desktop call contains only the call window, never the rest of your
+screen, and can be turned off in Settings → Calls.
+
+Offrecord only records a desktop call after you click **Record**. Detecting a call reads which apps use the microphone; it records
 nothing.
 
 ## Recording consent

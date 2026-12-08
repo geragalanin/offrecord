@@ -35,9 +35,9 @@
 
 - Zoom and Microsoft Teams in the browser.
 - Native capture: macOS call detection and audio recording for desktop
-  Teams, Zoom, Webex and Slack is in; next: the call window's video
-  (ScreenCaptureKit), reading mute state, FaceTime, Windows (WASAPI) and
-  Linux (PipeWire).
+  Teams, Zoom, Webex and Slack (audio and call window video) is in; next:
+  offering only after joining (not in the lobby), reading mute state,
+  FaceTime, Windows (WASAPI) and Linux (PipeWire).
 - Calendar integration.
 - Chat across the whole library (local embeddings).
 - Clips and highlights, speaker insights, follow-up emails.

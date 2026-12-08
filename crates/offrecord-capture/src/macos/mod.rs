@@ -5,6 +5,7 @@
 mod audio;
 mod hal;
 mod system;
+mod video;
 
 use objc2_core_audio::{AudioObjectID, kAudioHardwarePropertyDevices};
 
@@ -57,17 +58,25 @@ fn app_audio(app: &CallApp) -> (Vec<AudioObjectID>, Option<AudioObjectID>) {
     (ids, mic)
 }
 
-/// Captures one call: the app's output and the microphone it uses.
+/// Captures one call: the app's output, the microphone it uses and,
+/// optionally, its window.
 pub struct CallCapture {
     app: &'static CallApp,
     sink: BlockSink,
     tap: audio::ProcessTap,
     mic: Option<audio::MicCapture>,
     want_mic: bool,
+    video: Option<video::WindowVideo>,
+    video_error: Option<String>,
 }
 
 impl CallCapture {
-    pub fn start(app: &'static CallApp, want_mic: bool, sink: BlockSink) -> Result<Self, String> {
+    pub fn start(
+        app: &'static CallApp,
+        want_mic: bool,
+        want_video: bool,
+        sink: BlockSink,
+    ) -> Result<Self, String> {
         support()?;
         let (processes, app_mic) = app_audio(app);
         if processes.is_empty() {
@@ -84,13 +93,48 @@ impl CallCapture {
         } else {
             None
         };
+        let (video, video_error) = if !want_video {
+            (None, None)
+        } else if !objc2_core_graphics::CGPreflightScreenCaptureAccess() {
+            (
+                None,
+                Some("Video needs the Screen Recording permission.".to_string()),
+            )
+        } else {
+            match video::WindowVideo::start(app) {
+                Ok(v) => (Some(v), None),
+                Err(e) => {
+                    tracing::warn!("window video: {e}");
+                    (None, Some(format!("No video: {e}.")))
+                }
+            }
+        };
         Ok(Self {
             app,
             sink,
             tap,
             mic,
             want_mic,
+            video,
+            video_error,
         })
+    }
+
+    /// Size, frame rate and frames of the window video, if it runs.
+    pub fn video(&self) -> Option<(u32, u32, u32, crate::recorder::FrameSlot)> {
+        self.video
+            .as_ref()
+            .map(|v| (v.width, v.height, video::FPS, v.frames.clone()))
+    }
+
+    /// Why there is no video although it was asked for.
+    pub fn video_error(&self) -> Option<String> {
+        self.video_error.clone()
+    }
+
+    /// Stops the window video (e.g. when no encoder is available).
+    pub fn drop_video(&mut self) {
+        self.video = None;
     }
 
     pub fn mic_name(&self) -> Option<String> {
@@ -108,6 +152,9 @@ impl CallCapture {
             tracing::warn!("call audio: {e}");
         }
         self.tap.refresh();
+        if let Some(v) = &mut self.video {
+            v.maintain(self.app);
+        }
         if !self.want_mic {
             return events;
         }

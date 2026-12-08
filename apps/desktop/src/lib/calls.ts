@@ -32,6 +32,8 @@ export type CallUi =
       started_at_ms: number;
       mic: string | null;
       mic_note: string | null;
+      video: boolean;
+      video_note: string | null;
     }
   | { mode: "saved"; app: CallAppView }
   | {
@@ -60,6 +62,7 @@ export interface CallsStatus {
   unsupported: string | null;
   detect: boolean;
   record_mic: boolean;
+  record_video: boolean;
   apps: CallAppStatus[];
   permissions: Record<PermissionKind, Permission>;
   recording: string | null;
@@ -71,6 +74,7 @@ export interface CallsStatus {
 export type CallsPatch = Partial<{
   detect: boolean;
   record_mic: boolean;
+  record_video: boolean;
   /** [app id, ask] */
   app: [string, boolean];
 }>;

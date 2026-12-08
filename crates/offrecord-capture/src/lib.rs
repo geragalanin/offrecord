@@ -30,7 +30,7 @@ use offrecord_core::protocol::{RecordingMode, StartInfo};
 use serde::{Deserialize, Serialize};
 
 pub use apps::{CALL_APPS, CallApp};
-use recorder::{AudioCodec, Clock, Levels, Recorder, RecorderOptions};
+use recorder::{AudioCodec, Clock, Levels, Recorder, RecorderOptions, VideoInput};
 
 /// A process that talks to the audio system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -161,6 +161,9 @@ pub struct StartOptions {
     pub codec: AudioCodec,
     /// Record the microphone (left channel).
     pub record_mic: bool,
+    /// Record the call window's video with this ffmpeg H.264 encoder
+    /// (`None` = audio only).
+    pub video_encoder: Option<String>,
     /// Transcription language (`None` = auto).
     pub language: Option<String>,
     /// Recorder name for diagnostics, e.g. "Offrecord 0.1.0".
@@ -174,14 +177,36 @@ pub struct CallRecording {
     capture: Option<platform::CallCapture>,
     recorder: Option<Recorder>,
     mic: Option<String>,
+    video: bool,
+    video_note: Option<String>,
 }
 
 impl CallRecording {
     pub fn start(app: &'static CallApp, opts: StartOptions) -> Result<Self, String> {
         support()?;
         let (sink, source) = recorder::block_channel();
-        let capture = platform::CallCapture::start(app, opts.record_mic, sink.clone())?;
+        let mut capture = platform::CallCapture::start(
+            app,
+            opts.record_mic,
+            opts.video_encoder.is_some(),
+            sink.clone(),
+        )?;
         let mic = capture.mic_name();
+        let video = match (capture.video(), opts.video_encoder) {
+            (Some((width, height, fps, frames)), Some(encoder)) => Some(VideoInput {
+                width,
+                height,
+                fps,
+                encoder,
+                frames,
+            }),
+            _ => {
+                capture.drop_video();
+                None
+            }
+        };
+        let video_note = capture.video_error();
+        let has_video = video.is_some();
         let session_id = recorder::new_session_id();
         let info = StartInfo {
             platform: app.id.to_string(),
@@ -189,8 +214,12 @@ impl CallRecording {
             meeting_code: None,
             title: None,
             started_at_ms: chrono::Utc::now().timestamp_millis(),
-            mode: RecordingMode::Audio,
-            mime_type: opts.codec.mime_type().to_string(),
+            mode: if has_video {
+                RecordingMode::Video
+            } else {
+                RecordingMode::Audio
+            },
+            mime_type: RecorderOptions::mime_type(opts.codec, has_video),
             language: opts.language,
             mic_captured: mic.is_some(),
             client: Some(format!("{} ({} app)", opts.client, app.name)),
@@ -202,6 +231,7 @@ impl CallRecording {
                 ffmpeg: opts.ffmpeg,
                 codec: opts.codec,
                 info,
+                video,
             },
             Arc::new(HostClock),
             sink,
@@ -221,6 +251,8 @@ impl CallRecording {
             capture: Some(capture),
             recorder: Some(recorder),
             mic,
+            video: has_video,
+            video_note,
         })
     }
 
@@ -235,6 +267,16 @@ impl CallRecording {
     /// Name of the recorded microphone; `None` when it is not recorded.
     pub fn mic(&self) -> Option<&str> {
         self.mic.as_deref()
+    }
+
+    /// Whether the call window's video is recorded.
+    pub fn video(&self) -> bool {
+        self.video
+    }
+
+    /// Why there is no video although it was asked for.
+    pub fn video_note(&self) -> Option<&str> {
+        self.video_note.as_deref()
     }
 
     pub fn levels(&self) -> Levels {

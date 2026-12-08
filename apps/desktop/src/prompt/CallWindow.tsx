@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { AlertCircle, Check, Mic, MicOff, Phone, Square, X } from "lucide-react";
+import { AlertCircle, Check, Mic, MicOff, Phone, Square, Video, VideoOff, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { clsx, Spinner } from "../components/ui";
 import {
@@ -201,6 +201,15 @@ function Recording({ ui }: { ui: Extract<CallUi, { mode: "recording" }> }) {
         )}
       >
         {ui.mic ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+      </span>
+      <span
+        title={ui.video ? "Recording the call window" : (ui.video_note ?? "Video is off")}
+        className={clsx(
+          "flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
+          ui.video ? "text-fg-subtle" : "text-fg-subtle opacity-60",
+        )}
+      >
+        {ui.video ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
       </span>
       <button
         type="button"

@@ -96,9 +96,77 @@ impl AudioCodec {
         // Two voices on two channels: keep the bitrate high enough that the
         // encoder never merges the channels.
         match self {
-            Self::Opus => &["-c:a", "libopus", "-b:a", "96k", "-f", "webm"],
-            Self::Aac => &["-c:a", "aac", "-b:a", "128k", "-f", "matroska"],
+            Self::Opus => &["-c:a", "libopus", "-b:a", "96k"],
+            Self::Aac => &["-c:a", "aac", "-b:a", "128k"],
         }
+    }
+
+    fn audio_codec_name(self) -> &'static str {
+        match self {
+            Self::Opus => "opus",
+            Self::Aac => "aac",
+        }
+    }
+}
+
+/// The latest video frame (NV12, `width`×`height`), shared between the
+/// capture and the writer thread, which repeats it at a constant frame rate.
+#[derive(Clone)]
+pub struct FrameSlot {
+    frame: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    len: usize,
+}
+
+impl FrameSlot {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            frame: Arc::default(),
+            len: nv12_len(width, height),
+        }
+    }
+
+    /// Replaces the frame; frames of the wrong size are ignored.
+    pub fn put(&self, frame: Vec<u8>) {
+        if frame.len() == self.len {
+            *self.frame.lock().expect("frame lock") = Some(Arc::new(frame));
+        }
+    }
+
+    fn latest(&self) -> Option<Arc<Vec<u8>>> {
+        self.frame.lock().expect("frame lock").clone()
+    }
+}
+
+fn nv12_len(width: u32, height: u32) -> usize {
+    (width as usize * height as usize) * 3 / 2
+}
+
+/// Video of the call window, written next to the audio.
+pub struct VideoInput {
+    /// Even dimensions of every frame.
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// ffmpeg H.264 encoder (`h264_videotoolbox`, `libx264`...).
+    pub encoder: String,
+    pub frames: FrameSlot,
+}
+
+impl VideoInput {
+    fn encoder_args(&self) -> Vec<String> {
+        let mut args: Vec<String> = vec!["-c:v".into(), self.encoder.clone()];
+        match self.encoder.as_str() {
+            "h264_videotoolbox" => {
+                args.extend(["-b:v", "1200k", "-realtime", "1"].map(String::from))
+            }
+            "libx264" => args.extend(
+                ["-preset", "veryfast", "-tune", "zerolatency", "-crf", "28"].map(String::from),
+            ),
+            _ => args.extend(["-b:v", "1200k"].map(String::from)),
+        }
+        // A keyframe every two seconds keeps an interrupted file usable.
+        args.extend(["-g".into(), (self.fps * 2).to_string()]);
+        args
     }
 }
 
@@ -108,6 +176,19 @@ pub struct RecorderOptions {
     pub ffmpeg: PathBuf,
     pub codec: AudioCodec,
     pub info: StartInfo,
+    /// Also record video (only on Unix: ffmpeg reads it from fd 3).
+    pub video: Option<VideoInput>,
+}
+
+impl RecorderOptions {
+    /// MIME type for `session.json`, matching what ffmpeg writes.
+    pub fn mime_type(codec: AudioCodec, video: bool) -> String {
+        if video {
+            format!("video/x-matroska;codecs=avc1,{}", codec.audio_codec_name())
+        } else {
+            codec.mime_type().to_string()
+        }
+    }
 }
 
 /// Live numbers for the recording indicator.
@@ -170,6 +251,7 @@ pub struct Recorder {
     shared: Arc<Mutex<Shared>>,
     child: Child,
     mixer: Option<JoinHandle<io::Result<()>>>,
+    video: Option<JoinHandle<io::Result<()>>>,
     reader: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -199,7 +281,10 @@ fn open_session(opts: &RecorderOptions) -> Result<Arc<Mutex<SessionWriter>>, Rec
             "kind": "start",
             "t": opts.info.started_at_ms,
             "mime_type": opts.info.mime_type,
-            "mode": "audio",
+            "mode": match opts.info.mode {
+                offrecord_core::protocol::RecordingMode::Video => "video",
+                offrecord_core::protocol::RecordingMode::Audio => "audio",
+            },
             "mic": opts.info.mic_captured,
             "segment": 0,
             "source": "desktop",
@@ -235,10 +320,32 @@ impl Recorder {
         // Start the encoder before creating the session, so a missing ffmpeg
         // leaves nothing behind in staging.
         let rate = RATE.to_string();
-        let mut child = Command::new(&opts.ffmpeg)
-            .args(["-hide_banner", "-loglevel", "error", "-nostats"])
-            .args(["-f", "f32le", "-ar", &rate, "-ac", "2", "-i", "pipe:0"])
-            .args(opts.codec.args())
+        let mut cmd = Command::new(&opts.ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-nostats"])
+            .args(["-f", "f32le", "-ar", &rate, "-ac", "2", "-i", "pipe:0"]);
+        // Video frames arrive on a second pipe, which ffmpeg reads as fd 3.
+        let video_pipe = match &opts.video {
+            Some(v) => {
+                let (reader, writer) = io::pipe()?;
+                cmd.args(["-f", "rawvideo", "-pix_fmt", "nv12", "-s"])
+                    .arg(format!("{}x{}", v.width, v.height))
+                    .args(["-framerate", &v.fps.to_string(), "-i", "pipe:3"])
+                    .args(["-map", "1:v:0", "-map", "0:a:0"])
+                    .args(v.encoder_args());
+                hand_over_as_fd3(&mut cmd, &reader)?;
+                Some((reader, writer))
+            }
+            None => None,
+        };
+        cmd.args(opts.codec.args())
+            .args([
+                "-f",
+                if opts.video.is_some() || opts.codec == AudioCodec::Aac {
+                    "matroska"
+                } else {
+                    "webm"
+                },
+            ])
             .args([
                 "-cluster_time_limit",
                 "1000",
@@ -248,9 +355,13 @@ impl Recorder {
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(RecordError::Ffmpeg)?;
+            .stderr(Stdio::null());
+        let mut child = cmd.spawn().map_err(RecordError::Ffmpeg)?;
+        // The child has its copy; ours must close so ffmpeg sees EOF later.
+        let video_writer = video_pipe.map(|(reader, writer)| {
+            drop(reader);
+            writer
+        });
         let start_ns = clock.now_ns();
 
         let writer = match open_session(&opts) {
@@ -306,6 +417,30 @@ impl Recorder {
                 })?
         };
 
+        let video = match (video_writer, opts.video) {
+            (Some(out), Some(v)) => {
+                let stop = stop.clone();
+                let shared = shared.clone();
+                let clock = clock.clone();
+                Some(
+                    std::thread::Builder::new()
+                        .name("offrecord-video".into())
+                        .spawn(move || {
+                            let r = video_loop(out, &v, start_ns, clock, &stop);
+                            if let Err(e) = &r {
+                                shared
+                                    .lock()
+                                    .expect("lock")
+                                    .error
+                                    .get_or_insert(e.to_string());
+                            }
+                            r
+                        })?,
+                )
+            }
+            _ => None,
+        };
+
         Ok(Self {
             dir,
             writer,
@@ -314,6 +449,7 @@ impl Recorder {
             shared,
             child,
             mixer: Some(mixer),
+            video,
             reader: Some(reader),
         })
     }
@@ -347,6 +483,7 @@ impl Recorder {
     pub fn stop(mut self, reason: &str) -> Result<PathBuf, RecordError> {
         self.stop.store(true, Ordering::SeqCst);
         let mixed = self.mixer.take().map(|h| h.join());
+        let filmed = self.video.take().map(|h| h.join());
         let written = self.reader.take().map(|h| h.join());
         let _ = self.child.wait();
         let failed = |r: Option<std::thread::Result<io::Result<()>>>| match r {
@@ -354,7 +491,7 @@ impl Recorder {
             Some(Err(_)) => Some("recording thread panicked".to_string()),
             _ => None,
         };
-        let error = failed(mixed).or(failed(written));
+        let error = failed(mixed).or(failed(filmed)).or(failed(written));
 
         let ended_at_ms = chrono::Utc::now().timestamp_millis();
         let reason = match &error {
@@ -384,6 +521,9 @@ impl Recorder {
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.child.kill();
         if let Some(h) = self.mixer.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.video.take() {
             let _ = h.join();
         }
         if let Some(h) = self.reader.take() {
@@ -462,6 +602,71 @@ fn mix_loop(
     stdin.flush()?;
     drop(stdin); // EOF: ffmpeg finishes the file and exits.
     Ok(())
+}
+
+/// Makes `reader` the child's fd 3 (ffmpeg's `pipe:3`).
+#[cfg(unix)]
+fn hand_over_as_fd3(cmd: &mut Command, reader: &io::PipeReader) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let fd = reader.as_raw_fd();
+    // SAFETY: the closure runs in the forked child just before exec and only
+    // calls async-signal-safe functions (dup2, fcntl). `fd` stays open in the
+    // parent until `spawn` returns. A dup2'ed descriptor is not close-on-exec;
+    // if the pipe already is fd 3, its close-on-exec flag is cleared instead.
+    unsafe {
+        cmd.pre_exec(move || {
+            let r = if fd == 3 {
+                libc::fcntl(3, libc::F_SETFD, 0)
+            } else {
+                libc::dup2(fd, 3)
+            };
+            if r == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn hand_over_as_fd3(_cmd: &mut Command, _reader: &io::PipeReader) -> io::Result<()> {
+    Err(io::Error::other(
+        "video recording is not supported on this platform",
+    ))
+}
+
+/// Writes the latest frame at a constant rate, frame `k` belonging to the
+/// time `start_ns + k / fps`, the same clock the audio is placed on. Before
+/// the first frame arrives, frames are black.
+fn video_loop(
+    mut out: io::PipeWriter,
+    v: &VideoInput,
+    start_ns: u64,
+    clock: Arc<dyn Clock>,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    let frame_ns = 1_000_000_000 / u64::from(v.fps.max(1));
+    let y = v.width as usize * v.height as usize;
+    let mut black = vec![16u8; nv12_len(v.width, v.height)];
+    black[y..].fill(128);
+    let mut written = 0u64;
+    loop {
+        let stopping = stop.load(Ordering::SeqCst);
+        let elapsed = clock.now_ns().saturating_sub(start_ns);
+        let due = elapsed / frame_ns + 1;
+        while written < due {
+            let frame = v.frames.latest();
+            out.write_all(frame.as_deref().map_or(&black[..], |f| &f[..]))?;
+            written += 1;
+        }
+        if stopping {
+            return Ok(()); // dropping `out` ends ffmpeg's video input
+        }
+        let next = (written * frame_ns).saturating_sub(elapsed);
+        std::thread::sleep(Duration::from_nanos(next.clamp(2_000_000, frame_ns)));
+    }
 }
 
 fn write_loop(mut stdout: impl Read, writer: &Mutex<SessionWriter>, dir: &Path) -> io::Result<()> {
@@ -551,6 +756,7 @@ mod tests {
                 ffmpeg: ff.ffmpeg.clone(),
                 codec,
                 info: info(codec.mime_type()),
+                video: None,
             },
             clock.clone(),
         )
@@ -608,6 +814,96 @@ mod tests {
         assert!(timeline.contains(r#""reason":"call_ended""#));
     }
 
+    /// Records two seconds of video (a frame that changes once) with audio,
+    /// then finalizes it into `video.mp4` with a thumbnail and both tracks.
+    #[cfg(unix)]
+    #[test]
+    fn records_video_and_finalizes() {
+        let Ok(ff) = Ffmpeg::locate() else {
+            eprintln!("ffmpeg not found, skipping");
+            return;
+        };
+        let Some(encoder) = ff.h264_encoder() else {
+            eprintln!("no H.264 encoder, skipping");
+            return;
+        };
+        let staging = tempfile::tempdir().unwrap();
+        let library = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FakeClock::default());
+        let codec = AudioCodec::pick(&ff);
+        let (w, h) = (320u32, 180u32);
+        let frames = FrameSlot::new(w, h);
+        let mut info = info(&RecorderOptions::mime_type(codec, true));
+        info.mode = RecordingMode::Video;
+        let rec = Recorder::start(
+            RecorderOptions {
+                staging_root: staging.path().to_path_buf(),
+                session_id: new_session_id(),
+                ffmpeg: ff.ffmpeg.clone(),
+                codec,
+                info,
+                video: Some(VideoInput {
+                    width: w,
+                    height: h,
+                    fps: 15,
+                    encoder: encoder.to_string(),
+                    frames: frames.clone(),
+                }),
+            },
+            clock.clone(),
+        )
+        .unwrap();
+        let sink = rec.sink();
+        let ms = 1_000_000u64;
+        let gray = |luma: u8| {
+            let mut f = vec![luma; nv12_len(w, h)];
+            f[(w * h) as usize..].fill(128);
+            f
+        };
+        frames.put(gray(60));
+        for i in 0..200u64 {
+            let at = i * 10 * ms;
+            if i == 100 {
+                frames.put(gray(200));
+            }
+            clock.0.store(at, Ordering::SeqCst);
+            for ch in [MIC, REMOTE] {
+                sink.send(
+                    ch,
+                    Block {
+                        host_ns: at,
+                        rate: 48_000.0,
+                        samples: tone(330.0 * (ch + 1) as f32, i as usize * 480, 480, 48_000.0),
+                    },
+                );
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        clock.0.store(2_000 * ms, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        let dir = rec.stop("user").unwrap();
+
+        let session = StagedSession::read(&dir).unwrap();
+        let probe = ff.probe(&session.segment_paths()[0]).unwrap();
+        assert_eq!(
+            probe.video.as_ref().map(|v| (v.width, v.height)),
+            Some((w, h))
+        );
+        assert_eq!(probe.audio.as_ref().map(|a| a.channels), Some(2));
+
+        let meeting_dir = finalize_session(&ff, &session, library.path()).unwrap();
+        let m = Meeting::load(&meeting_dir).unwrap();
+        let media = m.media.as_ref().unwrap();
+        assert_eq!(
+            (media.kind, media.file.as_str()),
+            (MediaKind::Video, "video.mp4")
+        );
+        assert!(m.thumbnail.is_some());
+        assert!(m.tracks.is_some());
+        let d = m.duration_ms.unwrap();
+        assert!((1_700..=2_300).contains(&d), "duration {d} ms");
+    }
+
     #[test]
     fn missing_ffmpeg_is_reported_and_leaves_no_lock() {
         let staging = tempfile::tempdir().unwrap();
@@ -619,6 +915,7 @@ mod tests {
                 ffmpeg: PathBuf::from("/nonexistent/ffmpeg"),
                 codec: AudioCodec::Opus,
                 info: info("audio/webm;codecs=opus"),
+                video: None,
             },
             Arc::new(InstantClock::default()),
         )

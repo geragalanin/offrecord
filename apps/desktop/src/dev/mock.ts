@@ -320,6 +320,8 @@ function callUi(): CallUi {
         started_at_ms: now - 754_000,
         mic: "MacBook Pro Microphone",
         mic_note: null,
+        video: true,
+        video_note: null,
       };
     case "starting":
     case "saved":
@@ -346,6 +348,7 @@ const callsStatus: CallsStatus = {
   unsupported: null,
   detect: true,
   record_mic: true,
+  record_video: true,
   apps: [
     {
       id: "microsoft-teams",

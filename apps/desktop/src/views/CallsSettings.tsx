@@ -27,7 +27,7 @@ const PERMISSIONS: { kind: PermissionKind; label: string; hint: string }[] = [
   {
     kind: "screen_recording",
     label: "Screen Recording",
-    hint: "Optional. Only for recording the call window's video, which Offrecord doesn't do for desktop apps yet.",
+    hint: "For video of the call window. After allowing it, video starts with the next call.",
   },
 ];
 
@@ -211,6 +211,17 @@ export function CallsSettings() {
                 checked={status.record_mic}
                 label="Record my microphone"
                 onChange={(record_mic) => patch({ record_mic })}
+              />
+            </Field>
+
+            <Field
+              label="Record video of the call window"
+              hint="Only the call window, never the rest of your screen. Needs Screen Recording; about 0.5 GB per hour. Without it, calls are recorded as audio."
+            >
+              <Switch
+                checked={status.record_video}
+                label="Record video of the call window"
+                onChange={(record_video) => patch({ record_video })}
               />
             </Field>
 

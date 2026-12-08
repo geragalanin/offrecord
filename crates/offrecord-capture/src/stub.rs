@@ -51,10 +51,21 @@ impl CallCapture {
     pub fn start(
         _app: &'static CallApp,
         _want_mic: bool,
+        _want_video: bool,
         _sink: BlockSink,
     ) -> Result<Self, String> {
         Err(UNSUPPORTED.into())
     }
+
+    pub fn video(&self) -> Option<(u32, u32, u32, crate::recorder::FrameSlot)> {
+        None
+    }
+
+    pub fn video_error(&self) -> Option<String> {
+        None
+    }
+
+    pub fn drop_video(&mut self) {}
 
     pub fn mic_name(&self) -> Option<String> {
         None

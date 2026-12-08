@@ -66,7 +66,11 @@ export type BackgroundRequest =
 
 export type StartResult =
   | { ok: true }
-  | { ok: false; code: "needs-invocation" | "busy" | "host" | "error"; message: string };
+  | {
+      ok: false;
+      code: "needs-invocation" | "busy" | "tab-in-use" | "host" | "error";
+      message: string;
+    };
 
 /** Commands from the background to the offscreen document. */
 export type OffscreenCommand =

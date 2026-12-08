@@ -1,4 +1,5 @@
 import { HOST_NAME, HOST_NAME_DEV, type HostMessage, type StopReason } from "@offrecord/protocol";
+import { captureErrorMessage, isTabInUse, TAB_IN_USE_MESSAGE } from "@/lib/errors";
 import { newSessionId } from "@/lib/ids";
 import {
   type BackgroundRequest,
@@ -121,6 +122,9 @@ export default defineBackground(() => {
       streamId = await browser.tabCapture.getMediaStreamId({ targetTabId: tabId });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
+      if (isTabInUse(message)) {
+        return { ok: false, code: "tab-in-use", message: TAB_IN_USE_MESSAGE };
+      }
       if (/invoked|activeTab|permission/i.test(message)) {
         return {
           ok: false,
@@ -196,7 +200,7 @@ export default defineBackground(() => {
       });
       return { ok: true };
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = captureErrorMessage(e instanceof Error ? e.message : String(e));
       await closeOffscreen();
       await setState({ status: "idle", error: message });
       return { ok: false, code: "error", message };

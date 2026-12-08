@@ -348,7 +348,10 @@ const teams: CallAppView = {
   icon: null,
 };
 
-/** Preview a call window state with `prompt.html?ui=prompt|starting|recording|notice|saved|error`. */
+/**
+ * Preview a call window state with `prompt.html?ui=prompt|starting|recording|notice|saved|error`
+ * (`&audio`: a prompt for an app set to audio only).
+ */
 function callUi(): CallUi {
   const mode = new URLSearchParams(location.search).get("ui") ?? "prompt";
   switch (mode) {
@@ -389,6 +392,7 @@ function callUi(): CallUi {
         shown_at_ms: now,
         expires_at_ms: null,
         record_mic: true,
+        video: !new URLSearchParams(location.search).has("audio"),
       };
   }
 }
@@ -397,8 +401,9 @@ const callsStatus: CallsStatus = {
   unsupported: null,
   detect: true,
   record_mic: true,
-  record_video: true,
   shrink_prompt: false,
+  modes: { zoom: "audio" },
+  records_video: true,
   apps: [
     {
       id: "microsoft-teams",
@@ -539,6 +544,12 @@ export function install() {
         return callUi();
       case "calls_status":
         return callsStatus;
+      case "calls_update": {
+        const patch = a.patch as { mode?: [string, "video" | "audio"] } | undefined;
+        if (patch?.mode)
+          callsStatus.modes = { ...callsStatus.modes, [patch.mode[0]]: patch.mode[1] };
+        return null;
+      }
       case "calls_request_permission":
         return "granted";
       case "usage_summary":

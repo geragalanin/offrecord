@@ -4,6 +4,7 @@ import { formatDuration, LANGUAGES } from "@/lib/media";
 import {
   type BackgroundRequest,
   DEFAULT_OPTIONS,
+  defaultMode,
   type HostStatus,
   type RecorderState,
   type RecordOptions,
@@ -22,6 +23,8 @@ let state: RecorderState = { status: "idle" };
 let host: HostStatus | null = null;
 let micPermission: PermissionState | "unknown" = "unknown";
 let options: RecordOptions = DEFAULT_OPTIONS;
+/** The user picked video or audio here; the app's default no longer applies. */
+let modeChosen = false;
 let tab: Browser.tabs.Tab | undefined;
 let notice: { text: string; error: boolean } | null = null;
 let busy = false;
@@ -89,6 +92,7 @@ function startCard(): HTMLElement {
         type: "button",
         onclick: () => {
           options = { ...options, mode };
+          modeChosen = true;
           render();
         },
       },
@@ -218,6 +222,10 @@ async function init(): Promise<void> {
     micPermission = "unknown";
   }
   host = await send<HostStatus>({ type: "host-status" });
+  if (!modeChosen) {
+    const service = platformForUrl(tab?.url)?.id ?? "browser-tab";
+    options = { ...options, mode: defaultMode(host, service, options.mode) };
+  }
   render();
   setInterval(render, 1000);
 }

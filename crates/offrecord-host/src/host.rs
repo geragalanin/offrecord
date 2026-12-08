@@ -1,9 +1,12 @@
 //! Message handling, independent of stdin/stdout so it can be tested.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use offrecord_core::protocol::{ClientMessage, ErrorCode, HostMessage, PROTOCOL_VERSION};
+use offrecord_core::protocol::{
+    ClientMessage, ErrorCode, HostMessage, PROTOCOL_VERSION, RecordingMode,
+};
 use offrecord_core::staging::{Applied, SessionWriter};
 
 /// Stop accepting media below this much free space on the staging volume.
@@ -14,6 +17,8 @@ const DISK_CHECK_EVERY: u64 = 30;
 pub struct Host {
     staging: PathBuf,
     library: Option<PathBuf>,
+    /// Video or audio only per service, reported in `status`.
+    modes: BTreeMap<String, RecordingMode>,
     session: Option<SessionWriter>,
     chunks_since_check: u64,
     completed_now: bool,
@@ -50,10 +55,18 @@ impl Host {
         Self {
             staging,
             library,
+            modes: BTreeMap::new(),
             session: None,
             chunks_since_check: 0,
             completed_now: false,
         }
+    }
+
+    /// The per-service choice from Settings → Calls, so the extension can
+    /// preselect it.
+    pub fn with_modes(mut self, modes: BTreeMap<String, RecordingMode>) -> Self {
+        self.modes = modes;
+        self
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -96,6 +109,7 @@ impl Host {
             library_configured,
             staging_free_bytes: free_bytes(&self.staging),
             library_free_bytes: self.library.as_deref().and_then(free_bytes),
+            modes: self.modes.clone(),
         }
     }
 
@@ -330,17 +344,22 @@ mod tests {
     }
 
     #[test]
-    fn status_reports_library_and_space() {
+    fn status_reports_library_space_and_modes() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut h = Host::new(tmp.path().join("staging"), Some(tmp.path().to_path_buf()));
+        let mut h =
+            Host::new(tmp.path().join("staging"), Some(tmp.path().to_path_buf())).with_modes(
+                BTreeMap::from([("google-meet".to_string(), RecordingMode::Audio)]),
+            );
         match send(&mut h, r#"{"type":"status"}"#) {
             HostMessage::Status {
                 library_configured,
                 staging_free_bytes,
+                modes,
                 ..
             } => {
                 assert!(library_configured);
                 assert!(staging_free_bytes.unwrap() > 0);
+                assert_eq!(modes.get("google-meet"), Some(&RecordingMode::Audio));
             }
             other => panic!("unexpected {other:?}"),
         }

@@ -3,8 +3,17 @@
 //! Keys are stored under the service `app.offrecord` with the provider id as
 //! the account (`xai`, `openai`, `anthropic`...). For development the CLI also
 //! accepts the providers' usual environment variables.
+//!
+//! On macOS, reading a key's secret makes the system ask the user for the
+//! keychain password whenever the app's code signature is not one the item
+//! trusts, which is every new build of an unsigned app. So whether a key
+//! exists is answered from the item's attributes, which never asks, and a key
+//! is read only when a request needs it, then kept in memory for the rest of
+//! the process.
 
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use keyring_core::{Entry, Error};
 
@@ -20,6 +29,27 @@ pub enum SecretsError {
 
 static INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
+/// The store can tell whether a key exists without reading it (the macOS
+/// keychain). Other stores, and the test mock, answer by reading the key.
+static PRESENCE_BY_SEARCH: AtomicBool = AtomicBool::new(false);
+
+/// Keys read or saved by this process, so each is read from the store at
+/// most once. Another process changing a key (the CLI) is seen after a
+/// restart.
+static CACHE: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+fn cached(provider: &str) -> Option<String> {
+    CACHE.lock().expect("key cache").get(provider).cloned()
+}
+
+fn remember(provider: &str, key: Option<&str>) {
+    let mut cache = CACHE.lock().expect("key cache");
+    match key {
+        Some(key) => cache.insert(provider.to_string(), key.to_string()),
+        None => cache.remove(provider),
+    };
+}
+
 /// Installs the platform credential store (once per process).
 pub fn init() -> Result<(), SecretsError> {
     INIT.get_or_init(|| install_platform_store().map_err(|e| e.to_string()))
@@ -30,6 +60,8 @@ pub fn init() -> Result<(), SecretsError> {
 #[cfg(target_os = "macos")]
 fn install_platform_store() -> keyring_core::Result<()> {
     keyring_core::set_default_store(apple_native_keyring_store::keychain::Store::new()?);
+    // Its search loads item attributes only, never the secret.
+    PRESENCE_BY_SEARCH.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -68,11 +100,14 @@ fn entry(provider: &str) -> Result<Entry, SecretsError> {
 }
 
 pub fn set_api_key(provider: &str, key: &str) -> Result<(), SecretsError> {
-    entry(provider)?.set_password(key.trim())?;
+    let key = key.trim();
+    entry(provider)?.set_password(key)?;
+    remember(provider, Some(key));
     Ok(())
 }
 
 pub fn delete_api_key(provider: &str) -> Result<(), SecretsError> {
+    remember(provider, None);
     match entry(provider)?.delete_credential() {
         Ok(()) | Err(Error::NoEntry) => Ok(()),
         Err(e) => Err(e.into()),
@@ -97,18 +132,59 @@ fn env_vars(provider: &str) -> Vec<String> {
     vars
 }
 
+fn env_key(provider: &str) -> Option<String> {
+    env_vars(provider)
+        .into_iter()
+        .find_map(|v| std::env::var(v).ok().filter(|k| !k.trim().is_empty()))
+}
+
 /// The stored key for `provider`, falling back to environment variables.
+/// Reads the store at most once per process; on macOS the first read of a
+/// new unsigned build asks for the keychain password, so call this only
+/// when a request needs the key (see [`has_api_key`]).
 pub fn get_api_key(provider: &str) -> Result<Option<String>, SecretsError> {
+    if let Some(key) = cached(provider) {
+        return Ok(Some(key));
+    }
     match entry(provider).and_then(|e| e.get_password().map_err(SecretsError::from)) {
-        Ok(key) if !key.is_empty() => return Ok(Some(key)),
+        Ok(key) if !key.is_empty() => {
+            remember(provider, Some(&key));
+            return Ok(Some(key));
+        }
         Ok(_) | Err(SecretsError::Keyring(Error::NoEntry)) => {}
         Err(e) => {
             tracing::warn!(provider, "keychain lookup failed: {e}");
         }
     }
-    Ok(env_vars(provider)
-        .into_iter()
-        .find_map(|v| std::env::var(v).ok().filter(|k| !k.trim().is_empty())))
+    Ok(env_key(provider))
+}
+
+/// Whether a key is stored for `provider` in the macOS keychain, answered
+/// from the item's attributes so the user is never asked for a password.
+fn stored_without_reading(provider: &str) -> Result<bool, SecretsError> {
+    init()?;
+    let spec = HashMap::from([("service", SERVICE), ("user", provider)]);
+    Ok(Entry::search(&spec)?.iter().any(|e| {
+        e.get_specifiers()
+            .is_some_and(|(service, user)| service == SERVICE && user == provider)
+    }))
+}
+
+/// Whether a key is available for `provider` (stored or in the environment),
+/// for deciding which providers can be used. Never reads a stored key on
+/// macOS, so it never asks for the keychain password.
+pub fn has_api_key(provider: &str) -> bool {
+    if cached(provider).is_some() {
+        return true;
+    }
+    if !PRESENCE_BY_SEARCH.load(Ordering::Relaxed) {
+        return get_api_key(provider).ok().flatten().is_some();
+    }
+    let stored = stored_without_reading(provider).unwrap_or_else(|e| {
+        tracing::warn!(provider, "keychain search failed: {e}");
+        false
+    });
+    stored || env_key(provider).is_some()
 }
 
 #[cfg(test)]
@@ -126,5 +202,23 @@ mod tests {
         delete_api_key("test-provider").unwrap();
         delete_api_key("test-provider").unwrap();
         assert_eq!(get_api_key("test-provider").unwrap(), None);
+    }
+
+    #[test]
+    fn presence_follows_saving_and_deleting() {
+        init_mock();
+        assert!(!has_api_key("presence-test"));
+        set_api_key("presence-test", "sk-1").unwrap();
+        assert!(has_api_key("presence-test"));
+        // Served from memory after the first read.
+        assert_eq!(cached("presence-test").as_deref(), Some("sk-1"));
+        set_api_key("presence-test", "sk-2").unwrap();
+        assert_eq!(
+            get_api_key("presence-test").unwrap().as_deref(),
+            Some("sk-2")
+        );
+        delete_api_key("presence-test").unwrap();
+        assert!(!has_api_key("presence-test"));
+        assert_eq!(cached("presence-test"), None);
     }
 }

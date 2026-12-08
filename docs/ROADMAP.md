@@ -18,6 +18,8 @@
 - Menu bar app: no Dock icon while the window is closed, open at login.
 - Storage: keep only the audio of a recording (one, older than N days, or
   automatically) to save space.
+- Video or audio only per service (Meet, Teams, Zoom, Webex, Slack, other
+  tabs), changeable for a single call.
 - Light and dark themes.
 
 ## v1.1

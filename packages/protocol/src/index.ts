@@ -72,6 +72,12 @@ export type HostMessage =
       library_configured: boolean;
       staging_free_bytes: number | null;
       library_free_bytes: number | null;
+      /**
+       * Video or audio only per service (Settings → Calls), keyed like
+       * `StartInfo.platform`; services not listed record video. Missing
+       * from apps older than per-service modes.
+       */
+      modes?: Record<string, RecordingMode>;
     }
   | { type: "error"; code: ErrorCode; message: string; seq?: number; fatal: boolean };
 

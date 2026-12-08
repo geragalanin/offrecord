@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 // Mirrors apps/desktop/src-tauri/src/calls.rs and crates/offrecord-capture.
 
 export type Permission = "granted" | "denied" | "not_determined" | "unknown" | "unsupported";
+/** Video and audio, or audio only. */
+export type RecordingMode = "video" | "audio";
 export type PermissionKind = "microphone" | "system_audio" | "screen_recording";
 
 export interface CallAppView {
@@ -24,6 +26,8 @@ export type CallUi =
       /** When it shrinks to a pill; null = stays until answered. */
       expires_at_ms: number | null;
       record_mic: boolean;
+      /** The app records video (Settings → Calls); the prompt can change it for this call. */
+      video: boolean;
     }
   | { mode: "offer"; app: CallAppView }
   | { mode: "starting"; app: CallAppView }
@@ -73,8 +77,11 @@ export interface CallsStatus {
   unsupported: string | null;
   detect: boolean;
   record_mic: boolean;
-  record_video: boolean;
   shrink_prompt: boolean;
+  /** Video or audio only per service (call app ids, google-meet, browser-tab); missing = video. */
+  modes: Record<string, RecordingMode>;
+  /** Some desktop app records video, which needs Screen Recording. */
+  records_video: boolean;
   apps: CallAppStatus[];
   permissions: Record<PermissionKind, Permission>;
   recording: string | null;
@@ -88,15 +95,18 @@ export interface CallsStatus {
 export type CallsPatch = Partial<{
   detect: boolean;
   record_mic: boolean;
-  record_video: boolean;
   shrink_prompt: boolean;
   /** [app id, ask] */
   app: [string, boolean];
+  /** [service id, mode] */
+  mode: [string, RecordingMode];
 }>;
 
 export const callsApi = {
   uiState: () => invoke<CallUi>("call_ui_state"),
-  respond: (answer: "record" | "not_now" | "dont_ask") => invoke<void>("call_respond", { answer }),
+  /** `video`: the choice for this call, when the prompt changed it. */
+  respond: (answer: "record" | "not_now" | "dont_ask", video?: boolean) =>
+    invoke<void>("call_respond", { answer, video: video ?? null }),
   record: (id: string) => invoke<void>("call_record", { id }),
   stop: () => invoke<void>("call_stop"),
   close: () => invoke<void>("call_close"),

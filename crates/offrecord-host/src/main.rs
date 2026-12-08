@@ -9,7 +9,6 @@ mod framing;
 mod host;
 
 use std::io::{self, BufReader, BufWriter, Write};
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use offrecord_core::paths;
@@ -41,7 +40,11 @@ fn main() {
     let caller = std::env::args().nth(1).unwrap_or_default();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), %caller, "host started");
 
-    let mut host = host::Host::new(paths::staging_dir(), library_dir());
+    // Read fresh for every connection: Chrome starts the host per connection.
+    let config = offrecord_core::config::Config::load().ok();
+    let library = config.as_ref().and_then(|c| c.library_dir.clone());
+    let modes = config.map(|c| c.calls.modes).unwrap_or_default();
+    let mut host = host::Host::new(paths::staging_dir(), library).with_modes(modes);
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
 
@@ -67,12 +70,6 @@ fn main() {
         }
     }
     tracing::info!(session = ?host.session_id(), "connection closed");
-}
-
-fn library_dir() -> Option<PathBuf> {
-    offrecord_core::config::Config::load()
-        .ok()
-        .and_then(|c| c.library_dir)
 }
 
 /// Asks the desktop app to finalize the recording. The app also watches the

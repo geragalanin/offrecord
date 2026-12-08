@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::RecordingMode;
 use crate::{fsutil, paths};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -86,14 +87,23 @@ pub struct CallsConfig {
     pub ignored_apps: Vec<String>,
     /// Record the microphone too (left channel). Off records only the others.
     pub record_mic: bool,
-    /// Record the call window's video (needs Screen Recording permission).
-    pub record_video: bool,
+    /// Video or audio only, per service: call app ids (`microsoft-teams`,
+    /// `zoom`...), `google-meet`, and `browser-tab` for any other Chrome tab.
+    /// Services not listed record video. The app applies it to desktop
+    /// calls; `offrecord-host` passes it to the extension. Video of a desktop
+    /// app needs Screen Recording.
+    pub modes: BTreeMap<String, RecordingMode>,
     /// Shrink an unanswered prompt to a small pill after 20 s. Off: the
     /// prompt stays until the user answers or the call ends.
     pub shrink_prompt: bool,
     /// The first-launch permission setup was finished or put off (it is
     /// shown once; Settings → Calls has the same items).
     pub setup_done: bool,
+    /// The single video switch for every desktop app that came before
+    /// `modes`. Read so that "off" carries over (see
+    /// [`CallsConfig::migrate_legacy_video`]), never written.
+    #[serde(rename = "record_video", skip_serializing)]
+    legacy_record_video: Option<bool>,
 }
 
 impl Default for CallsConfig {
@@ -102,9 +112,35 @@ impl Default for CallsConfig {
             detect: true,
             ignored_apps: Vec::new(),
             record_mic: true,
-            record_video: true,
+            modes: BTreeMap::new(),
             shrink_prompt: false,
             setup_done: false,
+            legacy_record_video: None,
+        }
+    }
+}
+
+impl CallsConfig {
+    /// Whether recordings of `service` keep the video or only the audio.
+    pub fn mode(&self, service: &str) -> RecordingMode {
+        self.modes.get(service).copied().unwrap_or_default()
+    }
+
+    /// Carries the old single switch over: "off" recorded every desktop app
+    /// as audio. Returns whether the config changed and should be saved.
+    pub fn migrate_legacy_video(&mut self, desktop_apps: &[&str]) -> bool {
+        match self.legacy_record_video.take() {
+            Some(false) => {
+                for id in desktop_apps {
+                    self.modes
+                        .entry((*id).to_string())
+                        .or_insert(RecordingMode::Audio);
+                }
+                true
+            }
+            // Saving drops the old key.
+            Some(true) => true,
+            None => false,
         }
     }
 }
@@ -200,5 +236,36 @@ mod tests {
         let c = Config::load_from(&p).unwrap();
         assert_eq!(c.calls.ignored_apps, ["microsoft-teams"]);
         assert!(c.calls.detect);
+    }
+
+    #[test]
+    fn modes_default_to_video_and_the_old_video_switch_carries_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        std::fs::write(
+            &p,
+            r#"{"calls": {"record_video": false, "modes": {"google-meet": "audio"}}}"#,
+        )
+        .unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert_eq!(c.calls.mode("google-meet"), RecordingMode::Audio);
+        assert_eq!(c.calls.mode("zoom"), RecordingMode::Video);
+
+        // "Off" made every desktop app audio only; browser services keep theirs.
+        assert!(c.calls.migrate_legacy_video(&["microsoft-teams", "zoom"]));
+        assert_eq!(c.calls.mode("microsoft-teams"), RecordingMode::Audio);
+        assert_eq!(c.calls.mode("zoom"), RecordingMode::Audio);
+        assert_eq!(c.calls.mode("browser-tab"), RecordingMode::Video);
+        assert!(!c.calls.migrate_legacy_video(&["zoom"]));
+
+        // The old key is not written back; the modes are.
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("record_video"));
+        assert!(json.contains(r#""zoom":"audio""#));
+
+        std::fs::write(&p, r#"{"calls": {"record_video": true}}"#).unwrap();
+        let mut c = Config::load_from(&p).unwrap();
+        assert!(c.calls.migrate_legacy_video(&["zoom"]));
+        assert_eq!(c.calls.mode("zoom"), RecordingMode::Video);
     }
 }

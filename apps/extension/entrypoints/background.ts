@@ -5,6 +5,7 @@ import {
   type BackgroundRequest,
   type CallState,
   DEFAULT_OPTIONS,
+  defaultMode,
   type HostStatus,
   type OffscreenCommand,
   type OffscreenEvent,
@@ -71,6 +72,7 @@ export default defineBackground(() => {
           libraryConfigured: msg.library_configured,
           freeBytes: free.length ? Math.min(...free) : null,
           hostVersion: msg.host_version,
+          modes: msg.modes,
         });
       });
       port.onDisconnect.addListener(() => {
@@ -110,7 +112,15 @@ export default defineBackground(() => {
     return browser.runtime.sendMessage(command) as Promise<T>;
   }
 
-  async function start(tabId: number, options: RecordOptions): Promise<StartResult> {
+  /**
+   * Records the tab. `serviceDefault`: no picker was shown (the keyboard
+   * shortcut), so video or audio comes from the app's choice for the service.
+   */
+  async function start(
+    tabId: number,
+    requested: RecordOptions,
+    serviceDefault = false,
+  ): Promise<StartResult> {
     const current = await getState();
     if (current.status !== "idle") {
       return { ok: false, code: "busy", message: "Offrecord is already recording." };
@@ -169,6 +179,9 @@ export default defineBackground(() => {
       code: null,
       url: tab.url ?? "",
     };
+    const options: RecordOptions = serviceDefault
+      ? { ...requested, mode: defaultMode(host, meeting.platform, requested.mode) }
+      : requested;
     const sessionId = newSessionId();
     sawInCall = meeting.inCall;
     await setState({ status: "starting", tabId, sessionId, mode: options.mode });
@@ -334,7 +347,7 @@ export default defineBackground(() => {
     if (state.status === "recording") {
       await stop("user");
     } else if (tab?.id !== undefined) {
-      const result = await start(tab.id, await getOptions());
+      const result = await start(tab.id, await getOptions(), true);
       if (!result.ok) await setState({ status: "idle", error: result.message });
     }
   });

@@ -6,16 +6,21 @@
 //! applying them, and rejects gaps. The extension keeps every message until it
 //! is acknowledged and resends from `next_seq` after reconnecting.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Bump when messages change incompatibly.
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Recording mode chosen by the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingMode {
+    /// Picture and sound; the default for every service.
+    #[default]
     Video,
+    /// Sound only.
     Audio,
 }
 
@@ -139,6 +144,12 @@ pub enum HostMessage {
         staging_free_bytes: Option<u64>,
         /// Free bytes on the volume that holds the library.
         library_free_bytes: Option<u64>,
+        /// Video or audio only per service (Settings → Calls), keyed like
+        /// `StartInfo.platform`; services not listed record video. Always
+        /// sent, so the extension can tell an older app (no field) from one
+        /// where everything records video.
+        #[serde(default)]
+        modes: BTreeMap<String, RecordingMode>,
     },
     Error {
         code: ErrorCode,

@@ -28,8 +28,10 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Never reads the key itself, so the app can show which providers have
+/// keys without macOS asking for the keychain password.
 fn has_key(provider: &str) -> bool {
-    secrets::get_api_key(provider).ok().flatten().is_some()
+    secrets::has_api_key(provider)
 }
 
 pub(crate) fn changed(app: &AppHandle, id: Option<String>) {

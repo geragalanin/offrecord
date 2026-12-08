@@ -16,6 +16,7 @@ use offrecord_capture::detect::{Action, Detector, Observation, Timing};
 use offrecord_capture::recorder::{AudioCodec, Levels};
 use offrecord_capture::{CallRecording, Permission, PermissionKind, StartOptions};
 use offrecord_core::config::Config;
+use offrecord_core::protocol::RecordingMode;
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::{paths, providers, secrets};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,9 @@ pub enum CallUi {
         /// When it shrinks to a pill; `None` = stays until answered.
         expires_at_ms: Option<i64>,
         record_mic: bool,
+        /// The app records video (Settings → Calls); the prompt can change
+        /// it for this call.
+        video: bool,
     },
     /// The prompt nobody answered, shrunk to a small "Record" pill that
     /// stays for the rest of the call.
@@ -328,17 +332,32 @@ fn transcription(inner: &mut Inner, config: &Config) -> Option<&'static str> {
     {
         return name;
     }
-    let has_key = |p: &str| secrets::get_api_key(p).ok().flatten().is_some();
-    let name = providers::stt_candidates(config, &has_key)
+    let name = providers::stt_candidates(config, &secrets::has_api_key)
         .ok()
         .and_then(|v| v.first().map(|r| r.provider.name));
     inner.stt = Some((Instant::now(), name));
     name
 }
 
+/// Service ids the extension records in Chrome (see the extension's
+/// `lib/platforms`); Settings → Calls lists them next to the call apps.
+const BROWSER_SERVICES: &[&str] = &["google-meet", "microsoft-teams", "browser-tab"];
+
+/// Whether recordings of this desktop app keep the call window's video.
+fn wants_video(config: &Config, call_app: &CallApp) -> bool {
+    config.calls.mode(call_app.id) == RecordingMode::Video
+}
+
+/// Some desktop app records video, so Screen Recording is needed.
+fn records_video(config: &Config) -> bool {
+    offrecord_capture::CALL_APPS
+        .iter()
+        .any(|a| wants_video(config, a))
+}
+
 /// Whether the first-launch setup still has something to allow: System
 /// Audio Recording, the microphone (if recorded) and Screen Recording (if
-/// video is on). Statuses macOS does not let us read count as fine.
+/// an app records video). Statuses macOS does not let us read count as fine.
 fn setup_needed(config: &Config) -> bool {
     let ok = |kind| {
         matches!(
@@ -348,7 +367,7 @@ fn setup_needed(config: &Config) -> bool {
     };
     !ok(PermissionKind::SystemAudio)
         || (config.calls.record_mic && !ok(PermissionKind::Microphone))
-        || (config.calls.record_video && !ok(PermissionKind::ScreenRecording))
+        || (records_video(config) && !ok(PermissionKind::ScreenRecording))
 }
 
 pub const SETUP_WINDOW: &str = "call-setup";
@@ -451,7 +470,9 @@ fn ensure(kind: PermissionKind) -> Permission {
         .unwrap_or(Permission::NotDetermined)
 }
 
-fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
+/// Records `call_app`'s call; `video` is the choice for this call (the
+/// app's setting or what the prompt changed it to).
+fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool) {
     let state = app.state::<AppState>();
     let calls = app.state::<Calls>();
     let config = state.config();
@@ -502,7 +523,7 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
     // recorded as audio and the indicator says how to turn video on.
     let mut video_note = None;
     let mut video_permission = false;
-    let video_encoder = if !config.calls.record_video {
+    let video_encoder = if !video {
         None
     } else if offrecord_capture::permission(PermissionKind::ScreenRecording) != Permission::Granted
     {
@@ -547,7 +568,7 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
             }
             // Missing something Settings asks for: say so for a moment.
             let no_mic = config.calls.record_mic && rec.mic().is_none();
-            let no_video = config.calls.record_video && !rec.video();
+            let no_video = video && !rec.video();
             let fix = if no_mic && !record_mic {
                 Some((
                     "Allow Offrecord under Privacy & Security → Microphone.".to_string(),
@@ -617,11 +638,13 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
 }
 
 /// Marks the call as recorded, shows "Starting" and starts the capture on
-/// another thread (permission dialogs may wait for the user).
+/// another thread (permission dialogs may wait for the user). `video`
+/// overrides the app's setting for this call.
 fn begin_recording(
     app: &AppHandle,
     mut inner: std::sync::MutexGuard<'_, Inner>,
     call_app: &'static CallApp,
+    video: Option<bool>,
 ) {
     if inner.detector.record(call_app.id).is_none() {
         if matches!(inner.ui, CallUi::Prompt { .. } | CallUi::Offer { .. }) {
@@ -636,8 +659,9 @@ fn begin_recording(
     return_focus(app, &inner);
     sync_menu(app, &mut inner);
     drop(inner);
+    let video = video.unwrap_or_else(|| wants_video(&app.state::<AppState>().config(), call_app));
     let handle = app.clone();
-    std::thread::spawn(move || start_recording(&handle, call_app));
+    std::thread::spawn(move || start_recording(&handle, call_app, video));
 }
 
 /// Stops the current recording (call ended, Stop pressed, or an error).
@@ -721,6 +745,7 @@ fn tick(app: &AppHandle, tick_no: u64) {
                         .shrink_prompt
                         .then(|| shown + Timing::default().prompt_for_ms as i64),
                     record_mic: config.calls.record_mic,
+                    video: wants_video(&config, call_app),
                 };
                 inner.hide_at = None;
                 tracing::info!(app = id, "call detected");
@@ -798,6 +823,7 @@ fn tick(app: &AppHandle, tick_no: u64) {
 
 pub fn setup(app: &AppHandle) {
     app.manage(Calls::new());
+    migrate_video_switch(app);
     let handle = app.clone();
     let spawned = std::thread::Builder::new()
         .name("offrecord-calls".into())
@@ -811,6 +837,19 @@ pub fn setup(app: &AppHandle) {
         });
     if let Err(e) = spawned {
         tracing::error!("call detection could not start: {e}");
+    }
+}
+
+/// Before per-service modes, one switch turned video off for every desktop
+/// app; keep that choice.
+fn migrate_video_switch(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut config = state.config.write().expect("config lock");
+    let ids: Vec<&str> = offrecord_capture::CALL_APPS.iter().map(|a| a.id).collect();
+    if config.calls.migrate_legacy_video(&ids)
+        && let Err(e) = config.save()
+    {
+        tracing::warn!("saving config: {e}");
     }
 }
 
@@ -839,9 +878,10 @@ pub enum Answer {
     DontAsk,
 }
 
-/// The user's answer in the prompt.
+/// The user's answer in the prompt; `video` is the choice for this call
+/// when the prompt changed it.
 #[tauri::command(async)]
-pub fn call_respond(app: AppHandle, answer: Answer) {
+pub fn call_respond(app: AppHandle, answer: Answer, video: Option<bool>) {
     let calls = app.state::<Calls>();
     let mut inner = calls.lock();
     let (CallUi::Prompt { app: view, .. } | CallUi::Offer { app: view }) = &inner.ui else {
@@ -853,7 +893,7 @@ pub fn call_respond(app: AppHandle, answer: Answer) {
     };
     match answer {
         Answer::Record => {
-            begin_recording(&app, inner, call_app);
+            begin_recording(&app, inner, call_app, video);
         }
         Answer::NotNow | Answer::DontAsk => {
             inner.detector.dismiss(id);
@@ -887,7 +927,7 @@ pub fn call_record(app: AppHandle, id: String) -> Result<(), String> {
             call_app.short_name
         ));
     }
-    begin_recording(&app, inner, call_app);
+    begin_recording(&app, inner, call_app, None);
     Ok(())
 }
 
@@ -942,8 +982,11 @@ pub struct CallsStatus {
     unsupported: Option<String>,
     detect: bool,
     record_mic: bool,
-    record_video: bool,
     shrink_prompt: bool,
+    /// Video or audio only per service; services not listed record video.
+    modes: std::collections::BTreeMap<String, RecordingMode>,
+    /// Some desktop app records video, which needs Screen Recording.
+    records_video: bool,
     apps: Vec<AppStatus>,
     permissions: Permissions,
     /// App id being recorded right now.
@@ -980,8 +1023,9 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
         unsupported: offrecord_capture::support().err(),
         detect: config.calls.detect,
         record_mic: config.calls.record_mic,
-        record_video: config.calls.record_video,
         shrink_prompt: config.calls.shrink_prompt,
+        modes: config.calls.modes.clone(),
+        records_video: records_video(&config),
         apps,
         permissions: Permissions {
             microphone: offrecord_capture::permission(PermissionKind::Microphone),
@@ -999,10 +1043,12 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
 pub struct CallsPatch {
     detect: Option<bool>,
     record_mic: Option<bool>,
-    record_video: Option<bool>,
     shrink_prompt: Option<bool>,
     /// `(app id, ask)`: whether to offer recording calls in that app.
     app: Option<(String, bool)>,
+    /// `(service id, mode)`: video or audio only for a call app or a
+    /// service in Chrome.
+    mode: Option<(String, RecordingMode)>,
 }
 
 #[tauri::command(async)]
@@ -1015,9 +1061,6 @@ pub fn calls_update(app: AppHandle, patch: CallsPatch) -> Result<(), String> {
     if let Some(v) = patch.record_mic {
         config.calls.record_mic = v;
     }
-    if let Some(v) = patch.record_video {
-        config.calls.record_video = v;
-    }
     if let Some(v) = patch.shrink_prompt {
         config.calls.shrink_prompt = v;
     }
@@ -1029,6 +1072,12 @@ pub fn calls_update(app: AppHandle, patch: CallsPatch) -> Result<(), String> {
         if !ask {
             config.calls.ignored_apps.push(id);
         }
+    }
+    if let Some((id, mode)) = patch.mode {
+        if apps::app_by_id(&id).is_none() && !BROWSER_SERVICES.contains(&id.as_str()) {
+            return Err(format!("Unknown service {id}"));
+        }
+        config.calls.modes.insert(id, mode);
     }
     config.save().map_err(|e| e.to_string())
 }
@@ -1095,7 +1144,7 @@ pub fn menu_action(app: &AppHandle) {
             drop(inner);
             stop_recording(&handle, "user", true);
         } else if let Some(call_app) = inner.detector.call_in_progress().and_then(apps::app_by_id) {
-            begin_recording(&handle, inner, call_app);
+            begin_recording(&handle, inner, call_app, None);
         }
     });
 }

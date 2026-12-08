@@ -52,6 +52,22 @@ export interface HostStatus {
   libraryConfigured?: boolean;
   freeBytes?: number | null;
   hostVersion?: string;
+  /** Video or audio only per service, from the app's Settings → Calls. */
+  modes?: Record<string, RecordingMode>;
+}
+
+/**
+ * The mode to preselect for a service (`google-meet`, `microsoft-teams`,
+ * `browser-tab`): the app's choice in Settings → Calls, video when it has
+ * none; the last mode used when the app is too old to say.
+ */
+export function defaultMode(
+  host: HostStatus | null | undefined,
+  service: string,
+  last: RecordingMode,
+): RecordingMode {
+  if (!host?.ok || !host.modes) return last;
+  return host.modes[service] ?? "video";
 }
 
 /** Requests handled by the background service worker. */

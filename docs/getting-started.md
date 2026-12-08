@@ -78,6 +78,12 @@ can be recorded from the icon.
 - Long recordings are transcribed in parts. If one person shows up as two
   speakers, use **Merge** next to their name on the meeting page.
 
+Each service records video and audio unless you pick **Audio only** for it in
+**Settings → Calls → Video or audio**: Google Meet, Teams, Zoom, Webex, Slack
+and other Chrome tabs each have their own choice. The popover, the toolbar
+popup and the prompt for desktop apps start with it; switching there changes
+only that call.
+
 ## 6. Record a call in the Microsoft Teams app
 
 No extension needed (macOS 14.2 or later). Keep Offrecord running; closing
@@ -89,8 +95,9 @@ its window keeps it in the menu bar.
    → Permissions** shows what is missing and opens the right page of System
    Settings.
 1. Start or join a call in the Teams app. A small window appears in the
-   top-right corner: **Record this Teams call?** It stays until you answer
-   it or the call ends. It may already appear on the join screen (Teams uses
+   top-right corner: **Record this Teams call?** The two small buttons next
+   to the title choose video and audio or audio only for this call. It stays
+   until you answer it or the call ends. It may already appear on the join screen (Teams uses
    the microphone there); recording from there is fine.
 2. Click **Record**. If you skipped step 0, macOS asks for what is missing
    now (Screen Recording excepted: that call is recorded as audio). No API
@@ -117,7 +124,8 @@ the cleanest microphone track (with speakers, the others' voices echo into
 your microphone).
 
 Video shows only the call window, never the rest of your screen (about
-0.5 GB per hour); turn it off in Settings → Calls to record audio only.
+0.5 GB per hour). To record an app as audio only, pick **Audio only** for it
+in **Settings → Calls → Video or audio**.
 
 Zoom, Webex and Slack desktop apps are detected the same way.
 

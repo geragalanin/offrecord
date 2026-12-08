@@ -37,7 +37,13 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
 ```
 
 API keys live in the OS keychain (macOS Keychain, Windows Credential Manager,
-Secret Service on Linux).
+Secret Service on Linux). On macOS, reading a key's secret asks for the
+keychain password whenever the app's code signature is not one the item
+trusts: every build of an ad-hoc signed app counts as a new app. So
+`secrets::has_api_key` answers "is there a key?" from the item's attributes,
+which never asks, and a key is read only when a request needs it, then kept
+in memory for the rest of the process. A build signed with a certificate
+keeps the same identity across builds and updates, so "Always Allow" sticks.
 
 ## Library
 
@@ -80,9 +86,10 @@ recorded from the toolbar popup; it has no mute button to follow, so the
 microphone is recorded the whole time and the popup says so.
 
 1. The content script adds a **Record** button to the call page; a confirmation popover
-   picks video+audio or audio only, microphone and language. The toolbar popup and
-   a keyboard shortcut start recording too (Chrome requires the extension to be
-   invoked before `tabCapture` is allowed).
+   picks video+audio or audio only (preset per service, see
+   [Video or audio per service](#video-or-audio-per-service)), microphone and
+   language. The toolbar popup and a keyboard shortcut start recording too
+   (Chrome requires the extension to be invoked before `tabCapture` is allowed).
 2. An offscreen document builds one audio graph: tab audio goes back to the
    speakers and to the right channel; the microphone goes through a mute gate
    (silent while the user is muted in the call, or while the mute state is
@@ -122,8 +129,9 @@ listed in `offrecord_capture::apps` and work the same way).
    needed for this.
 2. **Prompt.** A small always-on-top window (`prompt.html`, label
    `call-prompt`) appears in the top-right corner without taking focus:
-   app icon, "Record this Teams call?", **Record**, **Not now** and **Don't
-   ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It stays
+   app icon, "Record this Teams call?", a video / audio only toggle (preset
+   from Settings → Calls, for this call only), **Record**, **Not now** and
+   **Don't ask for Teams** (stored in `config.json` → `calls.ignored_apps`). It stays
    until answered or the call ends (`calls.shrink_prompt` shrinks it to a
    small Record pill after 20 s instead). During a call the menu bar menu and
    Settings → Calls can start a recording too. After **Record** the window
@@ -144,8 +152,9 @@ listed in `offrecord_capture::apps` and work the same way).
    Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
    aligns them by host time, resamples to 48 kHz, fixes drift and gaps, and
    writes stereo PCM (left = microphone, right = call app) into ffmpeg, which
-   encodes Opus into a streaming WebM. With **Record video of the call
-   window** on (and the Screen Recording permission), ScreenCaptureKit also
+   encodes Opus into a streaming WebM. When the call is recorded with video
+   (the app's choice in Settings → Calls, or the prompt's toggle) and Screen
+   Recording is allowed, ScreenCaptureKit also
    captures that one window (never the rest of the screen) as NV12 frames
    fitting 1280×720; a writer thread repeats the latest frame at 15 fps on the
    same host clock as the audio and feeds them to ffmpeg on a second pipe
@@ -180,6 +189,34 @@ microphone** turns it off. Permissions: System Audio Recording (taps),
 Microphone, and Screen Recording for video; Settings → Calls shows their status and opens the right System
 Settings pane. Without Screen Recording the call is recorded as audio and a
 short notice says why when the recording starts.
+
+## Video or audio per service
+
+Settings → Calls → **Video or audio** sets, for each service, whether its
+recordings keep the picture: Google Meet, Microsoft Teams (app and Chrome),
+Zoom, Webex, Slack and other Chrome tabs. It is stored in `config.json` →
+`calls.modes` (`{"zoom": "audio"}`), keyed by the ids recordings already
+carry as `platform` (call app ids, `google-meet`, `browser-tab`); a service
+that is not listed records video. There is one list for both recorders
+because people think in services, not in how Offrecord captures them: Teams
+is one row whether the call runs in the app or in Chrome.
+
+- Desktop calls: the prompt shows the app's choice as a toggle that changes
+  it for that call only; the menu bar, Settings → Calls → **Record** and the
+  shrunk pill use the choice as is. Screen Recording is asked for in setup
+  only while some app records video.
+- Chrome: the extension already asks `offrecord-host` for `status` before
+  recording; the reply now carries `modes`, read from `config.json` each time
+  Chrome starts the host. The page popover and the toolbar popup preselect the
+  service's choice, and picking the other option there changes that call
+  only. The keyboard shortcut has no picker and uses the choice as is. With an
+  app too old to send `modes`, the extension keeps the last mode used.
+- The single "Record video of the call window" switch that came before is read
+  once at launch (`CallsConfig::migrate_legacy_video`): if it was off, every
+  desktop app becomes audio only, and the old key is dropped.
+
+The extension never writes the choice back: the app owns `config.json`, and a
+second writer (the host) would race the app's own saves.
 
 All macOS code (Core Audio, AVFoundation, AppKit through `objc2`) is in
 `crates/offrecord-capture/src/macos/`. The workspace forbids `unsafe`;

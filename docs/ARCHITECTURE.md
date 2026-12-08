@@ -395,8 +395,9 @@ permissions and the keychain keeps trusting it (see API keys above).
   folder the user can write to (an automatic update must never ask for an
   administrator password). A restart keeps the launch arguments but not the
   window, so a marker file says whether to show it again. Downloads and
-  updates work only while the repository is public: GitHub serves release
-  files without sign-in only then.
+  updates need a public repository: GitHub serves release files without
+  sign-in only then (a private repository still builds releases, for its
+  members to download).
 - **Builds from source don't update.** Only the release workflow compiles
   with `OFFRECORD_UPDATES=1`. Otherwise a build someone made, and maybe signed
   with their own certificate, would replace itself with ours and lose its

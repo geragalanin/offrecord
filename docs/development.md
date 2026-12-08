@@ -112,12 +112,18 @@ Compiling runs without secrets; only the signing step gets them.
 
 ### Setting up releases (once)
 
-The repository has to be public: GitHub serves release files (the `.dmg`,
-`latest.json`, the update) without sign-in only for public repositories.
+Releases build in a private repository too, but GitHub serves release files
+(the `.dmg`, `latest.json`, the update) without sign-in only for public
+repositories. While the repository is private, only people signed in with
+access can download a release, and installed apps can't update (Settings →
+About says it can't read the latest release). For private repositories
+GitHub also bills macOS runner minutes at a much higher rate than Linux
+ones, so each release (about half an hour) uses a noticeable part of the
+included minutes.
 
 Nothing below goes into the repository. Each `gh secret set NAME` without
 input asks for the value and stores it encrypted in the repository's
-settings.
+settings; `--repo` makes the commands work from any folder.
 
 1. **Developer ID certificate.** In Keychain Access, open the login
    keychain → My Certificates, right-click **Developer ID Application: …**,
@@ -125,25 +131,27 @@ settings.
    Then:
 
    ```bash
-   base64 -i developer-id.p12 | gh secret set APPLE_CERTIFICATE
-   gh secret set APPLE_CERTIFICATE_PASSWORD
-   security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1 | gh secret set APPLE_SIGNING_IDENTITY
+   base64 -i developer-id.p12 | gh secret set APPLE_CERTIFICATE --repo geragalanin/offrecord
+   gh secret set APPLE_CERTIFICATE_PASSWORD --repo geragalanin/offrecord
+   security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1 | gh secret set APPLE_SIGNING_IDENTITY --repo geragalanin/offrecord
    rm developer-id.p12
    ```
 
 2. **Notarization**, with an App Store Connect API key (preferred): in
    App Store Connect → Users and Access → Integrations → App Store Connect
-   API → Team Keys, add a key with the Developer role and download
-   `AuthKey_<key id>.p8` (it can be downloaded once). Then:
+   API → Team Keys, press **+** next to Active, name the key (for example
+   "Offrecord notarization") and give it **Developer** access, the least
+   that notarizing needs. Download `AuthKey_<key id>.p8` from its row (only
+   once possible). Then:
 
    ```bash
-   gh secret set APPLE_API_KEY
-   gh secret set APPLE_API_ISSUER
-   gh secret set APPLE_API_PRIVATE_KEY < AuthKey_XXXXXXXXXX.p8
+   gh secret set APPLE_API_KEY --repo geragalanin/offrecord
+   gh secret set APPLE_API_ISSUER --repo geragalanin/offrecord
+   gh secret set APPLE_API_PRIVATE_KEY --repo geragalanin/offrecord < ~/Downloads/AuthKey_XXXXXXXXXX.p8
    ```
 
-   `APPLE_API_KEY` is the key ID, `APPLE_API_ISSUER` the Issuer ID shown
-   above the list of keys. Or, with your Apple ID: make an app-specific
+   `APPLE_API_KEY` is the key's Key ID, `APPLE_API_ISSUER` the Issuer ID
+   shown above the list of keys. Or, with your Apple ID: make an app-specific
    password at account.apple.com → Sign-In and Security → App-Specific
    Passwords, and set `APPLE_ID`, `APPLE_PASSWORD` (that password) and
    `APPLE_TEAM_ID` (the ten characters in brackets in the certificate's
@@ -156,9 +164,12 @@ settings.
 
    ```bash
    bun run --cwd apps/desktop tauri signer generate -w ~/.tauri/offrecord-updater.key
-   gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/offrecord-updater.key
-   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+   gh secret set TAURI_SIGNING_PRIVATE_KEY --repo geragalanin/offrecord < ~/.tauri/offrecord-updater.key
+   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo geragalanin/offrecord
    ```
+
+   The first command runs in the repository folder (it uses the project's
+   Tauri CLI).
 
    Put the contents of `~/.tauri/offrecord-updater.key.pub` into
    `plugins.updater.pubkey` in `apps/desktop/src-tauri/tauri.conf.json` and

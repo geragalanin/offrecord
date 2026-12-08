@@ -8,14 +8,18 @@
 //! Per app:
 //!
 //! ```text
-//!            mic on                 still on after START_AFTER
-//!   (none) ─────────▶ Starting ───────────────────────────────▶ Prompting
-//!                        │ mic off                                │ Record      │ Not now / expired /
-//!                        ▼                                        ▼             ▼ Don't ask
-//!                      (none)                                 Recording      Quiet
-//!                                                                 │
-//!               mic off for END_AFTER in any phase ─▶ (none), Stop if Recording
+//!            in a call              still on after START_AFTER          after PROMPT_FOR
+//!   (none) ───────────▶ Starting ───────────────────────────▶ Prompting ─────────────────▶ Offered
+//!                          │ off                                 │ Record   │ Not now /     (small pill,
+//!                          ▼                                     ▼          ▼ Don't ask     until the
+//!                        (none)                              Recording    Quiet           call ends)
+//!                                                                │
+//!               off for END_AFTER in any phase ─▶ (none), Stop if Recording
 //! ```
+//!
+//! The offer never disappears by itself while the call goes on: after
+//! `prompt_for_ms` it only shrinks. A call can also be recorded by hand
+//! ([`Detector::record`]) in any phase, e.g. from the menu bar.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +29,8 @@ pub struct Timing {
     /// How long an app must use the microphone before it counts as a call
     /// (ignores short checks like a device test or a voice message).
     pub start_after_ms: u64,
-    /// How long the prompt stays up without an answer.
+    /// How long the full prompt stays up without an answer before it shrinks
+    /// to a small "Record" pill.
     pub prompt_for_ms: u64,
     /// How long the microphone must stay off before the call counts as ended
     /// (rides out device switches).
@@ -61,7 +66,10 @@ pub struct Observation<'a> {
 pub enum Action {
     /// Offer to record this app's call.
     Prompt(&'static str),
-    /// Take the offer away (expired, call ended, detection turned off).
+    /// Nobody answered: shrink the offer to a small pill.
+    Collapse(&'static str),
+    /// Take the offer away (call ended, detection turned off, something
+    /// else started recording).
     HidePrompt(&'static str),
     /// Start recording this app's call (the user said Record).
     Record(&'static str),
@@ -75,7 +83,9 @@ pub enum Phase {
     Starting { since_ms: u64 },
     /// The prompt is visible.
     Prompting { shown_at_ms: u64 },
-    /// Declined, expired or ignored: stay quiet until this call ends.
+    /// The prompt shrank to a small pill; still offered.
+    Offered,
+    /// Declined or ignored: stay quiet until this call ends.
     Quiet,
     /// Being recorded.
     Recording,
@@ -114,11 +124,22 @@ impl Detector {
             .map(|(id, _)| *id)
     }
 
-    /// The app whose prompt is visible, if any.
+    /// The app whose offer (prompt or pill) is visible, if any.
     pub fn prompting(&self) -> Option<&'static str> {
         self.calls
             .iter()
-            .find(|(_, c)| matches!(c.phase, Phase::Prompting { .. }))
+            .find(|(_, c)| c.phase.is_offer())
+            .map(|(id, _)| *id)
+    }
+
+    /// An app that is in a call that could be recorded by hand.
+    pub fn call_in_progress(&self) -> Option<&'static str> {
+        if self.recording().is_some() {
+            return None;
+        }
+        self.calls
+            .iter()
+            .find(|(_, c)| !matches!(c.phase, Phase::Starting { .. }))
             .map(|(id, _)| *id)
     }
 
@@ -154,21 +175,26 @@ impl Detector {
         for id in ended {
             match self.calls.remove(id).map(|c| c.phase) {
                 Some(Phase::Recording) => actions.push(Action::Stop(id)),
-                Some(Phase::Prompting { .. }) => actions.push(Action::HidePrompt(id)),
+                Some(p) if p.is_offer() => actions.push(Action::HidePrompt(id)),
                 _ => {}
             }
         }
 
-        // Prompts that expired or are no longer wanted.
+        // Offers that are no longer wanted, and prompts nobody answered.
         let recording_other = self.recording().is_some();
         for (&id, call) in self.calls.iter_mut() {
-            if let Phase::Prompting { shown_at_ms } = call.phase {
-                let expired = o.now_ms.saturating_sub(shown_at_ms) >= t.prompt_for_ms;
-                let unwanted = !o.enabled || is_ignored(o.ignored, id) || o.busy;
-                if expired || unwanted || recording_other {
-                    call.phase = Phase::Quiet;
-                    actions.push(Action::HidePrompt(id));
-                }
+            if !call.phase.is_offer() {
+                continue;
+            }
+            let unwanted = !o.enabled || is_ignored(o.ignored, id) || o.busy;
+            if unwanted || recording_other {
+                call.phase = Phase::Quiet;
+                actions.push(Action::HidePrompt(id));
+            } else if let Phase::Prompting { shown_at_ms } = call.phase
+                && o.now_ms.saturating_sub(shown_at_ms) >= t.prompt_for_ms
+            {
+                call.phase = Phase::Offered;
+                actions.push(Action::Collapse(id));
             }
         }
 
@@ -211,7 +237,7 @@ impl Detector {
     /// The user chose Not now or Don't ask: quiet until this call ends.
     pub fn dismiss(&mut self, app: &str) -> Option<Action> {
         let (&id, call) = self.calls.iter_mut().find(|(id, _)| **id == app)?;
-        let was_prompting = matches!(call.phase, Phase::Prompting { .. });
+        let was_prompting = call.phase.is_offer();
         if call.phase != Phase::Recording {
             call.phase = Phase::Quiet;
         }
@@ -226,6 +252,13 @@ impl Detector {
         {
             call.phase = Phase::Quiet;
         }
+    }
+}
+
+impl Phase {
+    /// The prompt or the small pill is showing.
+    pub fn is_offer(self) -> bool {
+        matches!(self, Self::Prompting { .. } | Self::Offered)
     }
 }
 
@@ -286,17 +319,40 @@ mod tests {
     }
 
     #[test]
-    fn prompt_appears_then_expires_once_per_call() {
+    fn unanswered_prompt_shrinks_and_stays_for_the_call() {
         let mut s = Sim::new();
         assert_eq!(s.run(3, &[TEAMS]), vec![Action::Prompt(TEAMS)]);
         assert_eq!(s.d.prompting(), Some(TEAMS));
-        // 20 s later the prompt goes away and does not come back this call.
-        assert_eq!(s.run(20, &[TEAMS]), vec![Action::HidePrompt(TEAMS)]);
+        // 20 s later the prompt shrinks to a pill that stays for the call.
+        assert_eq!(s.run(20, &[TEAMS]), vec![Action::Collapse(TEAMS)]);
         assert!(s.run(60, &[TEAMS]).is_empty());
+        assert_eq!(s.d.phase(TEAMS), Some(Phase::Offered));
+        // Still recordable from the pill.
+        assert_eq!(s.d.record(TEAMS), Some(Action::Record(TEAMS)));
+        s.d.recording_stopped(TEAMS);
         // The call ends; the next one is offered again.
         assert!(s.run(10, &[]).is_empty());
         assert_eq!(s.d.phase(TEAMS), None);
         assert_eq!(s.run(3, &[TEAMS]), vec![Action::Prompt(TEAMS)]);
+    }
+
+    #[test]
+    fn closing_the_pill_keeps_quiet_but_allows_recording_by_hand() {
+        let mut s = Sim::new();
+        s.run(23, &[TEAMS]);
+        assert_eq!(s.d.dismiss(TEAMS), Some(Action::HidePrompt(TEAMS)));
+        assert!(s.run(30, &[TEAMS]).is_empty());
+        assert_eq!(s.d.call_in_progress(), Some(TEAMS));
+        assert_eq!(s.d.record(TEAMS), Some(Action::Record(TEAMS)));
+        assert_eq!(s.d.call_in_progress(), None);
+    }
+
+    #[test]
+    fn pill_hides_when_the_call_ends() {
+        let mut s = Sim::new();
+        s.run(23, &[TEAMS]);
+        assert_eq!(s.run(6, &[]), vec![Action::HidePrompt(TEAMS)]);
+        assert_eq!(s.d.call_in_progress(), None);
     }
 
     #[test]

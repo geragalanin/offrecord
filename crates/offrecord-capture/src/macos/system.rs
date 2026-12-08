@@ -159,13 +159,13 @@ pub fn request_permission(kind: PermissionKind, done: Box<dyn FnOnce(Permission)
 
 // ---------- apps ----------
 
-/// The app's icon as a 64×64 PNG, if it is installed.
+/// The app's icon as a 128×128 PNG, if it is installed.
 pub fn app_icon_png(bundle_id: &str) -> Option<Vec<u8>> {
     let ws = NSWorkspace::sharedWorkspace();
     let url = ws.URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))?;
     let path = url.path()?;
     let image = ws.iconForFile(&path);
-    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 64.0));
+    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(128.0, 128.0));
     // SAFETY: `rect` is a valid pointer; no context or hints.
     let cg = unsafe { image.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
     let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);

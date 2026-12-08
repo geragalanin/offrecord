@@ -152,6 +152,7 @@ pub fn run() {
             commands::set_launch_at_login,
             calls::call_ui_state,
             calls::call_respond,
+            calls::call_record,
             calls::call_stop,
             calls::call_close,
             calls::calls_status,

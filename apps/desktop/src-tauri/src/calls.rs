@@ -55,6 +55,11 @@ pub enum CallUi {
         expires_at_ms: i64,
         record_mic: bool,
     },
+    /// The prompt nobody answered, shrunk to a small "Record" pill that
+    /// stays for the rest of the call.
+    Offer {
+        app: AppView,
+    },
     /// Asking for permissions and starting the capture.
     Starting {
         app: AppView,
@@ -84,9 +89,10 @@ impl CallUi {
         match self {
             Self::Hidden => None,
             Self::Prompt { .. } | Self::Error { .. } => Some((360.0, 128.0)),
-            Self::Starting { .. } | Self::Recording { .. } | Self::Saved { .. } => {
-                Some((300.0, 48.0))
-            }
+            Self::Offer { .. }
+            | Self::Starting { .. }
+            | Self::Recording { .. }
+            | Self::Saved { .. } => Some((300.0, 48.0)),
         }
     }
 
@@ -94,7 +100,10 @@ impl CallUi {
     fn compact(&self) -> bool {
         matches!(
             self,
-            Self::Starting { .. } | Self::Recording { .. } | Self::Saved { .. }
+            Self::Offer { .. }
+                | Self::Starting { .. }
+                | Self::Recording { .. }
+                | Self::Saved { .. }
         )
     }
 }
@@ -114,6 +123,8 @@ struct Inner {
     hide_at: Option<Instant>,
     /// What the window showed last (to keep a dragged indicator in place).
     shown: Option<bool>,
+    /// What the menu bar item shows.
+    menu: Option<crate::tray::CallItem>,
     styled: bool,
 }
 
@@ -135,6 +146,7 @@ impl Calls {
                 icons: HashMap::new(),
                 hide_at: None,
                 shown: None,
+                menu: None,
                 styled: false,
             }),
         }
@@ -376,7 +388,6 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
             inner.recording = Some(rec);
             present(app, &mut inner);
             drop(inner);
-            crate::tray::set_call_recording(app, Some(call_app.short_name));
             let _ = app.emit("library-changed", serde_json::json!({ "id": null }));
         }
         Err(e) => {
@@ -386,6 +397,30 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp) {
             fail(e, permission);
         }
     }
+}
+
+/// Marks the call as recorded, shows "Starting" and starts the capture on
+/// another thread (permission dialogs may wait for the user).
+fn begin_recording(
+    app: &AppHandle,
+    mut inner: std::sync::MutexGuard<'_, Inner>,
+    call_app: &'static CallApp,
+) {
+    if inner.detector.record(call_app.id).is_none() {
+        if matches!(inner.ui, CallUi::Prompt { .. } | CallUi::Offer { .. }) {
+            inner.ui = CallUi::Hidden;
+            present(app, &mut inner);
+        }
+        return;
+    }
+    let view = app_view(&mut inner, call_app);
+    inner.ui = CallUi::Starting { app: view };
+    present(app, &mut inner);
+    return_focus(app, &inner);
+    sync_menu(app, &mut inner);
+    drop(inner);
+    let handle = app.clone();
+    std::thread::spawn(move || start_recording(&handle, call_app));
 }
 
 /// Stops the current recording (call ended, Stop pressed, or an error).
@@ -411,7 +446,6 @@ fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
         present(app, &mut inner);
         (rec, call_app)
     };
-    crate::tray::set_call_recording(app, None);
     match rec.stop(reason) {
         Ok(dir) => {
             tracing::info!(app = call_app.id, dir = %dir.display(), reason, "call recording stopped")
@@ -462,8 +496,18 @@ fn tick(app: &AppHandle, tick_no: u64) {
                 present(app, &mut inner);
             }
             Action::HidePrompt(id) => {
-                if matches!(&inner.ui, CallUi::Prompt { app, .. } if app.id == id) {
+                if matches!(&inner.ui, CallUi::Prompt { app, .. } | CallUi::Offer { app } if app.id == id)
+                {
                     inner.ui = CallUi::Hidden;
+                    present(app, &mut inner);
+                }
+            }
+            Action::Collapse(id) => {
+                if matches!(&inner.ui, CallUi::Prompt { app, .. } if app.id == id)
+                    && let Some(call_app) = apps::app_by_id(id)
+                {
+                    let view = app_view(&mut inner, call_app);
+                    inner.ui = CallUi::Offer { app: view };
                     present(app, &mut inner);
                 }
             }
@@ -500,6 +544,7 @@ fn tick(app: &AppHandle, tick_no: u64) {
         inner.ui = CallUi::Hidden;
         present(app, &mut inner);
     }
+    sync_menu(app, &mut inner);
     drop(inner);
 
     if stop {
@@ -565,7 +610,7 @@ pub enum Answer {
 pub fn call_respond(app: AppHandle, answer: Answer) {
     let calls = app.state::<Calls>();
     let mut inner = calls.lock();
-    let CallUi::Prompt { app: view, .. } = &inner.ui else {
+    let (CallUi::Prompt { app: view, .. } | CallUi::Offer { app: view }) = &inner.ui else {
         return;
     };
     let id = view.id;
@@ -574,18 +619,7 @@ pub fn call_respond(app: AppHandle, answer: Answer) {
     };
     match answer {
         Answer::Record => {
-            if inner.detector.record(id).is_none() {
-                inner.ui = CallUi::Hidden;
-                present(&app, &mut inner);
-                return;
-            }
-            let view = app_view(&mut inner, call_app);
-            inner.ui = CallUi::Starting { app: view };
-            present(&app, &mut inner);
-            return_focus(&app, &inner);
-            drop(inner);
-            let handle = app.clone();
-            std::thread::spawn(move || start_recording(&handle, call_app));
+            begin_recording(&app, inner, call_app);
         }
         Answer::NotNow | Answer::DontAsk => {
             inner.detector.dismiss(id);
@@ -607,7 +641,23 @@ pub fn call_respond(app: AppHandle, answer: Answer) {
     }
 }
 
-/// Stop in the recording indicator or the menu bar menu.
+/// Record in Settings → Calls (for a call in progress).
+#[tauri::command(async)]
+pub fn call_record(app: AppHandle, id: String) -> Result<(), String> {
+    let call_app = apps::app_by_id(&id).ok_or_else(|| format!("Unknown app {id}"))?;
+    let calls = app.state::<Calls>();
+    let inner = calls.lock();
+    if inner.detector.call_in_progress() != Some(call_app.id) {
+        return Err(format!(
+            "There is no {} call to record.",
+            call_app.short_name
+        ));
+    }
+    begin_recording(&app, inner, call_app);
+    Ok(())
+}
+
+/// Stop in the recording indicator.
 #[tauri::command(async)]
 pub fn call_stop(app: AppHandle) {
     std::thread::spawn(move || stop_recording(&app, "user", true));
@@ -739,8 +789,33 @@ pub fn calls_open_settings(kind: PermissionKind) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// For the menu bar menu.
-pub fn stop_from_menu(app: &AppHandle) {
+/// The call item in the menu bar menu: records the call in progress, or
+/// stops the recording.
+pub fn menu_action(app: &AppHandle) {
     let handle = app.clone();
-    std::thread::spawn(move || stop_recording(&handle, "user", true));
+    std::thread::spawn(move || {
+        let calls = handle.state::<Calls>();
+        let inner = calls.lock();
+        if inner.recording.is_some() {
+            drop(inner);
+            stop_recording(&handle, "user", true);
+        } else if let Some(call_app) = inner.detector.call_in_progress().and_then(apps::app_by_id) {
+            begin_recording(&handle, inner, call_app);
+        }
+    });
+}
+
+/// Keeps the menu bar item in step with what can be done.
+fn sync_menu(app: &AppHandle, inner: &mut Inner) {
+    let item = if let Some(id) = inner.recording_app {
+        crate::tray::CallItem::Stop(apps::app_by_id(id).map_or("Call", |a| a.short_name))
+    } else if let Some(a) = inner.detector.call_in_progress().and_then(apps::app_by_id) {
+        crate::tray::CallItem::Record(a.short_name)
+    } else {
+        crate::tray::CallItem::None
+    };
+    if inner.menu != Some(item) {
+        inner.menu = Some(item);
+        crate::tray::set_call_item(app, item);
+    }
 }

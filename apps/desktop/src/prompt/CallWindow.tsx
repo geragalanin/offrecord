@@ -37,7 +37,8 @@ function AppIcon({ app, size = 36 }: { app: CallAppView | null; size?: number })
         alt=""
         width={size}
         height={size}
-        className="shrink-0"
+        style={{ width: size, height: size }}
+        className="shrink-0 self-start object-contain"
         draggable={false}
       />
     );
@@ -268,6 +269,24 @@ export function CallWindow({ ui }: { ui: CallUi }) {
   switch (ui.mode) {
     case "prompt":
       return <Prompt key={ui.shown_at_ms} ui={ui} />;
+    case "offer":
+      return (
+        <Pill>
+          <AppIcon app={ui.app} size={20} />
+          <div data-tauri-drag-region className="min-w-0 flex-1 truncate text-[12px] font-medium">
+            {ui.app.short_name} {ui.app.call_noun}
+          </div>
+          <button
+            type="button"
+            onClick={() => void callsApi.respond("record")}
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-fg hover:opacity-90"
+          >
+            <span className="h-2 w-2 rounded-full bg-record" />
+            Record
+          </button>
+          <CloseButton label="Not now" onClick={() => void callsApi.respond("not_now")} />
+        </Pill>
+      );
     case "starting":
       return (
         <Pill>

@@ -17,8 +17,8 @@ pub const BACKGROUND_ARG: &str = "--background";
 /// Menu items whose state changes at runtime.
 pub struct TrayItems {
     status: MenuItem<Wry>,
-    /// Stops a call recorded from a desktop app (see `calls.rs`).
-    stop_call: MenuItem<Wry>,
+    /// Records or stops a call in a desktop app (see `calls.rs`).
+    call: MenuItem<Wry>,
     login: CheckMenuItem<Wry>,
     recording: Mutex<bool>,
 }
@@ -56,7 +56,7 @@ fn open_and_emit(app: &AppHandle, action: &'static str) {
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Not recording", false, None::<&str>)?;
-    let stop_call = MenuItem::with_id(app, "stop-call", "Stop Recording", false, None::<&str>)?;
+    let call = MenuItem::with_id(app, "call", "Record Call", false, None::<&str>)?;
     let login_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let login = CheckMenuItem::with_id(
         app,
@@ -71,7 +71,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         &[
             &MenuItem::with_id(app, "open", "Open Offrecord", true, None::<&str>)?,
             &status,
-            &stop_call,
+            &call,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "import", "Import Recordings…", true, None::<&str>)?,
             &MenuItem::with_id(app, "usage", "Usage and Costs", true, None::<&str>)?,
@@ -110,7 +110,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                         .set_checked(manager.is_enabled().unwrap_or(false));
                 }
             }
-            "stop-call" => crate::calls::stop_from_menu(app),
+            "call" => crate::calls::menu_action(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -118,7 +118,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 
     app.manage(TrayItems {
         status,
-        stop_call,
+        call,
         login,
         recording: Mutex::new(false),
     });
@@ -158,14 +158,26 @@ pub fn set_recording(app: &AppHandle, recording: bool) {
     }
 }
 
-/// Enables "Stop Recording" while a call in a desktop app is recorded.
-pub fn set_call_recording(app: &AppHandle, app_name: Option<&str>) {
+/// What the call item of the menu offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallItem {
+    /// No call in a desktop app.
+    None,
+    /// A call is going on (app short name): "Record Teams Call".
+    Record(&'static str),
+    /// It is being recorded: "Stop Recording Teams Call".
+    Stop(&'static str),
+}
+
+pub fn set_call_item(app: &AppHandle, item: CallItem) {
     if let Some(items) = app.try_state::<TrayItems>() {
-        let _ = items.stop_call.set_enabled(app_name.is_some());
-        let _ = items.stop_call.set_text(match app_name {
-            Some(name) => format!("Stop Recording {name} Call"),
-            None => "Stop Recording".to_string(),
-        });
+        let (text, enabled) = match item {
+            CallItem::None => ("Record Call".to_string(), false),
+            CallItem::Record(name) => (format!("Record {name} Call"), true),
+            CallItem::Stop(name) => (format!("Stop Recording {name} Call"), true),
+        };
+        let _ = items.call.set_text(text);
+        let _ = items.call.set_enabled(enabled);
     }
 }
 

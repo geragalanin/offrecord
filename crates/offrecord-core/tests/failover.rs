@@ -176,3 +176,67 @@ async fn no_fallback_when_disabled() {
     let err = transcribe_meeting(&dir, &cfg, &ff).await.unwrap_err();
     assert!(err.to_string().contains("402"), "{err}");
 }
+
+#[tokio::test]
+async fn empty_notes_are_asked_for_again() {
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let notes = |title: &str, overview: &str| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "model": "gpt-6.2-sol",
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 30},
+            "choices": [{"finish_reason": "stop", "message": {"content": json!({
+                "title": title,
+                "overview": overview,
+                "notes_markdown": "",
+                "action_items": []
+            }).to_string()}}]
+        }))
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(notes("", ""))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(notes("Release planning", "They agreed to ship on Friday."))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    std::fs::create_dir_all(&dir).unwrap();
+    Meeting::new("Imported call", Source::Imported, Utc::now())
+        .save(&dir)
+        .unwrap();
+    offrecord_core::transcript::Transcript {
+        schema_version: offrecord_core::transcript::SCHEMA_VERSION,
+        language: None,
+        provider: "openai".into(),
+        model: "m".into(),
+        segments: vec![offrecord_core::transcript::Segment {
+            start_ms: 0,
+            end_ms: 2_000,
+            speaker: Some("s1".into()),
+            text: "We ship on Friday.".into(),
+            words: vec![],
+        }],
+    }
+    .save(&dir)
+    .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.summary.provider = Some("openai".into());
+    cfg.endpoints.insert("openai".into(), server.uri());
+    let (notes, usage) = summarize_meeting(&dir, &cfg, None).await.unwrap();
+    assert_eq!(notes.title, "Release planning");
+    // Both answers were paid for.
+    assert_eq!(usage.input_tokens, Some(2000));
+    assert_eq!(usage.output_tokens, Some(60));
+}

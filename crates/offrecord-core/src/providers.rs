@@ -164,7 +164,9 @@ pub fn spec(id: &str) -> Option<&'static ProviderSpec> {
 pub enum ResolveError {
     #[error("unknown provider `{0}`")]
     Unknown(String),
-    #[error("{0} does not transcribe audio; add an xAI, OpenAI or OpenRouter key for transcription")]
+    #[error(
+        "{0} does not transcribe audio; add an xAI, OpenAI or OpenRouter key for transcription"
+    )]
     NoStt(String),
     #[error("{0} has no language model for notes")]
     NoLlm(String),

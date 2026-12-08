@@ -64,6 +64,10 @@ pub fn stt_price_per_hour(provider: &str, model: &str) -> Option<f64> {
         ("xai", _) => Some(0.10),
         ("openai", "gpt-4o-transcribe-diarize" | "whisper-1" | "gpt-4o-transcribe") => Some(0.36),
         ("openai", "gpt-4o-mini-transcribe") => Some(0.18),
+        // OpenRouter's catalog lists these per second of audio.
+        ("openrouter", "elevenlabs/scribe-v2") => Some(0.22),
+        ("openrouter", "deepgram/nova-3") => Some(0.258),
+        ("openrouter", "nvidia/nemotron-3.5-transcribe") => Some(0.06),
         _ => None,
     }
 }
@@ -78,6 +82,22 @@ pub struct TokenUsage {
     pub cache_write: u64,
     /// Cost the provider reported itself (OpenRouter).
     pub reported_cost_usd: Option<f64>,
+}
+
+impl TokenUsage {
+    /// Two requests' usage together.
+    pub fn plus(&self, other: &TokenUsage) -> TokenUsage {
+        TokenUsage {
+            input: self.input + other.input,
+            output: self.output + other.output,
+            cache_read: self.cache_read + other.cache_read,
+            cache_write: self.cache_write + other.cache_write,
+            reported_cost_usd: match (self.reported_cost_usd, other.reported_cost_usd) {
+                (None, None) => None,
+                (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+            },
+        }
+    }
 }
 
 /// Estimated cost of one request, or `None` when the model's price is unknown.
@@ -128,5 +148,26 @@ mod tests {
         let c = stt_cost("xai", "grok-voice-transcribe-2.0", 1_800_000).unwrap();
         assert!((c - 0.05).abs() < 1e-9);
         assert!(stt_cost("other", "x", 1).is_none());
+        let c = stt_cost("openrouter", "elevenlabs/scribe-v2", 3_600_000).unwrap();
+        assert!((c - 0.22).abs() < 1e-9);
+    }
+
+    #[test]
+    fn usage_adds_up() {
+        let a = TokenUsage {
+            input: 10,
+            output: 2,
+            cache_read: 0,
+            cache_write: 100,
+            reported_cost_usd: None,
+        };
+        let b = TokenUsage {
+            reported_cost_usd: Some(0.5),
+            ..a
+        };
+        let sum = a.plus(&b);
+        assert_eq!((sum.input, sum.output, sum.cache_write), (20, 4, 200));
+        assert_eq!(sum.reported_cost_usd, Some(0.5));
+        assert_eq!(a.plus(&a).reported_cost_usd, None);
     }
 }

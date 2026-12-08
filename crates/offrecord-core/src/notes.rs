@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::index::SUMMARY_MD;
 use crate::llm::{JsonRequest, LlmClient, LlmError};
 use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
-use crate::pricing;
+use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, llm_candidates};
 use crate::templates::{self, DEFAULT_TEMPLATE, Template};
 use crate::transcript::{Transcript, format_timestamp, speaker_name};
@@ -69,6 +69,16 @@ pub struct Notes {
     pub overview: String,
     pub notes_markdown: String,
     pub action_items: Vec<ActionItem>,
+}
+
+impl Notes {
+    /// Nothing written (a model's empty answer).
+    pub fn is_empty(&self) -> bool {
+        self.title.trim().is_empty()
+            && self.overview.trim().is_empty()
+            && self.notes_markdown.trim().is_empty()
+            && self.action_items.is_empty()
+    }
 }
 
 const SYSTEM: &str = "You write meeting notes for Offrecord, a meeting recorder.\n\
@@ -269,10 +279,21 @@ async fn run(
             let key = secrets::get_api_key(resolved.provider.id)
                 .map_err(|e| NotesError::Secrets(e.to_string()))?;
             let client = LlmClient::new(&resolved, key)?;
-            let resp = client.complete_json(&req).await?;
-            let notes: Notes =
-                serde_json::from_value(resp.value).map_err(|e| NotesError::Shape(e.to_string()))?;
-            Ok::<_, NotesError>((notes, resp.model, resp.usage))
+            // Models now and then answer with every field empty: ask again
+            // once, then let the next provider try. Both answers are paid
+            // for, so both count.
+            let mut spent = TokenUsage::default();
+            for attempt in 1..=2 {
+                let resp = client.complete_json(&req).await?;
+                spent = spent.plus(&resp.usage);
+                let notes: Notes = serde_json::from_value(resp.value)
+                    .map_err(|e| NotesError::Shape(e.to_string()))?;
+                if !notes.is_empty() {
+                    return Ok::<_, NotesError>((notes, resp.model, spent));
+                }
+                tracing::warn!(attempt, "the model returned empty notes");
+            }
+            Err(NotesError::Shape("the model returned empty notes".into()))
         };
         match run.await {
             Ok(r) => {
@@ -342,6 +363,22 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_notes_are_recognized() {
+        let empty = Notes {
+            title: " ".into(),
+            overview: String::new(),
+            notes_markdown: String::new(),
+            action_items: vec![],
+        };
+        assert!(empty.is_empty());
+        let titled = Notes {
+            title: "Weekly sync".into(),
+            ..empty
+        };
+        assert!(!titled.is_empty());
+    }
 
     #[test]
     fn renders_summary_markdown() {

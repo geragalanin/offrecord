@@ -47,6 +47,7 @@ import {
   formatUsd,
   initials,
   parseTimestamp,
+  sourceLabel,
   speakerColor,
 } from "../lib/format";
 import type { Router } from "../lib/route";
@@ -765,7 +766,7 @@ export function MeetingView({
                   {participants.length}
                 </span>
               ) : null}
-              <Badge>{meeting.source === "imported" ? "Imported" : "Google Meet"}</Badge>
+              <Badge>{sourceLabel(meeting.source, meeting.platform ?? null)}</Badge>
               {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
               <CostBadge usage={meeting.usage} />
               {meeting.recording && meeting.recording.mic_captured === false ? (

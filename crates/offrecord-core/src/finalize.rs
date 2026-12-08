@@ -31,18 +31,42 @@ pub enum FinalizeError {
     Io(#[from] std::io::Error),
 }
 
-/// Title used when the meeting page did not provide a meaningful one.
+/// Title used when a Google Meet page did not provide a meaningful one.
 pub const DEFAULT_MEET_TITLE: &str = "Google Meet call";
 
+/// Title used when the call page did not provide a meaningful one.
+pub fn default_title(platform: &str) -> &'static str {
+    match platform {
+        "google-meet" => DEFAULT_MEET_TITLE,
+        "microsoft-teams" => "Microsoft Teams call",
+        _ => "Browser recording",
+    }
+}
+
+const SEPARATORS: [char; 6] = [' ', '-', '–', '—', ':', '|'];
+
+/// Removes a leading app name ("Meet – Weekly sync") but not a word that
+/// merely starts with it ("Meeting notes").
+fn strip_app_prefix<'a>(t: &'a str, app: &str) -> &'a str {
+    match t.strip_prefix(app) {
+        Some(rest) if rest.is_empty() || rest.starts_with(SEPARATORS) => {
+            rest.trim_start_matches(SEPARATORS).trim()
+        }
+        _ => t,
+    }
+}
+
 /// Picks a folder/meeting title from what the page reported.
-pub fn title_from_page(title: Option<&str>, meeting_code: Option<&str>) -> String {
+pub fn title_from_page(platform: &str, title: Option<&str>, meeting_code: Option<&str>) -> String {
+    let fallback = || default_title(platform).to_string();
     let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) else {
-        return DEFAULT_MEET_TITLE.to_string();
+        return fallback();
     };
-    let stripped = t
-        .trim_start_matches("Meet")
-        .trim_start_matches([' ', '-', '–', '—', ':'])
+    let t = t
+        .trim_end_matches("Microsoft Teams")
+        .trim_end_matches(SEPARATORS)
         .trim();
+    let stripped = strip_app_prefix(t, "Meet");
     let looks_like_code = |s: &str| {
         let parts: Vec<&str> = s.split('-').collect();
         parts.len() == 3
@@ -54,9 +78,9 @@ pub fn title_from_page(title: Option<&str>, meeting_code: Option<&str>) -> Strin
     if stripped.is_empty()
         || looks_like_code(stripped)
         || meeting_code.is_some_and(|c| c == stripped)
-        || t.eq_ignore_ascii_case("Google Meet")
+        || stripped.eq_ignore_ascii_case("Google Meet")
     {
-        DEFAULT_MEET_TITLE.to_string()
+        fallback()
     } else {
         stripped.to_string()
     }
@@ -322,7 +346,11 @@ fn build(
 
     // 6. meeting.json.
     let started_at = ms_to_datetime(info.started_at_ms);
-    let title = title_from_page(info.title.as_deref(), info.meeting_code.as_deref());
+    let title = title_from_page(
+        &info.platform,
+        info.title.as_deref(),
+        info.meeting_code.as_deref(),
+    );
     let mut meeting = Meeting::new(title.clone(), Source::Recorded, started_at);
     meeting.id = session.id.clone();
     meeting.platform = Some(info.platform.clone());
@@ -373,19 +401,27 @@ mod tests {
 
     #[test]
     fn page_titles() {
-        assert_eq!(title_from_page(None, None), DEFAULT_MEET_TITLE);
+        let meet = |t: Option<&str>, code: Option<&str>| title_from_page("google-meet", t, code);
+        assert_eq!(meet(None, None), DEFAULT_MEET_TITLE);
+        assert_eq!(meet(Some("Meet - abc-defg-hij"), None), DEFAULT_MEET_TITLE);
         assert_eq!(
-            title_from_page(Some("Meet - abc-defg-hij"), None),
+            meet(Some("abc-defg-hij"), Some("abc-defg-hij")),
             DEFAULT_MEET_TITLE
         );
+        assert_eq!(meet(Some("Meet – Weekly sync"), None), "Weekly sync");
+        assert_eq!(meet(Some("Meeting notes"), None), "Meeting notes");
+        assert_eq!(meet(Some("Планёрка"), None), "Планёрка");
+
+        let teams = |t: Option<&str>| title_from_page("microsoft-teams", t, None);
+        assert_eq!(teams(None), "Microsoft Teams call");
+        assert_eq!(teams(Some("Microsoft Teams")), "Microsoft Teams call");
         assert_eq!(
-            title_from_page(Some("abc-defg-hij"), Some("abc-defg-hij")),
-            DEFAULT_MEET_TITLE
+            teams(Some("Design review | Microsoft Teams")),
+            "Design review"
         );
         assert_eq!(
-            title_from_page(Some("Meet – Weekly sync"), None),
-            "Weekly sync"
+            title_from_page("browser-tab", None, None),
+            "Browser recording"
         );
-        assert_eq!(title_from_page(Some("Планёрка"), None), "Планёрка");
     }
 }

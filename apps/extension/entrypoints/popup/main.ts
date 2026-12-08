@@ -10,6 +10,7 @@ import {
   type StartResult,
   type StateReply,
 } from "@/lib/messages";
+import { platformForUrl } from "@/lib/platforms";
 
 const app = document.getElementById("app") as HTMLElement;
 
@@ -79,7 +80,7 @@ async function start(): Promise<void> {
 }
 
 function startCard(): HTMLElement {
-  const isMeet = tab?.url?.startsWith("https://meet.google.com/") ?? false;
+  const platform = platformForUrl(tab?.url);
   const segment = (mode: RecordOptions["mode"], label: string) =>
     h(
       "button",
@@ -100,7 +101,7 @@ function startCard(): HTMLElement {
     h(
       "div",
       { class: "muted" },
-      isMeet ? "Record this Google Meet call." : "Record the audio and video of this tab.",
+      platform ? `Record this ${platform.name} call.` : "Record the audio and video of this tab.",
     ),
     h(
       "div",
@@ -120,6 +121,15 @@ function startCard(): HTMLElement {
       }),
       "Include my microphone",
     ),
+    options.mic
+      ? h(
+          "div",
+          { class: "hint" },
+          platform
+            ? `Recorded only while you're unmuted in ${platform.short}.`
+            : "Recorded the whole time: Offrecord can't see this site's mute button.",
+        )
+      : null,
     h(
       "label",
       { class: "field" },

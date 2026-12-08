@@ -2,20 +2,21 @@ import { HOST_NAME, HOST_NAME_DEV, type HostMessage, type StopReason } from "@of
 import { newSessionId } from "@/lib/ids";
 import {
   type BackgroundRequest,
+  type CallState,
   DEFAULT_OPTIONS,
   type HostStatus,
-  type MeetState,
   type OffscreenCommand,
   type OffscreenEvent,
   type RecorderState,
   type RecordOptions,
   type StartResult,
 } from "@/lib/messages";
+import { CALL_PAGE_MATCHES, platformForUrl } from "@/lib/platforms";
 
 const HOST = import.meta.env.MODE === "development" ? HOST_NAME_DEV : HOST_NAME;
 const STATE_KEY = "recorder";
 const OPTIONS_KEY = "options";
-const MEET_PREFIX = "meet:";
+const CALL_PREFIX = "call:";
 const MIN_FREE_BYTES = 1024 * 1024 * 1024;
 
 export default defineBackground(() => {
@@ -33,7 +34,7 @@ export default defineBackground(() => {
     await browser.storage.session.set({ [STATE_KEY]: state });
     const message = { type: "state", state };
     browser.runtime.sendMessage(message).catch(() => {});
-    const tabs = await browser.tabs.query({ url: "https://meet.google.com/*" });
+    const tabs = await browser.tabs.query({ url: CALL_PAGE_MATCHES });
     for (const tab of tabs) {
       if (tab.id !== undefined) browser.tabs.sendMessage(tab.id, message).catch(() => {});
     }
@@ -151,11 +152,15 @@ export default defineBackground(() => {
     }
 
     const tab = await browser.tabs.get(tabId);
-    const stored = await browser.storage.session.get(`${MEET_PREFIX}${tabId}`);
-    const isMeet = tab.url?.startsWith("https://meet.google.com/") ?? false;
-    const meeting: MeetState = (stored[`${MEET_PREFIX}${tabId}`] as MeetState | undefined) ?? {
+    const stored = await browser.storage.session.get(`${CALL_PREFIX}${tabId}`);
+    const platform = platformForUrl(tab.url);
+    // Call pages report the mute state; until they do, the microphone stays
+    // out. Other tabs have no mute button to follow, so the microphone is
+    // recorded the whole time (the popup says so).
+    const meeting: CallState = (stored[`${CALL_PREFIX}${tabId}`] as CallState | undefined) ?? {
+      platform: platform?.id ?? "browser-tab",
       inCall: true,
-      muted: null,
+      muted: platform ? null : false,
       title: tab.title ?? null,
       code: null,
       url: tab.url ?? "",
@@ -176,7 +181,7 @@ export default defineBackground(() => {
         streamId,
         options,
         meeting,
-        platform: isMeet ? "google-meet" : "browser-tab",
+        platform: meeting.platform,
         hostName: HOST,
         client,
       });
@@ -230,12 +235,12 @@ export default defineBackground(() => {
     }
   }
 
-  async function onMeetState(tabId: number, meet: MeetState): Promise<void> {
-    await browser.storage.session.set({ [`${MEET_PREFIX}${tabId}`]: meet });
+  async function onCallState(tabId: number, call: CallState): Promise<void> {
+    await browser.storage.session.set({ [`${CALL_PREFIX}${tabId}`]: call });
     const state = await getState();
     if (state.tabId !== tabId || state.status !== "recording") return;
-    await toOffscreen({ target: "offscreen", type: "mute", muted: meet.muted }).catch(() => {});
-    if (meet.inCall) sawInCall = true;
+    await toOffscreen({ target: "offscreen", type: "mute", muted: call.muted }).catch(() => {});
+    if (call.inCall) sawInCall = true;
     else if (sawInCall) await stop("call-ended");
   }
 
@@ -275,8 +280,8 @@ export default defineBackground(() => {
       }
       case "stop":
         return respond(stop(msg.reason));
-      case "meet-state":
-        if (tabId !== undefined) void onMeetState(tabId, msg.state);
+      case "call-state":
+        if (tabId !== undefined) void onCallState(tabId, msg.state);
         return;
       case "hint":
         void getState().then((state) => {
@@ -331,7 +336,7 @@ export default defineBackground(() => {
   });
 
   browser.tabs.onRemoved.addListener(async (tabId) => {
-    await browser.storage.session.remove(`${MEET_PREFIX}${tabId}`);
+    await browser.storage.session.remove(`${CALL_PREFIX}${tabId}`);
     const state = await getState();
     if (state.tabId === tabId) await stop("tab-closed");
   });

@@ -10,7 +10,7 @@ model provider, using the user's own API keys.
 | Component | Tech | Responsibility |
 | --- | --- | --- |
 | Desktop app (`apps/desktop`) | Tauri v2, Rust + React 19 | Library UI, settings, onboarding, finalization and processing pipeline, installs helper binaries |
-| Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button in Meet, tab + microphone capture, speaker hints, streams chunks to the host |
+| Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button on Meet and Teams pages, tab + microphone capture, speaker hints, streams chunks to the host |
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
 | Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, library scan/import, SQLite index, ffmpeg, providers, attribution, templates |
 | MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Read-only stdio MCP server over the index and library files |
@@ -27,7 +27,8 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
 
 ```
 <app data>/                    macOS: ~/Library/Application Support/Offrecord
-  config.json                  library path, provider/model choices, theme (no secrets)
+  config.json                  library path, provider/model choices, theme, budget (no secrets)
+  usage.jsonl                  one line per billed AI request (see "Usage and costs")
   index.db                     SQLite index (WAL, FTS5) — rebuildable cache
   staging/<id>/                recordings in progress, written by offrecord-host
   bin/                         stable copies of offrecord-host and offrecord-mcp
@@ -52,7 +53,7 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
       tracks/mic.opus       recorded meetings only: the user's microphone
       tracks/remote.opus    recorded meetings only: the meeting tab audio
       timeline.jsonl        recording clock, pauses, gaps, mute changes
-      speaker-hints.jsonl   participants and active speaker from the Meet page
+      speaker-hints.jsonl   participants and active speaker from the call page
       raw/stt-<provider>.json
       transcript.json       canonical transcript (segments, speakers, words)
       transcript.md         human-readable transcript
@@ -67,15 +68,23 @@ Rules:
   recording, the app afterwards), always via write-to-temp + rename.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
 
-## Recording flow (Google Meet)
+## Recording flow (calls in Chrome)
 
-1. The content script adds a **Record** button to Meet; a confirmation popover
+Call pages are read by small adapters in `apps/extension/lib/platforms/`
+(Google Meet, Microsoft Teams on teams.microsoft.com, teams.live.com and
+teams.cloud.microsoft). Each reports whether a call is active, the mute state,
+the title and participants, and returns `null` when unsure. Any other tab can be
+recorded from the toolbar popup; it has no mute button to follow, so the
+microphone is recorded the whole time and the popup says so.
+
+1. The content script adds a **Record** button to the call page; a confirmation popover
    picks video+audio or audio only, microphone and language. The toolbar popup and
    a keyboard shortcut start recording too (Chrome requires the extension to be
    invoked before `tabCapture` is allowed).
 2. An offscreen document builds one audio graph: tab audio goes back to the
    speakers and to the right channel; the microphone goes through a mute gate
-   (silent while the user is muted in Meet) to the left channel. One
+   (silent while the user is muted in the call, or while the mute state is
+   unknown) to the left channel. One
    `MediaRecorder` records the tab video plus this stereo audio, in 1-second chunks.
 3. Chunks travel over native messaging to `offrecord-host` with a versioned
    protocol (`hello`, `chunk`, `ack`, `stop`). The host appends them to segment
@@ -95,11 +104,11 @@ declare capabilities (diarization, word timestamps, upload and duration limits).
 - **Mixed + diarization** (e.g. xAI): one mono file, diarized speakers, then
   attribution.
 - **Split tracks** (providers without diarization): the mic track is "Me", the
-  remote track is everyone else, named with Meet speaker hints.
+  remote track is everyone else, named with the call page's speaker hints.
 
 Attribution compares microphone and remote loudness per segment to find the
 user ("Me", or "Room 1..n" when several voices share the microphone), then names
-remaining speakers by overlap with Meet's active-speaker hints. Raw provider
+remaining speakers by overlap with the call page's speaker hints. Raw provider
 responses are kept so attribution can be re-run without paying again.
 
 ## Choosing providers
@@ -123,6 +132,24 @@ work and the failed attempts are recorded in `meeting.json`.
 Templates are Markdown files with front matter. Two clients cover all providers:
 Anthropic Messages and OpenAI-compatible Chat Completions (OpenAI, xAI, Gemini,
 OpenRouter, Ollama, LM Studio).
+
+## Usage and costs
+
+Every successful transcription or notes request becomes a `UsageRecord`
+(`offrecord_core::usage`): provider, model, audio length or token counts, and a
+cost. Costs are estimated from a dated price table (`offrecord_core::pricing`);
+OpenRouter reports the real cost, which is used instead. Records are stored in
+the meeting's `meeting.json` and appended to `<app data>/usage.jsonl`, so the
+history survives deleting meetings. The **Usage and costs** screen aggregates
+them by period, provider and meeting. An optional monthly budget pauses
+automatic transcription and notes once reached; manual runs still work.
+
+## Menu bar
+
+The app keeps running in the menu bar. Closing the window hides it and removes
+the Dock icon (macOS accessory activation policy); the menu bar icon reopens it,
+shows whether a recording is in progress and links to import, usage and
+settings. "Open at login" starts it hidden (`--background`).
 
 ## MCP
 

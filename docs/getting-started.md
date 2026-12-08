@@ -62,16 +62,31 @@ Works in Chrome, Arc, Brave, Edge and other Chromium browsers.
 
 ## 5. Record a call
 
-In a Google Meet call, click the Offrecord icon in the toolbar (or press
-<kbd>⌥⇧R</kbd>), check the options and press **Start recording**. Chrome
-requires that one click on the icon per tab; after it, the **Record** button
-on the Meet page works too.
+In a Google Meet or Microsoft Teams call in Chrome, click the Offrecord icon in
+the toolbar (or press <kbd>⌥⇧R</kbd>), check the options and press **Start
+recording**. Chrome requires that one click on the icon per tab; after it, the
+**Record** button on the call page works too. Teams works on
+teams.microsoft.com, teams.live.com and teams.cloud.microsoft; any other tab
+can be recorded from the icon.
 
-- Your microphone is recorded only while you are unmuted in Meet.
+- Your microphone is recorded only while you are unmuted in Meet or Teams.
 - Recording stops when you press Stop or leave the call.
 - The recording appears in Offrecord, then gets transcribed and summarized
   automatically (you can turn that off in Settings).
 
-## 6. Use your meetings in AI agents
+## 6. Keep it running in the menu bar
+
+Closing the window keeps Offrecord in the menu bar (no Dock icon), ready to
+process the next recording. Use its menu to reopen the window, import files,
+see usage and costs, or quit. **Open at login** is on by default.
+
+## 7. Watch what you spend
+
+**Usage and costs** in the sidebar shows what transcription and notes cost per
+service, per meeting and per period. Prices are estimates from Offrecord's
+price table; your provider's bill is the final word. Set a monthly budget to
+pause automatic processing once it is reached.
+
+## 8. Use your meetings in AI agents
 
 See [mcp.md](mcp.md) to connect Claude Code, Claude Desktop, Cursor or Codex.

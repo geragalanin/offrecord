@@ -173,3 +173,10 @@ select {
 a {
   color: inherit;
 }
+
+.hint {
+  margin-top: -6px;
+  padding-left: 22px;
+  color: var(--or-fg-muted);
+  font-size: 12px;
+}

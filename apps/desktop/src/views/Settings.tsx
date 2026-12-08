@@ -716,8 +716,9 @@ export function ExtensionGuide({ info }: { info: AppInfo }) {
         the microphone there so your own voice is recorded.
       </Step>
       <Step n={5} title="Record a call">
-        In a Google Meet call, click the Offrecord icon (or press ⌥⇧R) and press Start recording.
-        After the first click, the Record button on the Meet page works too.
+        In a Google Meet or Microsoft Teams call in Chrome, click the Offrecord icon (or press ⌥⇧R)
+        and press Start recording. After the first click, the Record button on the call page works
+        too. Any other tab can be recorded from the icon.
       </Step>
     </ol>
   );
@@ -727,7 +728,7 @@ function Extension({ info }: { info: AppInfo }) {
   return (
     <Section
       title="Chrome extension"
-      description="The extension records the Meet tab and your microphone and hands everything to this app. No bot joins your calls."
+      description="The extension records the call tab and your microphone and hands everything to this app. No bot joins your calls."
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Badge className={clsx(info.host_installed && "text-success")}>

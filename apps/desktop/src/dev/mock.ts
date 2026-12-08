@@ -29,7 +29,7 @@ const cards: MeetingCard[] = [
     started_at: iso(5 * H),
     duration_ms: 62 * 60_000,
     source: "recorded",
-    platform: "google-meet",
+    platform: "microsoft-teams",
     media_kind: "video",
     thumbnail: null,
     transcribe: "running",

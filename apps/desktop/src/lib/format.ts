@@ -107,6 +107,18 @@ export const LANGUAGES: [code: string, label: string][] = [
   ["hi", "Hindi"],
 ];
 
+const PLATFORM_LABELS: Record<string, string> = {
+  "google-meet": "Google Meet",
+  "microsoft-teams": "Microsoft Teams",
+  "browser-tab": "Browser tab",
+};
+
+/** Where a recording came from: `Google Meet`, `Microsoft Teams`, `Imported`. */
+export function sourceLabel(source: "recorded" | "imported", platform: string | null): string {
+  if (source === "imported") return "Imported";
+  return (platform && PLATFORM_LABELS[platform]) || "Recorded";
+}
+
 /** `$0.42`, `$12.30`, `<$0.01`, `$0` */
 export function formatUsd(usd: number): string {
   if (usd === 0) return "$0";

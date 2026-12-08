@@ -10,8 +10,13 @@ export interface RecordOptions {
 
 export const DEFAULT_OPTIONS: RecordOptions = { mode: "video", mic: true, language: null };
 
-/** What the content script knows about the Meet page. */
-export interface MeetState {
+/** Web call apps with a page reader (see lib/platforms). */
+export type PlatformId = "google-meet" | "microsoft-teams";
+
+/** What the content script knows about the call page. */
+export interface CallState {
+  /** `browser-tab` for any other tab, which has no page reader. */
+  platform: PlatformId | "browser-tab";
   inCall: boolean;
   /** `null` when the mute state cannot be read. */
   muted: boolean | null;
@@ -55,7 +60,7 @@ export type BackgroundRequest =
   | { type: "host-status" }
   | { type: "start"; tabId?: number; options: RecordOptions }
   | { type: "stop"; reason: StopReason }
-  | { type: "meet-state"; state: MeetState }
+  | { type: "call-state"; state: CallState }
   | { type: "hint"; event: HintEvent }
   | { type: "open-setup" };
 
@@ -71,7 +76,7 @@ export type OffscreenCommand =
       sessionId: string;
       streamId: string;
       options: RecordOptions;
-      meeting: MeetState | null;
+      meeting: CallState | null;
       platform: string;
       hostName: string;
       client: string;

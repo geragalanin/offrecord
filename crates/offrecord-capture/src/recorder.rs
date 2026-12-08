@@ -814,12 +814,10 @@ mod tests {
         assert!(timeline.contains(r#""reason":"call_ended""#));
     }
 
-    /// Records two seconds of video (a frame that changes once) with audio,
-    /// then finalizes it into `video.mp4` with a thumbnail and both tracks.
-    #[cfg(unix)]
     /// The first H.264 encoder that encodes on this machine. GitHub's Intel
     /// macOS runners are virtual machines without video encoding hardware:
     /// ffmpeg lists `h264_videotoolbox` there but can't open it.
+    #[cfg(unix)]
     fn working_h264_encoder(ff: &Ffmpeg) -> Option<&'static str> {
         ["h264_videotoolbox", "libx264", "libopenh264", "h264_mf"]
             .into_iter()
@@ -840,6 +838,9 @@ mod tests {
             })
     }
 
+    /// Records two seconds of video (a frame that changes once) with audio,
+    /// then finalizes it into `video.mp4` with a thumbnail and both tracks.
+    #[cfg(unix)]
     #[test]
     fn records_video_and_finalizes() {
         let Ok(ff) = Ffmpeg::locate() else {

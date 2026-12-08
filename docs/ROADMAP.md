@@ -8,7 +8,8 @@
 - Native messaging host with crash-safe chunked writes.
 - Library folder chosen by the user (changeable in Settings); recorded and
   imported meetings side by side; import of any audio/video file.
-- Transcription with speaker separation: xAI and OpenAI.
+- Transcription with speaker separation: xAI, OpenAI and OpenRouter (ElevenLabs
+  Scribe, Deepgram Nova, NVIDIA Nemotron); long recordings in parallel parts.
 - AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama.
 - Full-text search across transcripts.
 - MCP server for AI agents.

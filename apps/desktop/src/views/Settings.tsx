@@ -454,7 +454,10 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
       <div className="mb-4">
         <Chain items={info.stt_chain} error={info.stt_error} />
       </div>
-      <Field label="Provider" hint="Auto picks xAI, then OpenAI, from the keys you added.">
+      <Field
+        label="Provider"
+        hint="Auto picks xAI, then OpenAI, then OpenRouter, from the keys you added. For long calls with several speakers OpenRouter is the fastest; OpenAI takes about a third of the call's length."
+      >
         <Select
           ariaLabel="Transcription provider"
           value={t.provider ?? ""}

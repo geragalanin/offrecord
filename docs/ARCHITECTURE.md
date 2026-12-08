@@ -222,8 +222,12 @@ paying again.
 ### Long recordings
 
 Providers limit one request by size and some by length (OpenAI's gpt-4o
-transcription models take at most 1400 s; `Capabilities::max_duration_ms`).
-Audio over either limit is sent in parts (`offrecord_core::audio`):
+transcription models take at most 1400 s; OpenRouter's upstreams give up after
+60 s of work, so parts there are 10 minutes at most;
+`Capabilities::max_duration_ms`). Audio over either limit is sent in parts
+(`offrecord_core::audio`), up to four at a time (`PARALLEL_PARTS`): OpenAI's
+speaker-labeling model answers in about a third of the audio's length, so an
+hour in three parts takes as long as one part.
 
 - The number of parts leaves room for the overlap and for moving the cuts.
 - Each cut moves to the quietest half second within reach (30 s at most, and
@@ -232,16 +236,19 @@ Audio over either limit is sent in parts (`offrecord_core::audio`):
   re-encoded). Stream copy would start a part up to an Ogg page early and
   shift every timestamp in it.
 - Each part runs 60 s (`OVERLAP_MS`) into the next one.
-- A part the provider still turns down as too long or too large (HTTP 413, or
-  a 400 about duration or size) is halved at a pause and retried, twice at
-  most, so limits we don't know about, or that change, still work.
+- A part the provider still turns down as too long or too large (HTTP 413, a
+  400 about duration or size, or a timeout: 408, 504, 524) is halved at a
+  pause and retried, twice at most, so limits we don't know about, or that
+  change, still work.
 
 Diarizing providers number speakers per request, so `offrecord_core::stitch`
 joins the parts: labels that talk at the same moments in an overlap (1.5 s or
 more) are one person, and the user is matched in every part by the microphone
 track (the same signal attribution uses), even when they say nothing where two
-parts meet. Without that, the user's voice in later parts would be named
-"Room 2, 3…". Someone else who is silent in every overlap may still come out
+parts meet: of the voices heard mostly on the microphone, the one that talks
+the most, plus scraps of it (a second the diarizer labeled apart). Without
+that, the user's voice in later parts would be named "Room 2, 3…". Someone
+else who is silent in every overlap may still come out
 as two speakers. Each part's text is kept up to where the next part starts;
 words an earlier part already has are trimmed by their timings when the
 provider gives them (xAI), otherwise a few repeated words are kept rather
@@ -263,8 +270,14 @@ provider transcribes and writes notes). For each step Offrecord builds an
 ordered list of candidates (`offrecord_core::providers`):
 
 - **Auto**: the best provider the user has a key for, then the rest
-  (transcription: xAI, OpenAI; notes: Anthropic, OpenAI, xAI, Gemini,
-  OpenRouter).
+  (transcription: xAI, OpenAI, OpenRouter; notes: Anthropic, OpenAI, xAI,
+  Gemini, OpenRouter).
+
+OpenRouter transcribes through its `/audio/transcriptions` endpoint (the
+OpenAI-style multipart form plus `diarize`), with models that label speakers:
+ElevenLabs Scribe v2 (default), Deepgram Nova-3, NVIDIA Nemotron 3.5. They
+answer in a fraction of real time, so it is the fast choice for long calls
+with speakers; OpenAI's speaker-labeling model is the slow one.
 - **Explicit** provider and model: tried first; the others follow unless the
   user turned fallback off.
 

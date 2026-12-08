@@ -18,7 +18,8 @@
 # (22.04): an AppImage runs where glibc is as new or newer. Environment for
 # `package`: TAURI_SIGNING_PRIVATE_KEY (contents or path) and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD, the updater key. Needs the packages in
-# docs/development.md ("Building from source") and minisign.
+# docs/development.md ("Prerequisites"); with minisign it also checks
+# the update signatures.
 set -euo pipefail
 
 phase="${1:-}"
@@ -100,8 +101,12 @@ package() {
   [[ -n "$info" ]] || fail "the .deb lacks the Chrome extension."
   rm -rf "$tmp"
 
-  verify_update "$appimage" "$version"
-  verify_update "$deb" "$version"
+  # The workflow checks every update signature again when it writes
+  # latest.json; Ubuntu 22.04 has no minisign package.
+  if command -v minisign >/dev/null; then
+    verify_update "$appimage" "$version"
+    verify_update "$deb" "$version"
+  fi
 
   rm -rf "$out"
   mkdir -p "$out"

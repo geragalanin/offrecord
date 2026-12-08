@@ -105,12 +105,6 @@ pub fn apps_in_call() -> Vec<&'static str> {
     ids
 }
 
-/// Call apps showing their "join meeting" screen (from window titles, which
-/// need the Screen Recording permission; empty without it).
-pub fn apps_in_lobby() -> Vec<&'static str> {
-    platform::lobby_apps()
-}
-
 pub fn permission(kind: PermissionKind) -> Permission {
     platform::permission(kind)
 }

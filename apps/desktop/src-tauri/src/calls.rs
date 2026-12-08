@@ -291,17 +291,6 @@ fn return_focus(_app: &AppHandle, inner: &Inner) {
     }
 }
 
-/// Call apps in a call now. Join screens don't count (when their window
-/// titles are readable), except for the call being recorded.
-fn active_calls(recording: Option<&str>) -> Vec<&'static str> {
-    let mut calls = offrecord_capture::apps_in_call();
-    if calls.iter().any(|a| Some(*a) != recording) {
-        let lobby = offrecord_capture::apps_in_lobby();
-        calls.retain(|a| Some(*a) == recording || !lobby.contains(a));
-    }
-    calls
-}
-
 // ---------- recording ----------
 
 /// A recording from the extension (or any session we did not start).
@@ -629,8 +618,7 @@ fn tick(app: &AppHandle, tick_no: u64) {
         maybe_open_setup(app);
     }
 
-    let recording_now = calls.lock().recording_app;
-    let using_mic = active_calls(recording_now);
+    let using_mic = offrecord_capture::apps_in_call();
     let mut inner = calls.lock();
     let busy = other_recording(&inner);
     let actions = inner.detector.observe(Observation {
@@ -919,7 +907,7 @@ pub fn calls_status(app: AppHandle) -> CallsStatus {
         recording: inner.recording_app,
         recordable: inner.detector.call_in_progress(),
         transcription: transcription(&mut inner, &config),
-        active: active_calls(inner.recording_app),
+        active: offrecord_capture::apps_in_call(),
     }
 }
 

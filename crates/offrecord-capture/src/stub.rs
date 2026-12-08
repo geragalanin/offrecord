@@ -14,10 +14,6 @@ pub fn audio_processes() -> Vec<AudioProcess> {
     Vec::new()
 }
 
-pub fn lobby_apps() -> Vec<&'static str> {
-    Vec::new()
-}
-
 pub fn host_now_ns() -> u64 {
     use std::sync::OnceLock;
     use std::time::Instant;

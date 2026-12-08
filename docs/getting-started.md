@@ -84,7 +84,8 @@ its window keeps it in the menu bar.
    Settings.
 1. Start or join a call in the Teams app. A small window appears in the
    top-right corner: **Record this Teams call?** It stays until you answer
-   it or the call ends.
+   it or the call ends. It may already appear on the join screen (Teams uses
+   the microphone there); recording from there is fine.
 2. Click **Record**. If you skipped step 0, macOS asks for what is missing
    now (Screen Recording excepted: that call is recorded as audio). No API
    key yet? The recording is saved anyway, and the message at the end of the

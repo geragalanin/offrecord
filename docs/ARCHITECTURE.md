@@ -101,9 +101,10 @@ listed in `offrecord_capture::apps` and work the same way).
    with a process (or helper, e.g. `com.microsoft.teams2.modulehost`) that
    records from a microphone and plays audio for 2 s is in a call. Recording
    alone is not enough: Teams keeps the microphone on its join screen after a
-   call ends, but stops playing there. With the Screen Recording permission,
-   a join screen is also recognized by its window title (Teams: "Meeting join
-   | …", English UI so far) and not offered until the user has joined. Browsers are never matched (the extension covers them). The
+   call ends, but stops playing there. The rule is the same for every app (no
+   window titles or other app internals that change with updates), so adding
+   an app is listing its bundle ids; the price is that the offer can come on
+   an app's join screen, where it already uses the microphone. Browsers are never matched (the extension covers them). The
    rules live in a pure state machine (`offrecord_capture::detect`): one prompt
    at a time, nothing while another recording runs, quiet for the rest of a
    call after "Not now", and the call ends when the microphone stays off for

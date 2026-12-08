@@ -88,17 +88,23 @@ function Player({
   mediaRef: React.RefObject<HTMLMediaElement | null>;
   onTime: (ms: number) => void;
 }) {
+  const audio = detail.meeting.media?.kind === "audio";
   if (!detail.media_path) {
-    return (
+    return audio ? (
+      <div className="flex items-center gap-2 rounded-xl border border-border bg-subtle p-4 text-[13px] text-fg-muted">
+        <AudioLines className="h-4 w-4" />
+        Audio file not found
+      </div>
+    ) : (
       <div className="flex aspect-video items-center justify-center rounded-xl border border-border bg-subtle text-[13px] text-fg-muted">
-        Media file not found
+        Video file not found
       </div>
     );
   }
   const src = fileUrl(detail.media_path);
   const onTimeUpdate = (e: React.SyntheticEvent<HTMLMediaElement>) =>
     onTime(e.currentTarget.currentTime * 1000);
-  if (detail.meeting.media?.kind === "audio") {
+  if (audio) {
     return (
       <div className="rounded-xl border border-border bg-subtle p-4">
         <div className="mb-3 flex items-center gap-2 text-[13px] text-fg-muted">

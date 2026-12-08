@@ -83,6 +83,15 @@ function Card({ m, onOpen }: { m: MeetingCard; onOpen: () => void }) {
             )}
           </div>
         )}
+        {m.media_kind === "audio" && m.thumbnail ? (
+          <span
+            className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white"
+            title="Only the audio is kept"
+          >
+            <AudioLines className="h-3 w-3" />
+            Audio
+          </span>
+        ) : null}
         {m.duration_ms ? (
           <span className="tabular absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">
             {formatClock(m.duration_ms)}

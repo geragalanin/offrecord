@@ -388,6 +388,10 @@ export function install() {
             id: card.id,
             title: card.title,
             source: card.source,
+            media:
+              card.media_kind === "audio"
+                ? { kind: "audio", file: `${card.title}.m4a` }
+                : detail.meeting.media,
             stages: {
               finalize: { status: "done" },
               transcribe:
@@ -398,6 +402,8 @@ export function install() {
             },
             summary: undefined,
           },
+          media_path:
+            card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
           transcript: card.transcribe === "done" ? detail.transcript : null,
           summary_markdown: card.summarize === "done" ? detail.summary_markdown : null,
         };

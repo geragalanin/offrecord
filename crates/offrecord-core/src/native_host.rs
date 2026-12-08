@@ -34,8 +34,9 @@ struct HostManifest<'a> {
 }
 
 /// Per-browser "user data" directories whose `NativeMessagingHosts` folder
-/// Chrome-compatible browsers read.
+/// Chrome-compatible browsers read (none on Windows, which uses the registry).
 fn browser_data_dirs() -> Vec<PathBuf> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut out = Vec::new();
     #[cfg(target_os = "macos")]
     if let Some(support) = dirs::data_dir() {

@@ -6,6 +6,7 @@
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
+import { invalidateAll } from "../lib/data";
 import type { UpdateStatus } from "../lib/updates";
 
 const now = Date.now();
@@ -564,6 +565,13 @@ export function install() {
           transcript: card.transcribe === "done" ? detail.transcript : null,
           summary_markdown: card.summarize === "done" ? detail.summary_markdown : null,
         };
+      }
+      case "skip_transcription": {
+        const card = cards.find((c) => c.id === a.id);
+        if (card) card.transcribe = "skipped";
+        // The mock sends no events; refetch as library-changed would.
+        setTimeout(() => void invalidateAll());
+        return null;
       }
       case "search":
         return [

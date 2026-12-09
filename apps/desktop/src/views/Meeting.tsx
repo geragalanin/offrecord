@@ -599,11 +599,23 @@ function TranscriptPanel({
     }
   };
 
+  const skip = async () => {
+    setError(null);
+    try {
+      await api.skipTranscription(meeting.id);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
   const running = stage.status === "running" || (detail.busy && stage.status !== "done");
 
   if (!transcript) {
     return (
       <div className="flex flex-col gap-3">
+        {stage.status === "skipped" && !running ? (
+          <p className="text-[13px] text-fg-muted">You chose not to transcribe this meeting.</p>
+        ) : null}
         {stage.status === "failed" && stage.error ? (
           <Notice tone="danger">
             <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
@@ -629,6 +641,11 @@ function TranscriptPanel({
                   ? ` · about $${detail.estimated_cost_usd < 0.01 ? "0.01" : detail.estimated_cost_usd.toFixed(2)}`
                   : ""}
               </span>
+            ) : null}
+            {stage.status === "failed" || stage.status === "pending" ? (
+              <Button className="ml-auto" onClick={() => void skip()}>
+                Don't transcribe
+              </Button>
             ) : null}
           </div>
         )}

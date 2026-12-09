@@ -208,6 +208,7 @@ pub fn run() {
             commands::reveal_meeting,
             commands::reveal_path,
             commands::transcribe,
+            commands::skip_transcription,
             commands::summarize,
             commands::import_files,
             commands::search,

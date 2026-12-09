@@ -607,6 +607,31 @@ pub fn transcribe(app: AppHandle, id: String) -> CmdResult<()> {
     Ok(())
 }
 
+/// Marks a meeting the user does not want transcribed, so a failed or missing
+/// transcript stops showing as a problem in the library. Transcribing it later
+/// still works.
+#[tauri::command]
+pub fn skip_transcription(app: AppHandle, id: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    {
+        // Held while saving, so a transcription can't be queued in between.
+        let busy = state.busy.lock().expect("lock");
+        if busy.contains(&id) {
+            return Err("Wait until processing finishes.".into());
+        }
+        let mut m = Meeting::load(&dir).map_err(err)?;
+        if m.stages.transcribe.status == StageStatus::Done {
+            return Err("This meeting is already transcribed.".into());
+        }
+        m.stages.transcribe.set(StageStatus::Skipped, None);
+        m.save(&dir).map_err(err)?;
+    }
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    Ok(())
+}
+
 #[tauri::command]
 pub fn summarize(app: AppHandle, id: String, template: Option<String>) -> CmdResult<()> {
     let state = app.state::<AppState>();

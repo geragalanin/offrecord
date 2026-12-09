@@ -133,6 +133,9 @@ can be recorded from the icon.
   Settings).
 - Long recordings are transcribed in parts. If one person shows up as two
   speakers, use **Merge** next to their name on the meeting page.
+- If transcription failed and you don't need a transcript for that meeting,
+  click **Don't transcribe** on its Transcript tab: the library stops showing
+  the error. **Transcribe** there still works later.
 
 Each service records video and audio unless you pick **Audio only** for it in
 **Settings → Calls → Video or audio**: Google Meet, Teams, Zoom, Webex, Slack

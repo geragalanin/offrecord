@@ -1,9 +1,19 @@
-import { Bot, ChartColumn, FileUp, Library, Settings, Video } from "lucide-react";
-import type { ReactNode } from "react";
-import type { AppInfo, MeetingCard } from "../lib/api";
+import {
+  Bot,
+  ChartColumn,
+  CircleArrowUp,
+  Download,
+  FileUp,
+  Library,
+  Settings,
+  Video,
+} from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { type AppInfo, errorText, type MeetingCard } from "../lib/api";
 import { sourceLabel } from "../lib/format";
 import type { Router } from "../lib/route";
-import { clsx } from "./ui";
+import { updatesApi, useUpdateStatus } from "../lib/updates";
+import { Button, clsx } from "./ui";
 
 function Item({
   icon,
@@ -42,6 +52,73 @@ export function recordingLabel(info: AppInfo): string | null {
   return name && name !== "Recorded" && live?.platform !== "browser-tab"
     ? `Recording ${name.replace(/^Microsoft /, "")}…`
     : "Recording a call…";
+}
+
+/**
+ * An update on its way: its download, then Restart to update, as in
+ * Settings → About and the app menu. Checks stay out of sight: they run
+ * daily and mostly find nothing.
+ */
+function UpdateCard({ recording }: { recording: boolean }) {
+  const status = useUpdateStatus();
+  const [error, setError] = useState<string | null>(null);
+  if (!status?.enabled) return null;
+  const box = "mx-3 mb-3 rounded-lg border border-border px-3 py-2 text-[12px]";
+
+  if (status.state === "downloading") {
+    return (
+      <div className={box}>
+        <div className="flex items-center gap-2">
+          <Download className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+          <span className="min-w-0 flex-1 truncate">Downloading update</span>
+        </div>
+        <div className="mt-1.5 flex items-center gap-2">
+          <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
+            <div
+              className={clsx(
+                "h-full rounded-full bg-fg-muted transition-[width]",
+                status.percent == null && "animate-pulse",
+              )}
+              style={{ width: `${status.percent ?? 100}%` }}
+            />
+          </div>
+          {status.percent != null ? (
+            <span className="tabular text-fg-subtle">{status.percent}%</span>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  if (status.state !== "ready" && status.state !== "installing") return null;
+  const install = () => {
+    setError(null);
+    updatesApi.install().catch((e) => setError(errorText(e)));
+  };
+  return (
+    <div className={box}>
+      <div className="flex items-center gap-2">
+        <CircleArrowUp className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+        <span className="min-w-0 flex-1 truncate">Update ready</span>
+        <span className="tabular truncate text-fg-subtle">v{status.version}</span>
+      </div>
+      <Button
+        size="sm"
+        variant="primary"
+        className="mt-2 w-full justify-center"
+        loading={status.state === "installing"}
+        disabled={recording}
+        onClick={install}
+      >
+        Restart to update
+      </Button>
+      {error ? (
+        <p className="mt-1.5 text-danger">{error}</p>
+      ) : recording ? (
+        <p className="mt-1.5 text-fg-subtle">After the recording ends.</p>
+      ) : null}
+    </div>
+  );
 }
 
 export function Sidebar({
@@ -92,6 +169,8 @@ export function Sidebar({
       </nav>
 
       <div className="flex-1" />
+
+      <UpdateCard recording={recording != null} />
 
       {recording ? (
         <div className="mx-3 mb-3 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[12px]">

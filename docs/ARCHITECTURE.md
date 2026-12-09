@@ -563,8 +563,15 @@ one job per platform and a last one that puts them together:
   About and Offrecord → **Check for Updates…** in the app menu check on
   demand. [PRIVACY.md](PRIVACY.md) says what GitHub sees. A new version
   downloads in the background and is installed by a restart, never during a
-  recording: when the user picks **Restart to Update** (About, or the menu
-  bar menu), or, with `install_updates` on (the default, as in most apps;
+  recording. Every place that shows the update follows the same phase
+  (`updates::Phase`, sent as `update-changed`): Settings → About; a card at
+  the bottom of the sidebar while it downloads (with its percent) and once it
+  is ready (Restart to update), but not for checks, which run daily and
+  mostly find nothing; and the item under About Offrecord in the macOS app
+  menu, which reads Check for Updates…, Checking for Updates…, Downloading
+  Update…, Restart to Update or Installing Update…. It installs when the
+  user picks **Restart to Update** (the sidebar, About, the app menu or the
+  menu bar menu), or, with `install_updates` on (the default, as in most apps;
   it needs automatic checks on), at
   the first quiet moment: no call going on (its prompt would come back after a
   restart), nothing recorded, saved or processed, no window open, and an app

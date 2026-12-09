@@ -11,8 +11,13 @@
 //! background and verified against the public key in tauri.conf.json (and the
 //! version it was signed for).
 //!
+//! While it downloads and once it is ready, the sidebar of the window shows
+//! it, as do Settings → About and the update item of the macOS app menu
+//! (Check for Updates…, Checking…, Downloading…, Restart to Update): all of
+//! them follow [`Phase`] through [`changed`].
+//!
 //! It is installed by a restart: when the user picks Restart to Update (in
-//! Settings or the menu bar menu), or, with "Install updates automatically"
+//! the sidebar, Settings, the app menu or the menu bar menu), or, with "Install updates automatically"
 //! on, at the first quiet moment: nothing recorded, no call going on, nothing
 //! being saved or processed, no window open. Never during a recording, which
 //! a restart would end.
@@ -90,6 +95,8 @@ pub enum Phase {
     Checking,
     Downloading {
         version: String,
+        /// How much has arrived, once GitHub said the size.
+        percent: Option<u8>,
     },
     /// Downloaded and verified: installed by a restart.
     Ready {
@@ -176,8 +183,31 @@ pub fn status(app: &AppHandle) -> UpdateStatus {
     }
 }
 
+/// Tells every place that shows the update: the window (Settings → About
+/// and the sidebar) and the menus.
 fn changed(app: &AppHandle) {
-    let _ = app.emit("update-changed", status(app));
+    let status = status(app);
+    crate::tray::set_update_phase(app, &status.phase);
+    let _ = app.emit("update-changed", status);
+}
+
+/// The update item of the macOS app menu, right under About Offrecord:
+/// what it says and whether it can be chosen (a ready update can't while
+/// something records; the menu checks that).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn menu_item(phase: &Phase) -> (&'static str, bool) {
+    match phase {
+        Phase::Idle | Phase::Failed { .. } => ("Check for Updates…", true),
+        Phase::Checking => ("Checking for Updates…", false),
+        Phase::Downloading { .. } => ("Downloading Update…", false),
+        Phase::Ready { .. } => ("Restart to Update", true),
+        Phase::Installing { .. } => ("Installing Update…", false),
+    }
+}
+
+/// Whole percent of `total` in `done` bytes.
+fn percent(done: u64, total: u64) -> Option<u8> {
+    (total > 0).then(|| (done.min(total) * 100 / total) as u8)
 }
 
 /// Asks GitHub for a newer version and starts downloading it. Returns once
@@ -207,6 +237,7 @@ pub async fn check(app: &AppHandle) -> UpdateStatus {
                 inner.phase = match &found {
                     Some(update) => Phase::Downloading {
                         version: update.version.clone(),
+                        percent: None,
                     },
                     None => Phase::Idle,
                 };
@@ -249,8 +280,33 @@ async fn find(app: &AppHandle) -> Result<Option<Update>, Error> {
 async fn download(app: &AppHandle, mut update: Update) {
     // A whole-request limit, so a stalled connection does not hang forever.
     update.timeout = Some(Duration::from_secs(30 * 60));
+    // Progress goes out a whole percent at a time.
+    let mut done = 0u64;
+    let mut shown = None;
+    let on_chunk = |chunk: usize, total: Option<u64>| {
+        done += chunk as u64;
+        let now = total.and_then(|t| percent(done, t));
+        if now == shown {
+            return;
+        }
+        shown = now;
+        let updated = {
+            let updates = app.state::<Updates>();
+            let mut inner = updates.lock();
+            match &mut inner.phase {
+                Phase::Downloading { percent, .. } => {
+                    *percent = now;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if updated {
+            changed(app);
+        }
+    };
     // Verifies the signature before returning the bytes.
-    let result = update.download(|_, _| {}, || {}).await;
+    let result = update.download(on_chunk, || {}).await;
     let ready = {
         let updates = app.state::<Updates>();
         let mut inner = updates.lock();
@@ -273,7 +329,6 @@ async fn download(app: &AppHandle, mut update: Update) {
             }
         }
     };
-    crate::tray::set_update_ready(app, ready);
     changed(app);
     if ready {
         install_when_quiet(app);
@@ -321,7 +376,6 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         };
         (update, bytes)
     };
-    crate::tray::set_update_ready(app, false);
     changed(app);
 
     // The new version starts with the launch arguments (`--background` or
@@ -474,9 +528,20 @@ pub fn menu_action(app: &AppHandle) {
     });
 }
 
+/// The update item of the app menu (see [`menu_item`]): Restart to Update
+/// once an update is ready, else Check for Updates….
+pub fn app_menu_action(app: &AppHandle) {
+    let ready = matches!(app.state::<Updates>().lock().phase, Phase::Ready { .. });
+    if ready {
+        menu_action(app);
+    } else {
+        check_from_menu(app);
+    }
+}
+
 /// Offrecord → Check for Updates… in the app menu: Settings → About, which
 /// shows the check and, once an update is ready, Restart to update.
-pub fn check_from_menu(app: &AppHandle) {
+fn check_from_menu(app: &AppHandle) {
     show_about(app);
     if ENABLED {
         let app = app.clone();
@@ -521,6 +586,47 @@ const RESTART_MARKER_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_item_follows_the_update() {
+        let version = || "0.2.0".to_string();
+        assert_eq!(menu_item(&Phase::Idle), ("Check for Updates…", true));
+        assert_eq!(
+            menu_item(&Phase::Checking),
+            ("Checking for Updates…", false)
+        );
+        assert_eq!(
+            menu_item(&Phase::Downloading {
+                version: version(),
+                percent: Some(40)
+            }),
+            ("Downloading Update…", false)
+        );
+        assert_eq!(
+            menu_item(&Phase::Ready { version: version() }),
+            ("Restart to Update", true)
+        );
+        assert_eq!(
+            menu_item(&Phase::Installing { version: version() }),
+            ("Installing Update…", false)
+        );
+        // A failed check or download can be tried again.
+        let failed = Phase::Failed {
+            error: String::new(),
+        };
+        assert_eq!(menu_item(&failed), ("Check for Updates…", true));
+    }
+
+    #[test]
+    fn download_percent() {
+        assert_eq!(percent(0, 200), Some(0));
+        assert_eq!(percent(99, 200), Some(49));
+        assert_eq!(percent(200, 200), Some(100));
+        // More than announced stays at 100.
+        assert_eq!(percent(250, 200), Some(100));
+        // No size: no percent.
+        assert_eq!(percent(10, 0), None);
+    }
 
     #[test]
     fn installers_by_package() {

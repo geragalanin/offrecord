@@ -32,12 +32,14 @@ when you close its window.
 ### Updates
 
 Offrecord asks GitHub for a new version at launch and once a day and
-downloads it in the background. Then it installs it by restarting at a
+downloads it in the background; the bottom of the sidebar shows the download
+and then **Restart to update**. It installs the update by restarting at a
 quiet moment: not during a call, while it records or processes a meeting, or
-while its window is open. To update right away, choose **Restart to Update**
-in the menu bar (tray) menu or **Restart to update** in **Settings → About**.
-**Check for updates** in Settings → About (and **Offrecord → Check for
-Updates…** on macOS) checks now. Switches there turn off automatic checks or
+while its window is open. To update right away, choose **Restart to update**
+in the sidebar or in **Settings → About**, or **Restart to Update** in the
+menu bar (tray) menu or, on macOS, the Offrecord menu. **Check for updates**
+in Settings → About (and **Offrecord → Check for Updates…** on macOS) checks
+now; while it checks and downloads, that menu item says so. Switches there turn off automatic checks or
 automatic installs. Your permissions, keys and settings stay as they are. A
 copy you build yourself doesn't update itself.
 

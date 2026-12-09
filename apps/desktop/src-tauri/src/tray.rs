@@ -33,6 +33,16 @@ pub struct TrayItems {
     recording: Mutex<Option<i64>>,
 }
 
+/// The update item of the macOS app menu, right under About Offrecord. It
+/// follows the update (`updates::menu_item`): Check for Updates…, Checking…,
+/// Downloading…, Restart to Update, Installing….
+#[cfg(target_os = "macos")]
+struct AppMenuItems {
+    update: MenuItem<Wry>,
+    /// Whether it offers Restart to Update, which a recording disables.
+    ready: Mutex<bool>,
+}
+
 /// Payload of the `tray-action` event handled by the UI.
 #[derive(Clone, serde::Serialize)]
 struct TrayAction {
@@ -93,28 +103,28 @@ fn open_and_emit(app: &AppHandle, action: &'static str) {
 }
 
 /// The macOS menus while the window is open: Tauri's defaults (Edit keeps
-/// copy and paste working), with Check for Updates… and Settings… in the app
-/// menu, where Mac apps have them. Their clicks arrive in the tray's menu
-/// handler, which hears every menu.
+/// copy and paste working), with the update item (see [`AppMenuItems`]) and
+/// Settings… in the app menu, where Mac apps have them. Their clicks arrive
+/// in the tray's menu handler, which hears every menu.
 #[cfg(target_os = "macos")]
 pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
     if let Some(tauri::menu::MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        let (text, enabled) = crate::updates::menu_item(&Default::default());
+        let update = MenuItem::with_id(app, "app-update", text, enabled, None::<&str>)?;
         // Right after About Offrecord.
         app_menu.insert_items(
             &[
-                &MenuItem::with_id(
-                    app,
-                    "check-updates",
-                    "Check for Updates…",
-                    true,
-                    None::<&str>,
-                )?,
+                &update,
                 &PredefinedMenuItem::separator(app)?,
                 &MenuItem::with_id(app, "app-settings", "Settings…", true, Some("CmdOrCtrl+,"))?,
             ],
             1,
         )?;
+        app.manage(AppMenuItems {
+            update,
+            ready: Mutex::new(false),
+        });
     }
     Ok(menu)
 }
@@ -166,7 +176,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             "import" => open_and_emit(app, "import"),
             "usage" => open_and_emit(app, "usage"),
             "settings" | "app-settings" => open_and_emit(app, "settings"),
-            "check-updates" => crate::updates::check_from_menu(app),
+            "app-update" => crate::updates::app_menu_action(app),
             "login" => {
                 let manager = app.autolaunch();
                 let enabled = manager.is_enabled().unwrap_or(false);
@@ -282,6 +292,12 @@ pub fn set_recording(app: &AppHandle, since_ms: Option<i64>) {
     });
     // Restarting would end the recording.
     let _ = items.update.set_enabled(!recording);
+    #[cfg(target_os = "macos")]
+    if let Some(menu) = app.try_state::<AppMenuItems>()
+        && *menu.ready.lock().expect("menu lock")
+    {
+        let _ = menu.update.set_enabled(!recording);
+    }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         // The idle icon follows the menu bar color (template); the recording
         // icon keeps its red dot.
@@ -340,8 +356,28 @@ pub fn is_recording(app: &AppHandle) -> bool {
         .is_some_and(|items| items.recording.lock().expect("tray lock").is_some())
 }
 
+/// Reflects the update in the menus: the app menu's update item, and
+/// Restart to Update in the menu bar menu while a downloaded update waits.
+pub fn set_update_phase(app: &AppHandle, phase: &crate::updates::Phase) {
+    let ready = matches!(phase, crate::updates::Phase::Ready { .. });
+    set_update_ready(app, ready);
+    #[cfg(target_os = "macos")]
+    if let Some(menu) = app.try_state::<AppMenuItems>() {
+        let (text, enabled) = crate::updates::menu_item(phase);
+        *menu.ready.lock().expect("menu lock") = ready;
+        // Download progress calls this often; the item says the same.
+        if menu.update.text().ok().as_deref() != Some(text) {
+            let _ = menu.update.set_text(text);
+        }
+        let enabled = enabled && !(ready && is_recording(app));
+        if menu.update.is_enabled().ok() != Some(enabled) {
+            let _ = menu.update.set_enabled(enabled);
+        }
+    }
+}
+
 /// Shows Restart to Update right above Quit while a downloaded update waits.
-pub fn set_update_ready(app: &AppHandle, ready: bool) {
+fn set_update_ready(app: &AppHandle, ready: bool) {
     let Some(items) = app.try_state::<TrayItems>() else {
         return;
     };

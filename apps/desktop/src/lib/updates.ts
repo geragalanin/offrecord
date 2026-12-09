@@ -8,7 +8,8 @@ import { useEffect } from "react";
 export type UpdatePhase =
   | { state: "idle" }
   | { state: "checking" }
-  | { state: "downloading"; version: string }
+  /** `percent`: how much has arrived, once GitHub said the size. */
+  | { state: "downloading"; version: string; percent: number | null }
   /** Downloaded and verified: a restart installs it. */
   | { state: "ready"; version: string }
   | { state: "installing"; version: string }

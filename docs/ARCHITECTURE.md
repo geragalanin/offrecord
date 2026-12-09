@@ -381,7 +381,14 @@ out of view by hand stops following and shows **Back to current**; scrolling
 back to it, playback reaching the lines on screen, or any seek (player,
 speaker timeline, a timestamp) starts it again. Hand scrolling is told apart
 from the page's own by the input that causes it (wheel, touch, keys, the
-scroll bar), and the view is never moved while the user is scrolling. In a
+scroll bar), and the view is never moved while the user is scrolling.
+
+While **Find in transcript** has text, the view holds still so the matches
+don't jump. Clearing it keeps the match that was at the top of the screen in
+the same place within the whole transcript, so the user can read around it;
+unless that match is the line being played, following stops until they come
+back (jumping to the playback position would lose what they found, while
+**Back to current** is one click). In a
 narrow window the columns stack, the page scrolls, and the transcript only
 moves when the line leaves the screen, which keeps the player in sight longer.
 

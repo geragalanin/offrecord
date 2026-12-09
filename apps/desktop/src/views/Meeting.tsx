@@ -15,7 +15,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
@@ -593,6 +593,10 @@ function TranscriptPanel({
   // tell their scrolling from ours and never pull the view while they scroll.
   const userAt = useRef(0);
   const dragging = useRef(false);
+  // The match at the top of the screen when the search is cleared, and how far
+  // below the search bar it was, so the full transcript opens around it.
+  const anchor = useRef<{ start: number; offset: number } | null>(null);
+  const lastActive = useRef<number | null>(null);
   const filtering = filter.trim() !== "";
 
   const blocks = useMemo(() => {
@@ -619,20 +623,39 @@ function TranscriptPanel({
     return found;
   }, [transcript, currentMs]);
 
-  /** The visible part of the scroller (below the sticky search bar) and the current line. */
-  const measure = useCallback(() => {
+  /** The scroller and its visible part, below the sticky search bar. */
+  const viewport = useCallback(() => {
     const box = scrollBox(listRef.current);
-    const line = activeRef.current;
-    if (!box || !line) return null;
+    if (!box) return null;
     const b = box.getBoundingClientRect();
     const bar = barRef.current?.getBoundingClientRect();
-    const r = line.getBoundingClientRect();
-    return {
-      box,
-      view: { top: Math.max(b.top, bar?.bottom ?? b.top), bottom: b.bottom },
-      line: { top: r.top, bottom: r.bottom },
-    };
+    return { box, view: { top: Math.max(b.top, bar?.bottom ?? b.top), bottom: b.bottom } };
   }, []);
+
+  /** The viewport and the line being played. */
+  const measure = useCallback(() => {
+    const v = viewport();
+    const line = activeRef.current;
+    if (!v || !line) return null;
+    const r = line.getBoundingClientRect();
+    return { ...v, line: { top: r.top, bottom: r.bottom } };
+  }, [viewport]);
+
+  const changeFilter = (value: string) => {
+    if (filtering && !value.trim()) {
+      const v = viewport();
+      const lines = listRef.current?.querySelectorAll<HTMLElement>("[data-start]") ?? [];
+      const top = v && [...lines].find((l) => l.getBoundingClientRect().bottom > v.view.top);
+      anchor.current =
+        v && top
+          ? {
+              start: Number(top.dataset.start),
+              offset: top.getBoundingClientRect().top - v.view.top,
+            }
+          : null;
+    }
+    setFilter(value);
+  };
 
   const reveal = useCallback(() => {
     const m = measure();
@@ -650,15 +673,36 @@ function TranscriptPanel({
     [],
   );
 
-  useEffect(() => {
-    if (activeStart == null || filtering || userScrolling()) return;
+  // A layout effect, so the transcript never shows a frame at the wrong place.
+  useLayoutEffect(() => {
+    const moved = activeStart !== lastActive.current;
+    lastActive.current = activeStart;
+    if (filtering) return;
+    const found = anchor.current;
+    anchor.current = null;
+    if (found) {
+      // Back from a search: keep the match on screen. Unless it is the line
+      // being played, the view stops following until the user comes back.
+      const v = viewport();
+      const line = listRef.current?.querySelector(`[data-start="${found.start}"]`);
+      if (v && line) {
+        v.box.scrollTop += line.getBoundingClientRect().top - v.view.top - found.offset;
+        if (found.start !== activeStart) {
+          setFollow(false);
+          return;
+        }
+      }
+    }
+    if (activeStart == null || userScrolling()) return;
     if (!follow) {
+      // Only playback moving onto the lines on screen brings following back.
+      if (!moved) return;
       const m = measure();
       if (!m || !isVisible(m.view, m.line)) return;
       setFollow(true);
     }
     reveal();
-  }, [activeStart, follow, filtering, measure, reveal, userScrolling]);
+  }, [activeStart, follow, filtering, measure, reveal, userScrolling, viewport]);
 
   useEffect(() => {
     const box = () => scrollBox(listRef.current);
@@ -767,7 +811,7 @@ function TranscriptPanel({
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
           <Input
             value={filter}
-            onChange={(e) => setFilter(e.target.value)}
+            onChange={(e) => changeFilter(e.target.value)}
             placeholder="Find in transcript"
             className="pl-8"
           />
@@ -816,6 +860,7 @@ function TranscriptPanel({
                       <span
                         key={s.start_ms}
                         ref={active ? activeRef : undefined}
+                        data-start={s.start_ms}
                         onDoubleClick={() => onSeek(s.start_ms)}
                         className={clsx("rounded-sm transition-colors", active ? "bg-muted" : "")}
                       >

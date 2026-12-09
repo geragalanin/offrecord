@@ -370,6 +370,21 @@ command `merge_speakers`). It rewrites `transcript.json`, `meeting.json` and
 `transcript.md`. Transcribing again replaces the transcript, but names saved
 for s1, s2… stay and go to whoever gets those ids in the new one.
 
+### Following playback in the transcript
+
+In a wide window the meeting page has two columns that scroll on their own,
+so the player stays in place while the user reads. The transcript highlights
+the line being played and follows it, with no switch to turn on: the line may
+drift between 10% and 60% of the column before it is brought back to 30%, so
+the text holds still while it is read (`lib/follow.ts`). Scrolling the line
+out of view by hand stops following and shows **Back to current**; scrolling
+back to it, playback reaching the lines on screen, or any seek (player,
+speaker timeline, a timestamp) starts it again. Hand scrolling is told apart
+from the page's own by the input that causes it (wheel, touch, keys, the
+scroll bar), and the view is never moved while the user is scrolling. In a
+narrow window the columns stack, the page scrolls, and the transcript only
+moves when the line leaves the screen, which keeps the player in sight longer.
+
 ## Choosing providers
 
 With only an xAI, OpenAI or OpenRouter key, that provider both transcribes

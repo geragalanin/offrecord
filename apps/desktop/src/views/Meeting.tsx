@@ -5,6 +5,7 @@ import {
   AudioLines,
   Download,
   FolderOpen,
+  LocateFixed,
   Merge,
   MoreHorizontal,
   Pencil,
@@ -42,6 +43,7 @@ import {
   type UsageRecord,
 } from "../lib/api";
 import { useMeeting } from "../lib/data";
+import { followDelta, isVisible } from "../lib/follow";
 import {
   formatBytes,
   formatClock,
@@ -540,25 +542,58 @@ interface Block {
   segments: Segment[];
 }
 
+/** Marks the column that scrolls the transcript on its own in a wide window. */
+const SCROLL_COLUMN = "data-scroll-column";
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
+
+/** The transcript's scrolling ancestor: its own column, or the page in a narrow window. */
+function scrollBox(el: HTMLElement | null): HTMLElement | null {
+  for (let p = el?.parentElement ?? null; p; p = p.parentElement) {
+    const overflow = getComputedStyle(p).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return p;
+  }
+  return null;
+}
+
+/** Keys in a text field move the caret, not the transcript. */
+function isEditing(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
+  );
+}
+
 function TranscriptPanel({
   detail,
   info,
   speakers,
   currentMs,
+  mediaRef,
   onSeek,
 }: {
   detail: MeetingDetail;
   info: AppInfo;
   speakers: SpeakerRow[];
   currentMs: number;
+  mediaRef: React.RefObject<HTMLMediaElement | null>;
   onSeek: Seek;
 }) {
   const { meeting, transcript } = detail;
   const stage = meeting.stages.transcribe;
   const [filter, setFilter] = useState("");
+  // Whether the view follows playback. Scrolling the line being played out of
+  // view stops it; scrolling back to it, playback reaching the lines on
+  // screen, or a seek starts it again.
   const [follow, setFollow] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const activeRef = useRef<HTMLSpanElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  // When the user last scrolled by hand (wheel, touch, keys, scroll bar), to
+  // tell their scrolling from ours and never pull the view while they scroll.
+  const userAt = useRef(0);
+  const dragging = useRef(false);
+  const filtering = filter.trim() !== "";
 
   const blocks = useMemo(() => {
     const out: Block[] = [];
@@ -584,11 +619,98 @@ function TranscriptPanel({
     return found;
   }, [transcript, currentMs]);
 
+  /** The visible part of the scroller (below the sticky search bar) and the current line. */
+  const measure = useCallback(() => {
+    const box = scrollBox(listRef.current);
+    const line = activeRef.current;
+    if (!box || !line) return null;
+    const b = box.getBoundingClientRect();
+    const bar = barRef.current?.getBoundingClientRect();
+    const r = line.getBoundingClientRect();
+    return {
+      box,
+      view: { top: Math.max(b.top, bar?.bottom ?? b.top), bottom: b.bottom },
+      line: { top: r.top, bottom: r.bottom },
+    };
+  }, []);
+
+  const reveal = useCallback(() => {
+    const m = measure();
+    if (!m) return;
+    const mode = m.box.hasAttribute(SCROLL_COLUMN) ? "column" : "page";
+    const delta = followDelta(m.view, m.line, mode);
+    if (!delta) return;
+    // Glide to nearby lines; jump when the line is a screen or more away.
+    const smooth = Math.abs(delta) < m.view.bottom - m.view.top;
+    m.box.scrollBy({ top: delta, behavior: smooth ? "smooth" : "auto" });
+  }, [measure]);
+
+  const userScrolling = useCallback(
+    () => dragging.current || performance.now() - userAt.current < 1000,
+    [],
+  );
+
   useEffect(() => {
-    if (follow && activeStart != null && currentMs > 0) {
-      activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (activeStart == null || filtering || userScrolling()) return;
+    if (!follow) {
+      const m = measure();
+      if (!m || !isVisible(m.view, m.line)) return;
+      setFollow(true);
     }
-  }, [activeStart, follow, currentMs]);
+    reveal();
+  }, [activeStart, follow, filtering, measure, reveal, userScrolling]);
+
+  useEffect(() => {
+    const box = () => scrollBox(listRef.current);
+    const mark = (e: Event) => {
+      const b = box();
+      if (b && e.target instanceof Node && b.contains(e.target)) userAt.current = performance.now();
+    };
+    // A press on the scroller itself (not on its content) is its scroll bar.
+    const press = (e: PointerEvent) => {
+      if (e.target === box()) {
+        dragging.current = true;
+        userAt.current = performance.now();
+      }
+    };
+    const release = () => {
+      dragging.current = false;
+    };
+    const key = (e: KeyboardEvent) => {
+      if (SCROLL_KEYS.has(e.key) && !isEditing(e.target)) userAt.current = performance.now();
+    };
+    const scrolled = (e: Event) => {
+      if (e.target !== box() || !userScrolling()) return;
+      const m = measure();
+      if (m) setFollow(isVisible(m.view, m.line));
+    };
+    window.addEventListener("wheel", mark, { passive: true });
+    window.addEventListener("touchmove", mark, { passive: true });
+    window.addEventListener("pointerdown", press);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("keydown", key);
+    // Scroll events don't bubble; capture sees the column's and the page's.
+    document.addEventListener("scroll", scrolled, true);
+    return () => {
+      window.removeEventListener("wheel", mark);
+      window.removeEventListener("touchmove", mark);
+      window.removeEventListener("pointerdown", press);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("keydown", key);
+      document.removeEventListener("scroll", scrolled, true);
+    };
+  }, [measure, userScrolling]);
+
+  // A seek (the player, the speaker timeline, a timestamp) moves playback
+  // somewhere new: show it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: media_path changes when the element mounts
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (!el) return;
+    const seeking = () => setFollow(true);
+    el.addEventListener("seeking", seeking);
+    return () => el.removeEventListener("seeking", seeking);
+  }, [mediaRef, detail.media_path]);
 
   const transcribe = async () => {
     setError(null);
@@ -639,8 +761,8 @@ function TranscriptPanel({
   const speakerOf = (id: string) => speakers.find((s) => s.id === id);
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
+    <div className="flex flex-col">
+      <div ref={barRef} className="sticky top-0 z-10 flex items-center gap-2 bg-bg pb-3">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" />
           <Input
@@ -650,16 +772,20 @@ function TranscriptPanel({
             className="pl-8"
           />
         </div>
-        <Button
-          size="sm"
-          variant={follow ? "primary" : "secondary"}
-          onClick={() => setFollow((f) => !f)}
-          title="Scroll along with playback"
-        >
-          Follow
-        </Button>
+        {!follow && activeStart != null && !filtering ? (
+          <Button
+            onClick={() => {
+              setFollow(true);
+              reveal();
+            }}
+            title="Show the line being played and follow playback again"
+          >
+            <LocateFixed className="h-3.5 w-3.5" />
+            Back to current
+          </Button>
+        ) : null}
       </div>
-      <div className="selectable flex flex-col gap-5">
+      <div ref={listRef} className="selectable flex flex-col gap-5">
         {blocks.map((b) => {
           const sp = speakerOf(b.speaker);
           const first = b.segments[0] as Segment;
@@ -706,7 +832,9 @@ function TranscriptPanel({
           <div className="text-[13px] text-fg-muted">No lines match “{filter}”.</div>
         ) : null}
       </div>
-      <ProducedBy info={info} p={meeting.transcription} what="Transcribed" />
+      <div className="mt-3">
+        <ProducedBy info={info} p={meeting.transcription} what="Transcribed" />
+      </div>
     </div>
   );
 }
@@ -876,9 +1004,11 @@ export function MeetingView({
         </Menu.Root>
       </header>
 
-      <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-[1400px] px-6 py-6">
-          <div className="mb-5">
+      {/* A wide window keeps the player in place: each column scrolls on its own.
+          A narrow one stacks them and scrolls the page. */}
+      <div className="min-h-0 flex-1 overflow-y-auto lg:overflow-hidden">
+        <div className="mx-auto max-w-[1400px] px-6 py-6 lg:flex lg:h-full lg:flex-col lg:pb-0">
+          <div className="mb-5 shrink-0">
             {editingTitle ? (
               <Input
                 autoFocus
@@ -931,14 +1061,14 @@ export function MeetingView({
           </div>
 
           {actionError ? (
-            <Notice tone="danger" className="mb-4">
+            <Notice tone="danger" className="mb-4 shrink-0">
               {actionError}
             </Notice>
           ) : null}
-          {actionInfo ? <Notice className="mb-4">{actionInfo}</Notice> : null}
+          {actionInfo ? <Notice className="mb-4 shrink-0">{actionInfo}</Notice> : null}
 
-          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
-            <div className="flex min-w-0 flex-col gap-6">
+          <div className="grid gap-8 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:grid-rows-[minmax(0,1fr)]">
+            <div className="flex min-w-0 flex-col gap-6 lg:overflow-y-auto lg:pb-6">
               <MediaPlayer
                 detail={detail}
                 mediaRef={mediaRef}
@@ -958,8 +1088,8 @@ export function MeetingView({
                 </section>
               ) : null}
             </div>
-            <div className="min-w-0">
-              <div className="mb-4">
+            <div className="flex min-w-0 flex-col">
+              <div className="mb-4 shrink-0">
                 <PillTabs
                   value={tab}
                   onChange={setTab}
@@ -969,17 +1099,20 @@ export function MeetingView({
                   ]}
                 />
               </div>
-              {tab === "notes" ? (
-                <NotesPanel detail={detail} info={info} onSeek={seek} />
-              ) : (
-                <TranscriptPanel
-                  detail={detail}
-                  info={info}
-                  speakers={speakers}
-                  currentMs={currentMs}
-                  onSeek={seek}
-                />
-              )}
+              <div data-scroll-column className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pb-6">
+                {tab === "notes" ? (
+                  <NotesPanel detail={detail} info={info} onSeek={seek} />
+                ) : (
+                  <TranscriptPanel
+                    detail={detail}
+                    info={info}
+                    speakers={speakers}
+                    currentMs={currentMs}
+                    mediaRef={mediaRef}
+                    onSeek={seek}
+                  />
+                )}
+              </div>
             </div>
           </div>
         </div>

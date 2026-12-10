@@ -80,6 +80,21 @@ export interface AppInfo {
   pending_recordings: PendingRecording[];
 }
 
+export type AgentClientId = "claude_desktop" | "claude_code" | "codex" | "cursor";
+
+/** An AI app that can use the MCP server (src-tauri/src/agents.rs). */
+export interface AgentClient {
+  id: AgentClientId;
+  name: string;
+  config_path: string;
+  /** Offrecord edits the app's config itself; otherwise the UI gives a command. */
+  can_connect: boolean;
+  /** "outdated": listed with another command, such as an older install. */
+  connection: "connected" | "outdated" | "not_connected";
+  /** The config exists but couldn't be read; Offrecord leaves it alone. */
+  error: string | null;
+}
+
 /** A recording still in progress, or stopped and being saved to the library. */
 export interface PendingRecording {
   id: string;
@@ -315,6 +330,9 @@ export const api = {
   setBudget: (budgetUsd: number | null, pause: boolean) =>
     invoke<void>("set_budget", { budgetUsd, pause }),
   waveform: (id: string) => invoke<Waveform>("waveform", { id }),
+  agentClients: () => invoke<AgentClient[]>("agent_clients"),
+  connectAgent: (id: AgentClientId) => invoke<AgentClient[]>("connect_agent", { id }),
+  disconnectAgent: (id: AgentClientId) => invoke<AgentClient[]>("disconnect_agent", { id }),
   audioOnlyEstimate: (id: string) => invoke<AudioOnlyEstimate>("audio_only_estimate", { id }),
   keepAudioOnly: (id: string) => invoke<KeptAudio>("keep_audio_only", { id }),
   storageSummary: (olderThanDays: number) =>

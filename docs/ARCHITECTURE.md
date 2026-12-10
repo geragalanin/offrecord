@@ -645,6 +645,31 @@ one job per platform and a last one that puts them together:
 works while the app is closed. Tools: `list_recordings`, `get_recording`,
 `get_transcript`, `search_transcripts`, `get_recording_files`.
 
+Stdio rather than a local HTTP server: the agent starts the binary itself, so
+there is no port, no access token to keep secret and nothing to switch on, and
+it works while Offrecord is closed.
+
+**Connecting apps** (`apps/desktop/src-tauri/src/agents.rs`, Settings →
+Agents). Claude Desktop, Codex and Cursor read MCP servers from a config file
+at startup; Claude Desktop has no link or command that adds one. So **Connect**
+adds the `offrecord` entry to that file (`claude_desktop_config.json`,
+`~/.codex/config.toml`, `~/.cursor/mcp.json`) and the row says what restart
+the app needs. The same file holds each app's own settings, so the edit:
+
+- changes only the `offrecord` entry: JSON values are kept as raw text in key
+  order (`IndexMap` of `RawValue`), TOML through `toml_edit`;
+- refuses a file it can't parse and shows the error with Show file;
+- writes through a symlink (dotfiles setups) and keeps the file's permissions
+  (`fsutil::write_atomic`).
+
+Claude Desktop rewrites its config while running and keeps the entry.
+Claude Code rewrites `~/.claude.json` constantly, so the app only reads it and
+gives `claude mcp add --scope user …`, which goes through Claude Code's own
+locking; user scope makes the server work in every project and in the Claude
+app's Code tab. Every row shows whether the app lists the server with the
+current path ("Update" when it points at another copy), re-read when the
+window gets focus so a command run in Terminal shows up.
+
 ## UI
 
 - Flat: no shadows, gradients or 3D; 1px borders and surface colors separate areas.

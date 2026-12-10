@@ -18,26 +18,42 @@ server itself; what an agent does with the text is up to that agent.
 
 ## Setup
 
+Open **Agents (MCP)** in the app's sidebar:
+
+| App | What to do |
+| --- | --- |
+| Claude Desktop | Click **Connect**, then quit Claude completely and open it again. |
+| Claude Code | Click **Copy command** and run it in Terminal. It works in every project and in the Claude app's Code tab. |
+| Codex (app and CLI) | Click **Connect**; restart Codex if it's open. |
+| Cursor | Click **Connect**; restart Cursor if it's open. |
+
+**Connect** adds an `offrecord` entry to that app's config file and changes
+nothing else in it; the trash button removes the entry. Each row shows whether
+the app is connected, or **Update** when it points at another copy of the
+server. If a config file can't be read, Offrecord leaves it alone and shows the
+error; **Show file** opens it.
+
 The desktop app installs the server to
 `~/Library/Application Support/Offrecord/bin/offrecord-mcp` (macOS),
 `%APPDATA%\Offrecord\bin\offrecord-mcp.exe` (Windows) or
-`~/.local/share/offrecord/bin/offrecord-mcp` (Linux), and shows these commands
-in **Settings → Agents**. From a source checkout:
+`~/.local/share/offrecord/bin/offrecord-mcp` (Linux). From a source checkout:
 
 ```bash
 cargo build -p offrecord-mcp && cargo run -p offrecord-cli -- install-mcp
 ```
 
-### Claude Code
+### By hand
+
+Claude Code:
 
 ```bash
-claude mcp add offrecord -- "$HOME/Library/Application Support/Offrecord/bin/offrecord-mcp"
+claude mcp add --scope user offrecord -- "$HOME/Library/Application Support/Offrecord/bin/offrecord-mcp"
 ```
 
-### Claude Desktop and Cursor
-
-Add to `mcpServers` in `claude_desktop_config.json` (Claude Desktop) or
-`~/.cursor/mcp.json` (Cursor):
+Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`,
+or Settings → Desktop app → Extensions → Edit config), Cursor
+(`~/.cursor/mcp.json`) and most other apps: add `offrecord` under
+`mcpServers`, keeping the servers already there, and restart the app.
 
 ```json
 {
@@ -49,9 +65,7 @@ Add to `mcpServers` in `claude_desktop_config.json` (Claude Desktop) or
 }
 ```
 
-### Codex
-
-In `~/.codex/config.toml`:
+Codex, in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.offrecord]

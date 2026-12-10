@@ -1,4 +1,5 @@
 #[cfg(target_os = "macos")]
+mod agents;
 mod applications;
 mod calls;
 mod commands;
@@ -221,6 +222,9 @@ pub fn run() {
             commands::usage_summary,
             commands::set_budget,
             commands::waveform,
+            commands::agent_clients,
+            commands::connect_agent,
+            commands::disconnect_agent,
             storage::audio_only_estimate,
             storage::keep_audio_only,
             storage::storage_summary,

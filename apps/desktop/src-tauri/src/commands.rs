@@ -19,6 +19,7 @@ use offrecord_core::{fsutil, paths, secrets};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::agents;
 use crate::jobs::{self, Changed, Job};
 use crate::state::AppState;
 
@@ -117,18 +118,49 @@ fn chain(
     }
 }
 
+/// Where the app installs the MCP server, named as
+/// `native_host::install_binary` names it (".exe" on Windows).
+fn mcp_binary() -> PathBuf {
+    paths::bin_dir().join(if cfg!(windows) {
+        "offrecord-mcp.exe"
+    } else {
+        "offrecord-mcp"
+    })
+}
+
+/// AI apps that can use the MCP server and whether each lists it. Async:
+/// `~/.claude.json` can be megabytes, too much to parse on the main thread.
+#[tauri::command(async)]
+pub fn agent_clients() -> Vec<agents::AgentClient> {
+    agents::clients(&mcp_binary().display().to_string())
+}
+
+#[tauri::command(async)]
+pub fn connect_agent(id: agents::ClientId) -> CmdResult<Vec<agents::AgentClient>> {
+    let mcp = mcp_binary();
+    if !mcp.is_file() {
+        return Err(
+            "The MCP server isn't installed yet. Open a full build of Offrecord once.".into(),
+        );
+    }
+    let command = mcp.display().to_string();
+    agents::connect(id, &command)?;
+    Ok(agents::clients(&command))
+}
+
+#[tauri::command(async)]
+pub fn disconnect_agent(id: agents::ClientId) -> CmdResult<Vec<agents::AgentClient>> {
+    agents::disconnect(id)?;
+    Ok(agents::clients(&mcp_binary().display().to_string()))
+}
+
 #[tauri::command]
 pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     let config = state.config();
     let (stt_chain, stt_error) = chain(providers::stt_candidates(&config, &has_key));
     let (llm_chain, llm_error) = chain(providers::llm_candidates(&config, &has_key));
     let sessions = list_sessions(&paths::staging_dir()).unwrap_or_default();
-    // Named as `native_host::install_binary` names them (".exe" on Windows).
-    let mcp = paths::bin_dir().join(if cfg!(windows) {
-        "offrecord-mcp.exe"
-    } else {
-        "offrecord-mcp"
-    });
+    let mcp = mcp_binary();
     AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         library_ok: config.library_dir.as_ref().is_some_and(|d| d.is_dir()),

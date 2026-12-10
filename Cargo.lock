@@ -3229,6 +3229,8 @@ version = "0.1.0-rc.5"
 dependencies = [
  "anyhow",
  "chrono",
+ "dirs 7.0.0",
+ "indexmap 2.14.2",
  "offrecord-capture",
  "offrecord-core",
  "rustix",
@@ -3243,6 +3245,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "trash",
@@ -5306,6 +5309,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

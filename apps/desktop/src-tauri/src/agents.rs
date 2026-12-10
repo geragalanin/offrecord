@@ -1,0 +1,581 @@
+//! Connects AI apps to the Offrecord MCP server.
+//!
+//! Claude Desktop, Codex and Cursor read their MCP servers from a config file
+//! at startup and offer no link or command that adds one, so Offrecord adds
+//! itself to that file when the user clicks Connect. These files also hold
+//! the apps' own settings: the edit changes only the `offrecord` entry, keeps
+//! every other key in its place and byte for byte, and refuses to touch a
+//! file it can't parse. Claude Code rewrites `~/.claude.json` all the time,
+//! so for it the app only reads the file and gives the `claude mcp add`
+//! command, which goes through Claude Code's own locking.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+use offrecord_core::fsutil;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use toml_edit::{DocumentMut, Item, Table};
+
+/// The name agents list the server under.
+pub const SERVER_NAME: &str = "offrecord";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientId {
+    ClaudeDesktop,
+    ClaudeCode,
+    Codex,
+    Cursor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Json,
+    Toml,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Connection {
+    Connected,
+    /// Listed, but with another command (an older install, a dev build).
+    Outdated,
+    NotConnected,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentClient {
+    id: ClientId,
+    name: &'static str,
+    config_path: String,
+    /// Offrecord can edit the config itself; otherwise the UI gives a command.
+    can_connect: bool,
+    connection: Connection,
+    /// The config exists but couldn't be read; Offrecord leaves it alone.
+    error: Option<String>,
+}
+
+const CLIENTS: [ClientId; 4] = [
+    ClientId::ClaudeDesktop,
+    ClientId::ClaudeCode,
+    ClientId::Codex,
+    ClientId::Cursor,
+];
+
+impl ClientId {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeDesktop => "Claude Desktop",
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Cursor => "Cursor",
+        }
+    }
+
+    fn format(self) -> Format {
+        match self {
+            Self::Codex => Format::Toml,
+            _ => Format::Json,
+        }
+    }
+
+    fn can_connect(self) -> bool {
+        self != Self::ClaudeCode
+    }
+
+    fn config_path(self) -> PathBuf {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let env_dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        match self {
+            // ~/Library/Application Support, %APPDATA% or ~/.config.
+            Self::ClaudeDesktop => dirs::config_dir()
+                .unwrap_or_else(|| home.clone())
+                .join("Claude")
+                .join("claude_desktop_config.json"),
+            Self::ClaudeCode => env_dir("CLAUDE_CONFIG_DIR")
+                .unwrap_or(home)
+                .join(".claude.json"),
+            Self::Codex => env_dir("CODEX_HOME")
+                .unwrap_or_else(|| home.join(".codex"))
+                .join("config.toml"),
+            Self::Cursor => home.join(".cursor").join("mcp.json"),
+        }
+    }
+}
+
+/// Every supported app with whether it lists `command` as the Offrecord server.
+pub fn clients(command: &str) -> Vec<AgentClient> {
+    CLIENTS
+        .iter()
+        .map(|&id| {
+            let path = id.config_path();
+            let (connection, error) = match read_command(&path, id.format()) {
+                Ok(found) => (connection(found.as_deref(), command), None),
+                Err(e) => (Connection::NotConnected, Some(e)),
+            };
+            AgentClient {
+                id,
+                name: id.name(),
+                config_path: path.display().to_string(),
+                can_connect: id.can_connect(),
+                connection,
+                error,
+            }
+        })
+        .collect()
+}
+
+/// Adds Offrecord to the app's config, or points the entry at `command`.
+pub fn connect(id: ClientId, command: &str) -> Result<(), String> {
+    if !id.can_connect() {
+        return Err(format!("{} is connected with a command.", id.name()));
+    }
+    let format = id.format();
+    edit(&id.config_path(), |text| match format {
+        Format::Json => json_connect(text, command).map(Some),
+        Format::Toml => toml_connect(text, command).map(Some),
+    })
+}
+
+/// Removes Offrecord from the app's config; other servers stay.
+pub fn disconnect(id: ClientId) -> Result<(), String> {
+    if !id.can_connect() {
+        return Err(format!("{} is changed with a command.", id.name()));
+    }
+    let format = id.format();
+    edit(&id.config_path(), |text| match format {
+        Format::Json => json_disconnect(text),
+        Format::Toml => toml_disconnect(text),
+    })
+}
+
+fn connection(found: Option<&str>, command: &str) -> Connection {
+    match found {
+        None => Connection::NotConnected,
+        Some(c) if c == command => Connection::Connected,
+        Some(_) => Connection::Outdated,
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The file's text, or `None` when it doesn't exist yet.
+fn read_text(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Can't read {}: {e}", file_name(path))),
+    }
+}
+
+fn read_command(path: &Path, format: Format) -> Result<Option<String>, String> {
+    let Some(text) = read_text(path)? else {
+        return Ok(None);
+    };
+    let found = match format {
+        Format::Json => json_command(&text),
+        Format::Toml => toml_command(&text),
+    };
+    found.map_err(|e| format!("{} {e}", file_name(path)))
+}
+
+/// Rewrites the config through `change`, which returns `None` for no change.
+fn edit(
+    path: &Path,
+    change: impl FnOnce(&str) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    // Write through a symlink (dotfiles setups link these files) so the link stays.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = read_text(&target)?.unwrap_or_default();
+    let Some(new) = change(&text).map_err(|e| format!("{} {e}", file_name(path)))? else {
+        return Ok(());
+    };
+    fsutil::write_atomic(&target, new.as_bytes())
+        .map_err(|e| format!("Can't write {}: {e}", file_name(path)))
+}
+
+// ---------- JSON: `{"mcpServers": {"offrecord": {"command": ...}}}` ----------
+
+const JSON_KEY: &str = "mcpServers";
+
+/// A JSON object whose values stay as written, so rewriting the file keeps
+/// the keys in order and everything but the edited entry as it was.
+type RawObject = IndexMap<String, Box<RawValue>>;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Node {
+    Raw(Box<RawValue>),
+    Object(IndexMap<String, Node>),
+}
+
+fn json_object(text: &str) -> Result<RawObject, String> {
+    if text.trim().is_empty() {
+        return Ok(RawObject::new());
+    }
+    serde_json::from_str(text).map_err(|e| format!("isn't a JSON object: {e}"))
+}
+
+fn json_servers(root: &RawObject) -> Result<RawObject, String> {
+    match root.get(JSON_KEY) {
+        Some(raw) => serde_json::from_str(raw.get())
+            .map_err(|_| format!("has a \"{JSON_KEY}\" that isn't an object")),
+        None => Ok(RawObject::new()),
+    }
+}
+
+fn json_render(
+    original: &str,
+    root: RawObject,
+    servers: IndexMap<String, Node>,
+) -> Result<String, String> {
+    let mut out: IndexMap<String, Node> =
+        root.into_iter().map(|(k, v)| (k, Node::Raw(v))).collect();
+    // `insert` keeps the key's position when it is already there.
+    out.insert(JSON_KEY.to_string(), Node::Object(servers));
+    let mut text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
+    // Keep the file's ending: Claude Desktop writes its config without one.
+    if original.trim().is_empty() || original.ends_with('\n') {
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+fn raw_servers(servers: RawObject) -> IndexMap<String, Node> {
+    servers
+        .into_iter()
+        .map(|(k, v)| (k, Node::Raw(v)))
+        .collect()
+}
+
+/// The command the config lists for Offrecord (empty when it has none).
+fn json_command(text: &str) -> Result<Option<String>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("isn't valid JSON: {e}"))?;
+    Ok(value
+        .get(JSON_KEY)
+        .and_then(|s| s.get(SERVER_NAME))
+        .map(|entry| {
+            entry
+                .get("command")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .to_string()
+        }))
+}
+
+fn json_connect(text: &str, command: &str) -> Result<String, String> {
+    let root = json_object(text)?;
+    let mut servers = raw_servers(json_servers(&root)?);
+    let command = RawValue::from_string(serde_json::to_string(command).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let entry = IndexMap::from([("command".to_string(), Node::Raw(command))]);
+    servers.insert(SERVER_NAME.to_string(), Node::Object(entry));
+    json_render(text, root, servers)
+}
+
+fn json_disconnect(text: &str) -> Result<Option<String>, String> {
+    let root = json_object(text)?;
+    let mut servers = json_servers(&root)?;
+    if servers.shift_remove(SERVER_NAME).is_none() {
+        return Ok(None);
+    }
+    json_render(text, root, raw_servers(servers)).map(Some)
+}
+
+// ---------- TOML (Codex): `[mcp_servers.offrecord] command = ...` ----------
+
+const TOML_KEY: &str = "mcp_servers";
+
+fn toml_doc(text: &str) -> Result<DocumentMut, String> {
+    text.parse()
+        .map_err(|e: toml_edit::TomlError| format!("isn't valid TOML: {}", e.message()))
+}
+
+fn toml_command(text: &str) -> Result<Option<String>, String> {
+    let doc = toml_doc(text)?;
+    Ok(doc
+        .get(TOML_KEY)
+        .and_then(|s| s.get(SERVER_NAME))
+        .map(|entry| {
+            entry
+                .get("command")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .to_string()
+        }))
+}
+
+fn toml_connect(text: &str, command: &str) -> Result<String, String> {
+    let mut doc = toml_doc(text)?;
+    let servers = doc.entry(TOML_KEY).or_insert_with(|| {
+        // Only `[mcp_servers.offrecord]` is written, not an empty `[mcp_servers]`.
+        let mut t = Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    });
+    let servers = servers
+        .as_table_like_mut()
+        .ok_or_else(|| format!("has a \"{TOML_KEY}\" that isn't a table"))?;
+    match servers.get_mut(SERVER_NAME) {
+        // Keep the entry where it is; drop the args and env of another command.
+        Some(Item::Table(entry)) => {
+            entry.clear();
+            entry.insert("command", toml_edit::value(command));
+        }
+        _ => {
+            let mut entry = Table::new();
+            entry.insert("command", toml_edit::value(command));
+            servers.insert(SERVER_NAME, Item::Table(entry));
+        }
+    }
+    Ok(doc.to_string())
+}
+
+fn toml_disconnect(text: &str) -> Result<Option<String>, String> {
+    let mut doc = toml_doc(text)?;
+    let removed = doc
+        .get_mut(TOML_KEY)
+        .and_then(|s| s.as_table_like_mut())
+        .and_then(|s| s.remove(SERVER_NAME));
+    Ok(removed.map(|_| doc.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CMD: &str = "/Users/me/Library/Application Support/Offrecord/bin/offrecord-mcp";
+
+    const CLAUDE: &str = r#"{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "files-mcp"]
+    }
+  },
+  "coworkUserFilesPath": "/Users/me/Claude",
+  "preferences": {
+    "menuBarEnabled": false,
+    "allowed": [
+      "https://b.example",
+      "https://a.example"
+    ]
+  }
+}
+"#;
+
+    #[test]
+    fn json_connect_changes_only_the_entry() {
+        let out = json_connect(CLAUDE, CMD).unwrap();
+        let expected = CLAUDE.replace(
+            "      \"args\": [\"-y\", \"files-mcp\"]\n    }\n",
+            &format!(
+                "      \"args\": [\"-y\", \"files-mcp\"]\n    }},\n    \"offrecord\": {{\n      \"command\": \"{CMD}\"\n    }}\n"
+            ),
+        );
+        assert_eq!(out, expected);
+        assert_eq!(json_command(&out).unwrap().as_deref(), Some(CMD));
+    }
+
+    #[test]
+    fn json_connect_twice_is_the_same_file() {
+        let once = json_connect(CLAUDE, CMD).unwrap();
+        assert_eq!(json_connect(&once, CMD).unwrap(), once);
+    }
+
+    #[test]
+    fn json_connect_replaces_another_command_in_place() {
+        let old = json_connect(CLAUDE, "/old/offrecord-mcp").unwrap();
+        assert_eq!(
+            json_command(&old).unwrap().as_deref(),
+            Some("/old/offrecord-mcp")
+        );
+        assert_eq!(
+            json_connect(&old, CMD).unwrap(),
+            json_connect(CLAUDE, CMD).unwrap()
+        );
+    }
+
+    #[test]
+    fn json_connect_creates_the_file_and_the_servers_key() {
+        let out = json_connect("", CMD).unwrap();
+        assert_eq!(
+            out,
+            format!(
+                "{{\n  \"mcpServers\": {{\n    \"offrecord\": {{\n      \"command\": \"{CMD}\"\n    }}\n  }}\n}}\n"
+            )
+        );
+        let out = json_connect("{\"theme\": \"dark\"}", CMD).unwrap();
+        assert!(out.starts_with("{\n  \"theme\": \"dark\",\n  \"mcpServers\": {"));
+    }
+
+    #[test]
+    fn json_keeps_a_missing_final_newline() {
+        let bare = CLAUDE.trim_end();
+        let out = json_connect(bare, CMD).unwrap();
+        assert!(out.ends_with('}'));
+        assert_eq!(json_disconnect(&out).unwrap().as_deref(), Some(bare));
+    }
+
+    #[test]
+    fn json_escapes_the_command() {
+        let out = json_connect("", r#"C:\Users\me\offrecord-mcp.exe"#).unwrap();
+        assert_eq!(
+            json_command(&out).unwrap().as_deref(),
+            Some(r#"C:\Users\me\offrecord-mcp.exe"#)
+        );
+    }
+
+    #[test]
+    fn json_disconnect_restores_the_file() {
+        let connected = json_connect(CLAUDE, CMD).unwrap();
+        assert_eq!(
+            json_disconnect(&connected).unwrap().as_deref(),
+            Some(CLAUDE)
+        );
+        assert_eq!(json_disconnect(CLAUDE).unwrap(), None);
+        assert_eq!(json_disconnect("").unwrap(), None);
+    }
+
+    #[test]
+    fn json_refuses_what_it_cannot_parse() {
+        assert!(json_connect("{\"mcpServers\": ", CMD).is_err());
+        assert!(json_connect("[1, 2]", CMD).is_err());
+        assert!(json_connect("{\"mcpServers\": []}", CMD).is_err());
+        assert!(json_command("{oops").is_err());
+    }
+
+    #[test]
+    fn json_command_reads_entries_without_a_command() {
+        assert_eq!(json_command(CLAUDE).unwrap(), None);
+        assert_eq!(json_command("").unwrap(), None);
+        let url = r#"{"mcpServers": {"offrecord": {"url": "http://127.0.0.1:1/mcp"}}}"#;
+        assert_eq!(json_command(url).unwrap().as_deref(), Some(""));
+    }
+
+    const CODEX: &str = r#"model = "gpt-5"
+
+[projects."/Users/me/code"]
+trust_level = "trusted"
+
+[mcp_servers.files]
+command = "npx"
+args = ["-y", "files-mcp"]
+"#;
+
+    #[test]
+    fn toml_connect_appends_the_entry() {
+        let out = toml_connect(CODEX, CMD).unwrap();
+        assert_eq!(
+            out,
+            format!("{CODEX}\n[mcp_servers.offrecord]\ncommand = \"{CMD}\"\n")
+        );
+        assert_eq!(toml_command(&out).unwrap().as_deref(), Some(CMD));
+        assert_eq!(toml_connect(&out, CMD).unwrap(), out);
+    }
+
+    #[test]
+    fn toml_connect_creates_the_file() {
+        let out = toml_connect("", CMD).unwrap();
+        assert_eq!(
+            out,
+            format!("[mcp_servers.offrecord]\ncommand = \"{CMD}\"\n")
+        );
+    }
+
+    #[test]
+    fn toml_connect_replaces_another_command_in_place() {
+        let old = "[mcp_servers.offrecord]\ncommand = \"/old\"\nargs = [\"x\"]\n\n[other]\na = 1\n";
+        let out = toml_connect(old, CMD).unwrap();
+        assert_eq!(
+            out,
+            format!("[mcp_servers.offrecord]\ncommand = \"{CMD}\"\n\n[other]\na = 1\n")
+        );
+    }
+
+    #[test]
+    fn toml_disconnect_restores_the_file() {
+        let connected = toml_connect(CODEX, CMD).unwrap();
+        let back = toml_disconnect(&connected).unwrap().unwrap();
+        assert_eq!(back.trim_end(), CODEX.trim_end());
+        assert_eq!(toml_disconnect(CODEX).unwrap(), None);
+    }
+
+    #[test]
+    fn toml_refuses_what_it_cannot_parse() {
+        assert!(toml_connect("model = ", CMD).is_err());
+        assert!(toml_connect("mcp_servers = 3", CMD).is_err());
+        assert!(toml_command("[oops").is_err());
+    }
+
+    #[test]
+    fn connection_compares_the_command() {
+        assert_eq!(connection(None, CMD), Connection::NotConnected);
+        assert_eq!(connection(Some(CMD), CMD), Connection::Connected);
+        assert_eq!(connection(Some("/old"), CMD), Connection::Outdated);
+    }
+
+    #[test]
+    fn edit_writes_through_a_symlink_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-mcp.json");
+        fs::write(&real, CLAUDE).unwrap();
+        let link = dir.path().join("mcp.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(not(unix))]
+        fs::copy(&real, &link).unwrap();
+        edit(&link, |t| json_connect(t, CMD).map(Some)).unwrap();
+        assert_eq!(
+            json_command(&fs::read_to_string(&link).unwrap())
+                .unwrap()
+                .as_deref(),
+            Some(CMD)
+        );
+        #[cfg(unix)]
+        {
+            assert!(
+                fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert!(fs::read_to_string(&real).unwrap().contains("offrecord"));
+        }
+    }
+
+    #[test]
+    fn edit_leaves_an_unreadable_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude_desktop_config.json");
+        fs::write(&path, "{ broken").unwrap();
+        let err = edit(&path, |t| json_connect(t, CMD).map(Some)).unwrap_err();
+        assert!(
+            err.starts_with("claude_desktop_config.json isn't a JSON object"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ broken");
+    }
+
+    #[test]
+    fn edit_creates_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".cursor").join("mcp.json");
+        edit(&path, |t| json_connect(t, CMD).map(Some)).unwrap();
+        assert_eq!(
+            read_command(&path, Format::Json).unwrap().as_deref(),
+            Some(CMD)
+        );
+    }
+}

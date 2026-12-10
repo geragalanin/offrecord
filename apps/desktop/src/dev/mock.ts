@@ -4,7 +4,7 @@
  * Never loaded inside the app.
  */
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
+import type { AgentClient, AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
 import type { UpdateStatus } from "../lib/updates";
@@ -411,6 +411,47 @@ function callUi(): CallUi {
   }
 }
 
+const agentClients: AgentClient[] = [
+  {
+    id: "claude_desktop",
+    name: "Claude Desktop",
+    config_path: "/Users/you/Library/Application Support/Claude/claude_desktop_config.json",
+    can_connect: true,
+    connection: "not_connected",
+    error: null,
+  },
+  {
+    id: "claude_code",
+    name: "Claude Code",
+    config_path: "/Users/you/.claude.json",
+    can_connect: false,
+    connection: "connected",
+    error: null,
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    config_path: "/Users/you/.codex/config.toml",
+    can_connect: true,
+    connection: "outdated",
+    error: null,
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    config_path: "/Users/you/.cursor/mcp.json",
+    can_connect: true,
+    connection: "not_connected",
+    error: "mcp.json isn't a JSON object: expected value at line 3 column 1",
+  },
+];
+
+function setAgent(id: unknown, connection: AgentClient["connection"]) {
+  const client = agentClients.find((c) => c.id === id);
+  if (client) Object.assign(client, { connection, error: null });
+  return agentClients.map((c) => ({ ...c }));
+}
+
 const callsStatus: CallsStatus = {
   unsupported: null,
   detect: true,
@@ -629,6 +670,12 @@ export function install() {
         });
         return { duration_ms: 46 * 60_000, peaks };
       }
+      case "agent_clients":
+        return agentClients.map((c) => ({ ...c }));
+      case "connect_agent":
+        return setAgent(a.id, "connected");
+      case "disconnect_agent":
+        return setAgent(a.id, "not_connected");
       case "audio_only_estimate":
         return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000 };
       case "keep_audio_only":

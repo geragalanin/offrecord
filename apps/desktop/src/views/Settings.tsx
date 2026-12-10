@@ -807,7 +807,9 @@ function updateHint(status: UpdateStatus, info: AppInfo): ReactNode {
     case "checking":
       return "Checking GitHub…";
     case "downloading":
-      return `Downloading version ${status.version}…`;
+      return status.percent == null
+        ? `Downloading version ${status.version}…`
+        : `Downloading version ${status.version}… ${status.percent}%`;
     case "ready":
       if (info.recording) {
         return `Version ${status.version} is ready. Restart after the recording ends.`;

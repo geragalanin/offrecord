@@ -433,8 +433,8 @@ const callsStatus: CallsStatus = {
 };
 
 /**
- * Preview Settings → About with
- * `?update=ready|password|downloading|checking|failed|source|never` (default:
+ * Preview the update in Settings → About and the sidebar with
+ * `?update=ready|password|downloading|installing|checking|failed|source|never` (default:
  * up to date; `password`: ready in a copy that asks for a password to install,
  * like the .deb package).
  */
@@ -450,7 +450,9 @@ function updateStatus(): UpdateStatus {
     case "password":
       return { ...base, state: "ready", version: "0.2.0" };
     case "downloading":
-      return { ...base, state: "downloading", version: "0.2.0" };
+      return { ...base, state: "downloading", version: "0.2.0", percent: 42 };
+    case "installing":
+      return { ...base, state: "installing", version: "0.2.0" };
     case "checking":
       return { ...base, state: "checking" };
     case "failed":

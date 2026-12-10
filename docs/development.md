@@ -66,7 +66,8 @@ The call windows can be reviewed in the browser too:
 `http://localhost:1420/prompt.html?ui=prompt` (also `offer`, `starting`,
 `recording`, `notice`, `saved`, `saved&key`, `error`; `prompt&audio` for an
 app set to audio only) and `setup.html` for the first-launch permission setup.
-Settings → About takes `?update=ready|password|downloading|checking|failed|source|never`.
+Settings → About and the sidebar take
+`?update=ready|password|downloading|installing|checking|failed|source|never`.
 
 ## Testing desktop call recording (macOS 14.2+)
 

@@ -208,7 +208,9 @@ listed in `offrecord_capture::apps` and work the same way).
    fitting 1280×720; a writer thread repeats the latest frame at 15 fps on the
    same host clock as the audio and feeds them to ffmpeg on a second pipe
    (fd 3), which encodes H.264 (VideoToolbox) next to the audio in a streaming
-   Matroska file.
+   Matroska file. An encoder is used only after it encodes a few test frames:
+   ffmpeg lists VideoToolbox on Macs that can't open it (virtual machines), and
+   then a software encoder takes over.
 4. **Staging.** ffmpeg's output is appended to `staging/<id>/segment-000.webm`
    through the same `SessionWriter` the native host uses (`session.json` with
    `platform: "microsoft-teams"`, `progress.json`, `timeline.jsonl`, the

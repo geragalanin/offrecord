@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
 
@@ -37,6 +38,8 @@ pub struct Ffmpeg {
     pub ffmpeg: PathBuf,
     pub ffprobe: PathBuf,
     encoders: HashSet<String>,
+    /// The H.264 encoder that opened on this machine, found on first use.
+    h264: Arc<OnceLock<Option<&'static str>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +143,7 @@ impl Ffmpeg {
             ffmpeg,
             ffprobe,
             encoders: HashSet::new(),
+            h264: Arc::default(),
         };
         let out = me.capture(&me.ffmpeg.clone(), ["-hide_banner", "-encoders"])?;
         me.encoders = parse_encoders(&out);
@@ -150,11 +154,41 @@ impl Ffmpeg {
         self.encoders.contains(name)
     }
 
-    /// Best available H.264 encoder (hardware first), if any.
+    /// Best H.264 encoder that works here (hardware first), if any.
+    ///
+    /// A listed encoder can still fail to open: ffmpeg lists
+    /// `h264_videotoolbox` on Macs without video encoding hardware (virtual
+    /// machines) and when the hardware is unavailable. Each candidate encodes
+    /// a few test frames, once per `Ffmpeg`, and the first that succeeds wins.
     pub fn h264_encoder(&self) -> Option<&'static str> {
-        ["h264_videotoolbox", "libx264", "libopenh264", "h264_mf"]
-            .into_iter()
-            .find(|e| self.has_encoder(e))
+        *self.h264.get_or_init(|| {
+            ["h264_videotoolbox", "libx264", "libopenh264", "h264_mf"]
+                .into_iter()
+                .filter(|e| self.has_encoder(e))
+                .find(|e| self.encodes_h264(e))
+        })
+    }
+
+    fn encodes_h264(&self, encoder: &str) -> bool {
+        let ok = self
+            .run([
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x180:rate=15:duration=0.2",
+                "-c:v",
+                encoder,
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "null",
+                "-",
+            ])
+            .is_ok();
+        if !ok {
+            tracing::warn!(encoder, "H.264 encoder is listed but does not open");
+        }
+        ok
     }
 
     /// Runs ffmpeg with the given arguments (`-hide_banner -loglevel error -y` prepended).

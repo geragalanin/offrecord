@@ -40,7 +40,7 @@ import {
   type Theme,
 } from "../lib/api";
 import { keys } from "../lib/data";
-import { formatDateTime, LANGUAGES } from "../lib/format";
+import { formatAgo, formatDateTime, LANGUAGES } from "../lib/format";
 import type { Router, SettingsSection } from "../lib/route";
 import { RELEASES_URL, type UpdateStatus, updatesApi, useUpdateStatus } from "../lib/updates";
 import { CallsSettings } from "./CallsSettings";
@@ -933,6 +933,9 @@ function AgentRow({
   const notFound = client.can_connect && !client.found;
   // Something went wrong: show the way by hand at once.
   const showManual = client.can_connect && (manual || problem != null);
+  // Proof the app loads Offrecord; until then, say what restart it needs.
+  const seen =
+    client.last_seen_ms != null ? `Last loaded ${formatAgo(client.last_seen_ms)}.` : null;
   const hint = problem ? (
     <span className="text-danger">Couldn't connect automatically. {problem}</span>
   ) : notFound ? (
@@ -944,7 +947,7 @@ function AgentRow({
       "Set up for another copy of Offrecord. Run the copied commands in Terminal."
     )
   ) : connected ? (
-    AGENT_HINTS[client.id].connected
+    (seen ?? AGENT_HINTS[client.id].connected)
   ) : (
     AGENT_HINTS[client.id].idle
   );
@@ -954,6 +957,9 @@ function AgentRow({
         <div className="min-w-0">
           <div className="text-[13px] font-medium">{client.name}</div>
           <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div>
+          {seen && !connected ? (
+            <div className="mt-0.5 text-[12px] text-fg-subtle">{seen}</div>
+          ) : null}
           {!client.can_connect && !connected ? (
             <code className="selectable mt-1 block truncate font-mono text-[11px] text-fg-subtle">
               {command.split("\n").at(-1)}

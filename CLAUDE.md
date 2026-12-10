@@ -97,6 +97,14 @@ when it has nothing to say); pushes do not trigger it again, a
   of its processes both records from a microphone and plays audio. Adding an
   app means listing its bundle ids in `offrecord_capture::apps`; no window
   titles or other app internals that change with updates.
+- **Agents connect through their own config.** Settings → Agents edits the
+  config files of Claude Desktop, Codex (shared with the ChatGPT app) and
+  Cursor and gives Claude Code a command (`apps/desktop/src-tauri/src/agents.rs`);
+  the MCP server records which app started it, so each row shows whether the
+  connection really works. When one of these apps changes how it stores MCP
+  servers, update `agents.rs`, the manual steps (`ManualSteps` in
+  `Settings.tsx`) and `docs/mcp.md` together. The release check in
+  `docs/development.md` catches such changes.
 - **Don't cover the call.** The recording indicator is the menu bar (red
   icon, running time, Stop, Show Recording Controls). Floating windows appear
   only for a decision (the prompt), a problem (a notice or an error) or when

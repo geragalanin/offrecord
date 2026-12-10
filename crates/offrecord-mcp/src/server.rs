@@ -6,12 +6,17 @@ use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use offrecord_core::config::Config;
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{Meeting, StageStatus};
-use offrecord_core::paths;
 use offrecord_core::transcript::{TRANSCRIPT_MD, Transcript, format_timestamp, speaker_name};
+use offrecord_core::{mcp_clients, paths};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{Json, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::model::{
+    Implementation, InitializeRequestParams, InitializeResult, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{
+    ErrorData as McpError, Json, RoleServer, ServerHandler, tool, tool_handler, tool_router,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -479,6 +484,28 @@ impl ServerHandler for OffrecordServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("offrecord", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        // Settings → Agents shows which apps load Offrecord (mcp_clients).
+        // Only the app's name and version: never what it asks.
+        let seen = mcp_clients::ClientSeen {
+            name: request.client_info.name.clone(),
+            version: request.client_info.version.clone(),
+            server: std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            last_seen_ms: Utc::now().timestamp_millis(),
+        };
+        if let Err(e) = mcp_clients::record(&mcp_clients::dir(), &seen) {
+            tracing::warn!("couldn't record the MCP client: {e}");
+        }
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
     }
 }
 

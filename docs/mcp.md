@@ -4,7 +4,8 @@ Offrecord ships an MCP server, `offrecord-mcp`, that gives your AI agents
 read-only access to your meetings. It runs on your computer over stdio, reads
 the local search index and library folder, and works while the Offrecord app is
 closed, once the app has run and built the index. Nothing is uploaded by the
-server itself; what an agent does with the text is up to that agent.
+server itself; what an agent does with the text is up to that agent. The only
+thing it writes is which app started it and when, for Settings → Agents.
 
 ## Tools
 
@@ -30,7 +31,8 @@ Open **Agents (MCP)** in the app's sidebar:
 **Connect** adds an `offrecord` entry to that app's config file and changes
 nothing else in it; the trash button removes the entry. Each row shows whether
 the app is connected, or **Update** when it points at another copy of the
-server.
+server, and when the app last loaded Offrecord ("Last loaded 2 hours ago").
+Until a connected app has loaded it, the row says what restart it needs.
 
 If Offrecord can't connect an app (the app isn't found, or its config file
 can't be read or changed), the row says why and shows the steps to do it by

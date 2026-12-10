@@ -420,6 +420,7 @@ const agentClients: AgentClient[] = [
     found: true,
     connection: "not_connected",
     error: null,
+    last_seen_ms: null,
   },
   {
     id: "claude_code",
@@ -429,6 +430,7 @@ const agentClients: AgentClient[] = [
     found: true,
     connection: "connected",
     error: null,
+    last_seen_ms: now - 2 * H,
   },
   {
     id: "codex",
@@ -438,6 +440,7 @@ const agentClients: AgentClient[] = [
     found: true,
     connection: "outdated",
     error: null,
+    last_seen_ms: null,
   },
   {
     id: "cursor",
@@ -447,6 +450,7 @@ const agentClients: AgentClient[] = [
     found: true,
     connection: "not_connected",
     error: "mcp.json isn't a JSON object: expected value at line 3 column 1",
+    last_seen_ms: null,
   },
 ];
 

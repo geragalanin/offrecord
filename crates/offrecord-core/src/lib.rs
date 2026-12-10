@@ -12,6 +12,7 @@ pub mod import;
 pub mod index;
 pub mod library;
 pub mod llm;
+pub mod mcp_clients;
 pub mod meeting;
 pub mod native_host;
 pub mod notes;

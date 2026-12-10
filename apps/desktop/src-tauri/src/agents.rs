@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
-use offrecord_core::fsutil;
+use offrecord_core::{fsutil, mcp_clients};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use toml_edit::{DocumentMut, Item, Table};
@@ -59,6 +59,8 @@ pub struct AgentClient {
     connection: Connection,
     /// The config exists but couldn't be read; Offrecord leaves it alone.
     error: Option<String>,
+    /// When the app last started this server (`offrecord_core::mcp_clients`).
+    last_seen_ms: Option<i64>,
 }
 
 const CLIENTS: [ClientId; 4] = [
@@ -120,8 +122,37 @@ impl ClientId {
     }
 }
 
+/// The row for the name an app sends when it starts the server. Matched by
+/// part of the name: apps rename their clients (`claude-ai`, `claude-code`,
+/// `codex-mcp-client`, `cursor-vscode`), and the ChatGPT app runs Codex's.
+pub fn client_for(name: &str) -> Option<ClientId> {
+    let name = name.to_lowercase();
+    let has = |part: &str| name.contains(part);
+    if has("claude-code") || has("claude code") {
+        Some(ClientId::ClaudeCode)
+    } else if has("claude") {
+        Some(ClientId::ClaudeDesktop)
+    } else if has("codex") || has("chatgpt") || has("openai") {
+        Some(ClientId::Codex)
+    } else if has("cursor") {
+        Some(ClientId::Cursor)
+    } else {
+        None
+    }
+}
+
+/// When each app last started the server at `command`; a start of another
+/// copy (an older install) doesn't show that the current entry works.
+fn last_seen(seen: &[mcp_clients::ClientSeen], id: ClientId, command: &str) -> Option<i64> {
+    seen.iter()
+        .filter(|s| client_for(&s.name) == Some(id) && s.server == command)
+        .map(|s| s.last_seen_ms)
+        .max()
+}
+
 /// Every supported app with whether it lists `command` as the Offrecord server.
 pub fn clients(command: &str) -> Vec<AgentClient> {
+    let seen = mcp_clients::list(&mcp_clients::dir());
     CLIENTS
         .iter()
         .map(|&id| {
@@ -138,6 +169,7 @@ pub fn clients(command: &str) -> Vec<AgentClient> {
                 found: id.found(&path),
                 connection,
                 error,
+                last_seen_ms: last_seen(&seen, id, command),
             }
         })
         .collect()
@@ -569,6 +601,37 @@ args = ["-y", "files-mcp"]
         assert!(toml_connect("model = ", CMD).is_err());
         assert!(toml_connect("mcp_servers = 3", CMD).is_err());
         assert!(toml_command("[oops").is_err());
+    }
+
+    #[test]
+    fn client_names_map_to_rows() {
+        assert_eq!(client_for("claude-ai"), Some(ClientId::ClaudeDesktop));
+        assert_eq!(client_for("claude-code"), Some(ClientId::ClaudeCode));
+        assert_eq!(client_for("Claude Code"), Some(ClientId::ClaudeCode));
+        assert_eq!(client_for("codex-mcp-client"), Some(ClientId::Codex));
+        assert_eq!(client_for("codex_app"), Some(ClientId::Codex));
+        assert_eq!(client_for("ChatGPT"), Some(ClientId::Codex));
+        assert_eq!(client_for("cursor-vscode"), Some(ClientId::Cursor));
+        assert_eq!(client_for("windsurf"), None);
+    }
+
+    #[test]
+    fn last_seen_counts_only_the_current_server() {
+        let seen = |name: &str, server: &str, at| mcp_clients::ClientSeen {
+            name: name.into(),
+            version: "1".into(),
+            server: server.into(),
+            last_seen_ms: at,
+        };
+        let all = [
+            seen("claude-ai", CMD, 5),
+            seen("claude-ai-beta", CMD, 9),
+            seen("claude-ai", "/old/offrecord-mcp", 20),
+            seen("cursor-vscode", CMD, 7),
+        ];
+        assert_eq!(last_seen(&all, ClientId::ClaudeDesktop, CMD), Some(9));
+        assert_eq!(last_seen(&all, ClientId::Cursor, CMD), Some(7));
+        assert_eq!(last_seen(&all, ClientId::Codex, CMD), None);
     }
 
     #[test]

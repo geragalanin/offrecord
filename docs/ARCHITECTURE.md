@@ -645,6 +645,18 @@ one job per platform and a last one that puts them together:
 works while the app is closed. Tools: `list_recordings`, `get_recording`,
 `get_transcript`, `search_transcripts`, `get_recording_files`.
 
+The server writes one thing: on `initialize`, `mcp-clients/<name>.json` in the
+app data folder (`offrecord_core::mcp_clients`) with the name and version the
+app sends, the server's path and the time. An app update that moves or
+reformats its config leaves Offrecord's entry in a file nothing reads, and
+only the app starting the server proves the connection works, so Settings →
+Agents shows "Last loaded 2 hours ago" for a connected app (and the restart
+it needs until then). One file per name, so apps starting the server at once
+don't overwrite each other. Names are matched to rows by part (`claude-code`,
+`claude`, `codex`/`chatgpt`/`openai`, `cursor`; Claude Desktop sends
+`claude-ai`), and only starts of the current server path count, so an old
+install doesn't vouch for a new entry.
+
 Stdio rather than a local HTTP server: the agent starts the binary itself, so
 there is no port, no access token to keep secret and nothing to switch on, and
 it works while Offrecord is closed.

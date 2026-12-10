@@ -95,6 +95,8 @@ export interface AgentClient {
   connection: "connected" | "outdated" | "not_connected";
   /** The config exists but couldn't be read; Offrecord leaves it alone. */
   error: string | null;
+  /** When the app last started the server at the current path. */
+  last_seen_ms: number | null;
 }
 
 /** A recording still in progress, or stopped and being saved to the library. */

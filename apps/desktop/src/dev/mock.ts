@@ -270,6 +270,20 @@ const lines: [string, number, string][] = [
   ["s2", 71_000, "Agreed. I'll write the release notes and share them on Thursday."],
 ];
 
+// The conversation repeated across the first minutes of the meeting, so the
+// transcript is long enough to scroll and to follow playback.
+const ROUND_MS = 80_000;
+const segments = Array.from({ length: 8 }, (_, round) =>
+  lines.map(([speaker, start, text]) => [speaker, start + round * ROUND_MS, text] as const),
+)
+  .flat()
+  .map(([speaker, start, text], i, all) => ({
+    speaker,
+    start_ms: start,
+    end_ms: (all[i + 1]?.[1] ?? start + 8000) - 500,
+    text,
+  }));
+
 const detail: MeetingDetail = {
   meeting: {
     id: "m1",
@@ -329,12 +343,7 @@ const detail: MeetingDetail = {
     language: "en",
     provider: "xai",
     model: "grok-voice-transcribe-2.0",
-    segments: lines.map(([speaker, start, text], i) => ({
-      speaker,
-      start_ms: start,
-      end_ms: (lines[i + 1]?.[1] ?? start + 8000) - 500,
-      text,
-    })),
+    segments,
   },
   notes: null,
   summary_markdown:

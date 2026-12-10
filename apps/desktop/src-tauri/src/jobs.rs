@@ -223,6 +223,47 @@ pub fn spawn_staging_watcher(app: AppHandle) {
     });
 }
 
+/// Watches the library folder for meetings added, changed, renamed or
+/// deleted outside the app (the CLI, Finder, a synced folder), updates the
+/// index and tells the UI. The app's own writes show up here too; indexing
+/// them again is harmless.
+pub fn spawn_library_watcher(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        let mut last: Option<(PathBuf, index::LibrarySnapshot)> = None;
+        loop {
+            tick.tick().await;
+            let Some(library) = app.state::<AppState>().library() else {
+                last = None;
+                continue;
+            };
+            let scan = library.clone();
+            let Ok(now) =
+                tauri::async_runtime::spawn_blocking(move || index::LibrarySnapshot::take(&scan))
+                    .await
+            else {
+                continue;
+            };
+            // A new library folder was just indexed from scratch; only
+            // later changes count.
+            if let Some((dir, before)) = &last
+                && *dir == library
+            {
+                let changes = index::diff_snapshots(before, &now);
+                if !changes.is_empty() {
+                    let app2 = app.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        app2.state::<AppState>().apply_library_changes(&changes)
+                    })
+                    .await;
+                    notify(&app, None);
+                }
+            }
+            last = Some((library, now));
+        }
+    });
+}
+
 /// After a crash, stages left "running" are queued again.
 pub fn resume_interrupted(state: &AppState) {
     let Some(library) = state.library() else {

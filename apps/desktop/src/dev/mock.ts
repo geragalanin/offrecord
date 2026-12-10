@@ -432,7 +432,7 @@ const agentClients: AgentClient[] = [
   },
   {
     id: "codex",
-    name: "Codex",
+    name: "ChatGPT and Codex",
     config_path: "/Users/you/.codex/config.toml",
     can_connect: true,
     found: true,

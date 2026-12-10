@@ -651,7 +651,9 @@ it works while Offrecord is closed.
 
 **Connecting apps** (`apps/desktop/src-tauri/src/agents.rs`, Settings →
 Agents). Claude Desktop, Codex and Cursor read MCP servers from a config file
-at startup; Claude Desktop has no link or command that adds one. So **Connect**
+at startup; Claude Desktop has no link or command that adds one. The ChatGPT
+desktop app, the Codex CLI and the IDE extension share `~/.codex/config.toml`,
+so one row covers them. So **Connect**
 adds the `offrecord` entry to that file (`claude_desktop_config.json`,
 `~/.codex/config.toml`, `~/.cursor/mcp.json`) and the row says what restart
 the app needs. The same file holds each app's own settings, so the edit:

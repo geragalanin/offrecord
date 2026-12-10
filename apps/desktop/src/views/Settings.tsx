@@ -798,8 +798,8 @@ const AGENT_HINTS: Record<AgentClientId, { idle: string; connected: string }> = 
     connected: "Works in every project.",
   },
   codex: {
-    idle: "Adds Offrecord to the Codex app and CLI.",
-    connected: "Restart Codex if it's open.",
+    idle: "Adds Offrecord to the ChatGPT desktop app, the Codex CLI and the IDE extension.",
+    connected: "Restart the ChatGPT app or Codex if it's open.",
   },
   cursor: {
     idle: "Adds Offrecord to Cursor's agent.",
@@ -832,57 +832,72 @@ function CodeBlock({ code }: { code: string }) {
  */
 function ManualSteps({ id, path }: { id: AgentClientId; path: string }) {
   const entry = `"offrecord": {\n  "command": ${JSON.stringify(path)}\n}`;
-  const steps: ReactNode[] =
+  // Numbered steps, then another way to do the same.
+  const [steps, other]: [ReactNode[], ReactNode] =
     id === "claude_desktop"
       ? [
-          <>
-            In Claude, open Settings → Desktop app → Extensions and click Edit config. Open{" "}
-            <code>claude_desktop_config.json</code> in a text editor.
-          </>,
-          <>
-            Add this inside <code>"mcpServers"</code>, with a comma between it and any server
-            already there:
-            <CodeBlock code={entry} />
-          </>,
-          "Save the file, quit Claude completely and open it again.",
+          [
+            <>
+              In Claude, open Settings → Desktop app → Extensions and click Edit config. Open{" "}
+              <code>claude_desktop_config.json</code> in a text editor.
+            </>,
+            <>
+              Add this inside <code>"mcpServers"</code>, with a comma between it and any server
+              already there:
+              <CodeBlock code={entry} />
+            </>,
+            "Save the file, quit Claude completely and open it again.",
+          ],
+          null,
         ]
       : id === "codex"
         ? [
+            [
+              "In the ChatGPT app, open Settings → Plugins → MCPs, click Add and choose Add MCP server.",
+              <>
+                Enter the name <code>offrecord</code>, choose STDIO and paste this into Command to
+                launch, then click Save:
+                <CodeBlock code={path} />
+              </>,
+              "Restart the ChatGPT app. Codex in Terminal and in your editor gets it too.",
+            ],
             <>
-              Run this in Terminal:
+              Or run this in Terminal:
               <CodeBlock code={`codex mcp add offrecord -- "${path}"`} />
             </>,
-            <>
-              No <code>codex</code> command? Add this to <code>~/.codex/config.toml</code> instead:
-              <CodeBlock code={`[mcp_servers.offrecord]\ncommand = ${JSON.stringify(path)}`} />
-            </>,
-            "Restart Codex if it's open.",
           ]
         : [
-            <div key="link" className="flex flex-wrap items-center gap-2">
-              <Button size="sm" onClick={() => void api.openAgentInstallLink("cursor")}>
-                <ExternalLink className="h-3.5 w-3.5" /> Add in Cursor
-              </Button>
-              <span>Cursor shows the server and asks to install it.</span>
-            </div>,
+            [
+              <div key="link" className="flex flex-wrap items-center gap-2">
+                <Button size="sm" onClick={() => void api.openAgentInstallLink("cursor")}>
+                  <ExternalLink className="h-3.5 w-3.5" /> Add in Cursor
+                </Button>
+                <span>Cursor shows the server and asks to install it.</span>
+              </div>,
+            ],
             <>
-              Or add this inside <code>"mcpServers"</code> in <code>~/.cursor/mcp.json</code>:
+              Or add this inside <code>"mcpServers"</code> in <code>~/.cursor/mcp.json</code> and
+              restart Cursor:
               <CodeBlock code={entry} />
             </>,
-            "Restart Cursor if it's open.",
           ];
   return (
-    <ol className="mt-3 flex flex-col gap-3 rounded-lg border border-border bg-subtle p-3 text-[12px] text-fg-muted">
-      {steps.map((step, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list of steps
-        <li key={i} className="flex gap-2.5">
-          <span className="tabular flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-[11px] font-medium text-fg">
-            {i + 1}
-          </span>
-          <div className="min-w-0 flex-1 pt-0.5">{step}</div>
-        </li>
-      ))}
-    </ol>
+    <div className="mt-3 rounded-lg border border-border bg-subtle p-3 text-[12px] text-fg-muted">
+      <ol className="flex flex-col gap-3">
+        {steps.map((step, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list of steps
+          <li key={i} className="flex gap-2.5">
+            {steps.length > 1 ? (
+              <span className="tabular flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-[11px] font-medium text-fg">
+                {i + 1}
+              </span>
+            ) : null}
+            <div className="min-w-0 flex-1 pt-0.5">{step}</div>
+          </li>
+        ))}
+      </ol>
+      {other ? <div className="mt-3 border-t border-border pt-3">{other}</div> : null}
+    </div>
   );
 }
 
@@ -1012,7 +1027,7 @@ function Agents({ info }: { info: AppInfo }) {
   return (
     <Section
       title="Agents (MCP)"
-      description="Let Claude, Codex, Cursor and other AI apps search and read your meetings. The server runs on this computer, read-only, and works while Offrecord is closed."
+      description="Let Claude, ChatGPT, Codex, Cursor and other AI apps search and read your meetings. The server runs on this computer, read-only, and works while Offrecord is closed."
     >
       {!info.mcp_path ? (
         <Notice className="mb-4">

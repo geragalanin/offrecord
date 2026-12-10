@@ -24,7 +24,7 @@ Open **Agents (MCP)** in the app's sidebar:
 | --- | --- |
 | Claude Desktop | Click **Connect**, then quit Claude completely and open it again. |
 | Claude Code | Click **Copy command** and run it in Terminal. It works in every project and in the Claude app's Code tab. |
-| Codex (app and CLI) | Click **Connect**; restart Codex if it's open. |
+| ChatGPT and Codex | Click **Connect**; restart the ChatGPT app or Codex if it's open. The ChatGPT desktop app, the Codex CLI and the IDE extension share one config. |
 | Cursor | Click **Connect**; restart Cursor if it's open. |
 
 **Connect** adds an `offrecord` entry to that app's config file and changes
@@ -72,7 +72,9 @@ prompt instead.
 }
 ```
 
-Codex, in Terminal:
+ChatGPT desktop app: Settings → Plugins → MCPs → Add → Add MCP server. Enter
+the name `offrecord`, choose STDIO, paste the server path into Command to
+launch, save and restart the app. Or, in Terminal:
 
 ```bash
 codex mcp add offrecord -- "$HOME/Library/Application Support/Offrecord/bin/offrecord-mcp"

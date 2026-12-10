@@ -1,6 +1,7 @@
 //! Connects AI apps to the Offrecord MCP server.
 //!
-//! Claude Desktop, Codex and Cursor read their MCP servers from a config file
+//! Claude Desktop, ChatGPT and Codex (one shared config) and Cursor read
+//! their MCP servers from a config file
 //! at startup and offer no link or command that adds one, so Offrecord adds
 //! itself to that file when the user clicks Connect. These files also hold
 //! the apps' own settings: the edit changes only the `offrecord` entry, keeps
@@ -72,7 +73,9 @@ impl ClientId {
         match self {
             Self::ClaudeDesktop => "Claude Desktop",
             Self::ClaudeCode => "Claude Code",
-            Self::Codex => "Codex",
+            // The ChatGPT desktop app, the Codex CLI and the IDE extension
+            // share `~/.codex/config.toml`.
+            Self::Codex => "ChatGPT and Codex",
             Self::Cursor => "Cursor",
         }
     }
@@ -147,7 +150,7 @@ pub fn connect(id: ClientId, command: &str) -> Result<(), String> {
     }
     let path = id.config_path();
     if !id.found(&path) {
-        return Err(format!("{} wasn't found on this computer.", id.name()));
+        return Err(format!("Can't find {} on this computer.", id.name()));
     }
     connect_at(&path, id.format(), command)
 }

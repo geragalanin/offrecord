@@ -53,6 +53,8 @@ pub struct AgentClient {
     config_path: String,
     /// Offrecord can edit the config itself; otherwise the UI gives a command.
     can_connect: bool,
+    /// The app has run on this computer (its config folder exists).
+    found: bool,
     connection: Connection,
     /// The config exists but couldn't be read; Offrecord leaves it alone.
     error: Option<String>,
@@ -84,6 +86,15 @@ impl ClientId {
 
     fn can_connect(self) -> bool {
         self != Self::ClaudeCode
+    }
+
+    /// Without the config folder the app is missing, or keeps its settings
+    /// somewhere else now: a new file there would show "Connected" for a
+    /// file nothing reads, so Connect refuses and the UI gives manual steps.
+    /// `~/.claude.json` sits in the home folder, so for Claude Code only the
+    /// file itself counts.
+    fn found(self, path: &Path) -> bool {
+        path.is_file() || (self != Self::ClaudeCode && path.parent().is_some_and(Path::is_dir))
     }
 
     fn config_path(self) -> PathBuf {
@@ -121,6 +132,7 @@ pub fn clients(command: &str) -> Vec<AgentClient> {
                 name: id.name(),
                 config_path: path.display().to_string(),
                 can_connect: id.can_connect(),
+                found: id.found(&path),
                 connection,
                 error,
             }
@@ -133,11 +145,23 @@ pub fn connect(id: ClientId, command: &str) -> Result<(), String> {
     if !id.can_connect() {
         return Err(format!("{} is connected with a command.", id.name()));
     }
-    let format = id.format();
-    edit(&id.config_path(), |text| match format {
+    let path = id.config_path();
+    if !id.found(&path) {
+        return Err(format!("{} wasn't found on this computer.", id.name()));
+    }
+    connect_at(&path, id.format(), command)
+}
+
+fn connect_at(path: &Path, format: Format, command: &str) -> Result<(), String> {
+    edit(path, |text| match format {
         Format::Json => json_connect(text, command).map(Some),
         Format::Toml => toml_connect(text, command).map(Some),
-    })
+    })?;
+    // Read it back: what counts is what the app will read.
+    match read_command(path, format)? {
+        Some(c) if c == command => Ok(()),
+        _ => Err(format!("{} didn't keep the change.", file_name(path))),
+    }
 }
 
 /// Removes Offrecord from the app's config; other servers stay.
@@ -145,11 +169,36 @@ pub fn disconnect(id: ClientId) -> Result<(), String> {
     if !id.can_connect() {
         return Err(format!("{} is changed with a command.", id.name()));
     }
-    let format = id.format();
-    edit(&id.config_path(), |text| match format {
+    disconnect_at(&id.config_path(), id.format())
+}
+
+fn disconnect_at(path: &Path, format: Format) -> Result<(), String> {
+    edit(path, |text| match format {
         Format::Json => json_disconnect(text),
         Format::Toml => toml_disconnect(text),
-    })
+    })?;
+    match read_command(path, format)? {
+        None => Ok(()),
+        Some(_) => Err(format!("{} didn't keep the change.", file_name(path))),
+    }
+}
+
+/// Cursor's own install link: Cursor shows the server and asks to add it,
+/// which keeps working however Cursor stores its settings.
+pub fn cursor_install_link(command: &str) -> String {
+    use base64::Engine;
+    let config = serde_json::json!({ "command": command }).to_string();
+    let encoded: String = base64::engine::general_purpose::STANDARD
+        .encode(config)
+        .chars()
+        .map(|c| match c {
+            '+' => "%2B".to_string(),
+            '/' => "%2F".to_string(),
+            '=' => "%3D".to_string(),
+            c => c.to_string(),
+        })
+        .collect();
+    format!("cursor://anysphere.cursor-deeplink/mcp/install?name={SERVER_NAME}&config={encoded}")
 }
 
 fn connection(found: Option<&str>, command: &str) -> Connection {
@@ -569,13 +618,54 @@ args = ["-y", "files-mcp"]
     }
 
     #[test]
-    fn edit_creates_a_missing_file() {
+    fn connect_creates_a_missing_file_and_reads_it_back() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".cursor").join("mcp.json");
-        edit(&path, |t| json_connect(t, CMD).map(Some)).unwrap();
+        let path = dir.path().join("mcp.json");
+        connect_at(&path, Format::Json, CMD).unwrap();
         assert_eq!(
             read_command(&path, Format::Json).unwrap().as_deref(),
             Some(CMD)
         );
+        disconnect_at(&path, Format::Json).unwrap();
+        assert_eq!(read_command(&path, Format::Json).unwrap(), None);
+        let toml = dir.path().join("config.toml");
+        connect_at(&toml, Format::Toml, CMD).unwrap();
+        assert_eq!(
+            read_command(&toml, Format::Toml).unwrap().as_deref(),
+            Some(CMD)
+        );
+    }
+
+    #[test]
+    fn an_app_without_its_config_folder_is_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join(".cursor").join("mcp.json");
+        assert!(!ClientId::Cursor.found(&missing));
+        fs::create_dir(dir.path().join(".cursor")).unwrap();
+        assert!(ClientId::Cursor.found(&missing));
+        // ~/.claude.json lives in the home folder, which always exists.
+        let claude = dir.path().join(".claude.json");
+        assert!(!ClientId::ClaudeCode.found(&claude));
+        fs::write(&claude, "{}").unwrap();
+        assert!(ClientId::ClaudeCode.found(&claude));
+    }
+
+    #[test]
+    fn cursor_link_carries_the_command() {
+        use base64::Engine;
+        let link = cursor_install_link(CMD);
+        let config = link
+            .strip_prefix("cursor://anysphere.cursor-deeplink/mcp/install?name=offrecord&config=")
+            .unwrap();
+        assert!(!config.contains(['+', '/', '=']));
+        let config = config
+            .replace("%2B", "+")
+            .replace("%2F", "/")
+            .replace("%3D", "=");
+        let json = base64::engine::general_purpose::STANDARD
+            .decode(config)
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(value, serde_json::json!({ "command": CMD }));
     }
 }

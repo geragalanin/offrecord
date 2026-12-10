@@ -1,7 +1,16 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowRight, Check, ExternalLink, FolderOpen, KeyRound, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  FolderOpen,
+  KeyRound,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import {
   Badge,
@@ -804,6 +813,79 @@ function claudeCodeCommand(path: string, update: boolean) {
   return update ? `claude mcp remove --scope user offrecord\n${add}` : add;
 }
 
+function CodeBlock({ code }: { code: string }) {
+  return (
+    <div className="mt-1.5 flex items-start gap-2">
+      <pre className="selectable min-w-0 flex-1 overflow-x-auto rounded-md border border-border bg-bg px-2.5 py-2 font-mono text-[11px] leading-relaxed text-fg">
+        {code}
+      </pre>
+      <CopyButton text={code} />
+    </div>
+  );
+}
+
+/**
+ * How to add the server without Offrecord: when the app isn't found, its
+ * config can't be read or changed, or a connected app doesn't show it.
+ * Each way goes through the app's own settings, command or link, so it
+ * keeps working if the app moves its config file.
+ */
+function ManualSteps({ id, path }: { id: AgentClientId; path: string }) {
+  const entry = `"offrecord": {\n  "command": ${JSON.stringify(path)}\n}`;
+  const steps: ReactNode[] =
+    id === "claude_desktop"
+      ? [
+          <>
+            In Claude, open Settings → Desktop app → Extensions and click Edit config. Open{" "}
+            <code>claude_desktop_config.json</code> in a text editor.
+          </>,
+          <>
+            Add this inside <code>"mcpServers"</code>, with a comma between it and any server
+            already there:
+            <CodeBlock code={entry} />
+          </>,
+          "Save the file, quit Claude completely and open it again.",
+        ]
+      : id === "codex"
+        ? [
+            <>
+              Run this in Terminal:
+              <CodeBlock code={`codex mcp add offrecord -- "${path}"`} />
+            </>,
+            <>
+              No <code>codex</code> command? Add this to <code>~/.codex/config.toml</code> instead:
+              <CodeBlock code={`[mcp_servers.offrecord]\ncommand = ${JSON.stringify(path)}`} />
+            </>,
+            "Restart Codex if it's open.",
+          ]
+        : [
+            <div key="link" className="flex flex-wrap items-center gap-2">
+              <Button size="sm" onClick={() => void api.openAgentInstallLink("cursor")}>
+                <ExternalLink className="h-3.5 w-3.5" /> Add in Cursor
+              </Button>
+              <span>Cursor shows the server and asks to install it.</span>
+            </div>,
+            <>
+              Or add this inside <code>"mcpServers"</code> in <code>~/.cursor/mcp.json</code>:
+              <CodeBlock code={entry} />
+            </>,
+            "Restart Cursor if it's open.",
+          ];
+  return (
+    <ol className="mt-3 flex flex-col gap-3 rounded-lg border border-border bg-subtle p-3 text-[12px] text-fg-muted">
+      {steps.map((step, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list of steps
+        <li key={i} className="flex gap-2.5">
+          <span className="tabular flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-[11px] font-medium text-fg">
+            {i + 1}
+          </span>
+          <div className="min-w-0 flex-1 pt-0.5">{step}</div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function AgentRow({
   client,
   path,
@@ -817,6 +899,7 @@ function AgentRow({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [manual, setManual] = useState(false);
   const run = async (action: () => Promise<AgentClient[]>) => {
     setBusy(true);
     setError(null);
@@ -832,8 +915,13 @@ function AgentRow({
   const outdated = client.connection === "outdated";
   const command = claudeCodeCommand(path, outdated);
   const problem = error ?? client.error;
+  const notFound = client.can_connect && !client.found;
+  // Something went wrong: show the way by hand at once.
+  const showManual = client.can_connect && (manual || problem != null);
   const hint = problem ? (
-    <span className="text-danger">{problem}</span>
+    <span className="text-danger">Couldn't connect automatically. {problem}</span>
+  ) : notFound ? (
+    "Not found on this computer."
   ) : outdated ? (
     client.can_connect ? (
       "Set up for another copy of Offrecord. Update to use this one."
@@ -846,54 +934,67 @@ function AgentRow({
     AGENT_HINTS[client.id].idle
   );
   return (
-    <Field
-      label={client.name}
-      hint={
-        <>
-          {hint}
+    <div className="border-b border-border py-4 last:border-b-0">
+      <div className="flex items-start justify-between gap-8">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium">{client.name}</div>
+          <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div>
           {!client.can_connect && !connected ? (
             <code className="selectable mt-1 block truncate font-mono text-[11px] text-fg-subtle">
               {command.split("\n").at(-1)}
             </code>
           ) : null}
-        </>
-      }
-    >
-      {connected ? (
-        <>
-          <span className="inline-flex items-center gap-1 text-[12px] text-success">
-            <Check className="h-3.5 w-3.5" /> Connected
-          </span>
-          {client.can_connect ? (
+          {client.can_connect && problem == null ? (
+            <button
+              type="button"
+              className="mt-1 inline-flex items-center gap-1 text-[12px] text-fg-subtle hover:text-fg"
+              aria-expanded={manual}
+              onClick={() => setManual(!manual)}
+            >
+              {connected ? "Not showing up? Set it up by hand" : "Set it up by hand"}
+              <ChevronDown className={clsx("h-3.5 w-3.5", manual && "rotate-180")} />
+            </button>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {connected ? (
+            <>
+              <span className="inline-flex items-center gap-1 text-[12px] text-success">
+                <Check className="h-3.5 w-3.5" /> Connected
+              </span>
+              {client.can_connect ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`Remove Offrecord from ${client.name}`}
+                  title="Remove"
+                  loading={busy}
+                  onClick={() => void run(() => api.disconnectAgent(client.id))}
+                >
+                  {busy ? null : <Trash2 className="h-3.5 w-3.5" />}
+                </Button>
+              ) : null}
+            </>
+          ) : client.error ? (
+            <Button size="sm" onClick={() => void api.revealPath(client.config_path)}>
+              <FolderOpen className="h-3.5 w-3.5" /> Show file
+            </Button>
+          ) : notFound ? null : client.can_connect ? (
             <Button
               size="sm"
-              variant="ghost"
-              aria-label={`Remove Offrecord from ${client.name}`}
-              title="Remove"
+              disabled={!installed}
               loading={busy}
-              onClick={() => void run(() => api.disconnectAgent(client.id))}
+              onClick={() => void run(() => api.connectAgent(client.id))}
             >
-              {busy ? null : <Trash2 className="h-3.5 w-3.5" />}
+              {error ? "Try again" : outdated ? "Update" : "Connect"}
             </Button>
-          ) : null}
-        </>
-      ) : client.error ? (
-        <Button size="sm" onClick={() => void api.revealPath(client.config_path)}>
-          <FolderOpen className="h-3.5 w-3.5" /> Show file
-        </Button>
-      ) : client.can_connect ? (
-        <Button
-          size="sm"
-          disabled={!installed}
-          loading={busy}
-          onClick={() => void run(() => api.connectAgent(client.id))}
-        >
-          {outdated ? "Update" : "Connect"}
-        </Button>
-      ) : (
-        <CopyButton text={command} label="Copy command" />
-      )}
-    </Field>
+          ) : (
+            <CopyButton text={command} label="Copy command" />
+          )}
+        </div>
+      </div>
+      {showManual ? <ManualSteps id={client.id} path={path} /> : null}
+    </div>
   );
 }
 

@@ -660,7 +660,18 @@ the app needs. The same file holds each app's own settings, so the edit:
   order (`IndexMap` of `RawValue`), TOML through `toml_edit`;
 - refuses a file it can't parse and shows the error with Show file;
 - writes through a symlink (dotfiles setups) and keeps the file's permissions
-  (`fsutil::write_atomic`).
+  (`fsutil::write_atomic`);
+- reads the file back and reports a failure unless it lists the server.
+
+Connect also refuses when the app's config folder doesn't exist: the app isn't
+installed, or a newer version keeps its settings elsewhere, and a new file
+there would show "Connected" for a file nothing reads. Whenever Offrecord can't
+connect (not found, a file it can't parse or write), the row says so and opens
+steps to do it by hand; every connected row offers them too ("Not showing
+up?"). The steps go through each app's own way, which survives a moved config:
+Claude's Edit config, `codex mcp add`, and Cursor's install link
+(`cursor://anysphere.cursor-deeplink/mcp/install`, opened from Rust so the
+webview's URL permissions stay at http and https).
 
 Claude Desktop rewrites its config while running and keeps the entry.
 Claude Code rewrites `~/.claude.json` constantly, so the app only reads it and

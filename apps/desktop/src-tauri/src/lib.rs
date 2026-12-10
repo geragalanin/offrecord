@@ -225,6 +225,7 @@ pub fn run() {
             commands::agent_clients,
             commands::connect_agent,
             commands::disconnect_agent,
+            commands::open_agent_install_link,
             storage::audio_only_estimate,
             storage::keep_audio_only,
             storage::storage_summary,

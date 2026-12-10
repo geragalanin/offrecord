@@ -417,6 +417,7 @@ const agentClients: AgentClient[] = [
     name: "Claude Desktop",
     config_path: "/Users/you/Library/Application Support/Claude/claude_desktop_config.json",
     can_connect: true,
+    found: true,
     connection: "not_connected",
     error: null,
   },
@@ -425,6 +426,7 @@ const agentClients: AgentClient[] = [
     name: "Claude Code",
     config_path: "/Users/you/.claude.json",
     can_connect: false,
+    found: true,
     connection: "connected",
     error: null,
   },
@@ -433,6 +435,7 @@ const agentClients: AgentClient[] = [
     name: "Codex",
     config_path: "/Users/you/.codex/config.toml",
     can_connect: true,
+    found: true,
     connection: "outdated",
     error: null,
   },
@@ -441,6 +444,7 @@ const agentClients: AgentClient[] = [
     name: "Cursor",
     config_path: "/Users/you/.cursor/mcp.json",
     can_connect: true,
+    found: true,
     connection: "not_connected",
     error: "mcp.json isn't a JSON object: expected value at line 3 column 1",
   },
@@ -676,6 +680,8 @@ export function install() {
         return setAgent(a.id, "connected");
       case "disconnect_agent":
         return setAgent(a.id, "not_connected");
+      case "open_agent_install_link":
+        return null;
       case "audio_only_estimate":
         return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000 };
       case "keep_audio_only":

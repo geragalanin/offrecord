@@ -148,6 +148,16 @@ pub fn connect_agent(id: agents::ClientId) -> CmdResult<Vec<agents::AgentClient>
     Ok(agents::clients(&command))
 }
 
+/// Opens the app's own "add this MCP server" link (Cursor has one).
+#[tauri::command(async)]
+pub fn open_agent_install_link(id: agents::ClientId) -> CmdResult<()> {
+    if id != agents::ClientId::Cursor {
+        return Err("This app has no install link.".into());
+    }
+    let link = agents::cursor_install_link(&mcp_binary().display().to_string());
+    tauri_plugin_opener::open_url(link, None::<&str>).map_err(err)
+}
+
 #[tauri::command(async)]
 pub fn disconnect_agent(id: agents::ClientId) -> CmdResult<Vec<agents::AgentClient>> {
     agents::disconnect(id)?;

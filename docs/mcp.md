@@ -30,8 +30,13 @@ Open **Agents (MCP)** in the app's sidebar:
 **Connect** adds an `offrecord` entry to that app's config file and changes
 nothing else in it; the trash button removes the entry. Each row shows whether
 the app is connected, or **Update** when it points at another copy of the
-server. If a config file can't be read, Offrecord leaves it alone and shows the
-error; **Show file** opens it.
+server.
+
+If Offrecord can't connect an app (the app isn't found, or its config file
+can't be read or changed), the row says why and shows the steps to do it by
+hand; Offrecord leaves the file alone, and **Show file** opens it. **Set it up
+by hand** shows the same steps at any time, for example when a connected app
+doesn't show Offrecord.
 
 The desktop app installs the server to
 `~/Library/Application Support/Offrecord/bin/offrecord-mcp` (macOS),
@@ -53,7 +58,9 @@ claude mcp add --scope user offrecord -- "$HOME/Library/Application Support/Offr
 Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`,
 or Settings → Desktop app → Extensions → Edit config), Cursor
 (`~/.cursor/mcp.json`) and most other apps: add `offrecord` under
-`mcpServers`, keeping the servers already there, and restart the app.
+`mcpServers`, keeping the servers already there, and restart the app. In
+Cursor, **Add in Cursor** under Set it up by hand opens Cursor's own install
+prompt instead.
 
 ```json
 {
@@ -65,7 +72,13 @@ or Settings → Desktop app → Extensions → Edit config), Cursor
 }
 ```
 
-Codex, in `~/.codex/config.toml`:
+Codex, in Terminal:
+
+```bash
+codex mcp add offrecord -- "$HOME/Library/Application Support/Offrecord/bin/offrecord-mcp"
+```
+
+or in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.offrecord]

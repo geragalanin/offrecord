@@ -38,6 +38,7 @@ tauri-plugin-updater = "2.14.1"
 indexmap = { version = "2", features = ["serde"] }
 toml_edit = "0.25"
 dirs = "7.0.0"
+base64 = "0.22"
 
 # Windows and Linux start a second copy when Offrecord is opened again.
 [target.'cfg(not(target_os = "macos"))'.dependencies]

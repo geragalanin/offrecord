@@ -89,6 +89,8 @@ export interface AgentClient {
   config_path: string;
   /** Offrecord edits the app's config itself; otherwise the UI gives a command. */
   can_connect: boolean;
+  /** The app has run on this computer (its config folder exists). */
+  found: boolean;
   /** "outdated": listed with another command, such as an older install. */
   connection: "connected" | "outdated" | "not_connected";
   /** The config exists but couldn't be read; Offrecord leaves it alone. */
@@ -333,6 +335,8 @@ export const api = {
   agentClients: () => invoke<AgentClient[]>("agent_clients"),
   connectAgent: (id: AgentClientId) => invoke<AgentClient[]>("connect_agent", { id }),
   disconnectAgent: (id: AgentClientId) => invoke<AgentClient[]>("disconnect_agent", { id }),
+  /** Opens the app's own install link (Cursor). */
+  openAgentInstallLink: (id: AgentClientId) => invoke<void>("open_agent_install_link", { id }),
   audioOnlyEstimate: (id: string) => invoke<AudioOnlyEstimate>("audio_only_estimate", { id }),
   keepAudioOnly: (id: string) => invoke<KeptAudio>("keep_audio_only", { id }),
   storageSummary: (olderThanDays: number) =>

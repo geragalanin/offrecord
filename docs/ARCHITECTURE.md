@@ -295,6 +295,11 @@ A recording shows up in the library at once, not when it is saved
   it ends), so the card shows **Transcribing…** or **Writing notes…** over its
   picture for the whole job. A crash mid-job leaves the stage `running`; the
   next launch queues it again.
+- **Don't transcribe** sets the transcription stage to `skipped` (refused
+  while the meeting is queued or running). A skipped meeting shows no status
+  on its card, is never transcribed automatically, and **Transcribe** still
+  works: the user decides a transcript is not needed, not that it can never
+  exist.
 
 ## Transcription and speakers
 

@@ -296,6 +296,8 @@ export const api = {
   revealMeeting: (id: string) => invoke<void>("reveal_meeting", { id }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   transcribe: (id: string) => invoke<void>("transcribe", { id }),
+  /** Stops showing a failed or missing transcript as a problem. */
+  skipTranscription: (id: string) => invoke<void>("skip_transcription", { id }),
   summarize: (id: string, template?: string) =>
     invoke<void>("summarize", { id, template: template ?? null }),
   importFiles: (paths: string[], moveFiles: boolean) =>

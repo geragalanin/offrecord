@@ -418,6 +418,9 @@ pub struct SearchHit {
     pub start_ms: Option<i64>,
     pub speaker: Option<String>,
     pub snippet: String,
+    /// The line's number in the transcript, for [`lines_around`].
+    #[serde(skip)]
+    pub line: Option<i64>,
 }
 
 /// Quotes user input for FTS5 MATCH: every term becomes a prefix match.
@@ -433,6 +436,16 @@ fn fts_query(query: &str) -> Option<String> {
 
 /// Full-text search over titles, notes and transcripts.
 pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    search_in(conn, query, None, limit)
+}
+
+/// [`search`] in one meeting, or in all of them.
+pub fn search_in(
+    conn: &Connection,
+    query: &str,
+    meeting_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SearchHit>> {
     let mut hits = Vec::new();
     let Some(q) = fts_query(query) else {
         return Ok(hits);
@@ -441,9 +454,10 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
     let mut stmt = conn.prepare(
         "SELECT m.id, m.title, m.started_at, snippet(meetings_fts, 2, '«', '»', '…', 16)
          FROM meetings_fts JOIN meetings m ON m.id = meetings_fts.meeting_id
-         WHERE meetings_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+         WHERE meetings_fts MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
+         ORDER BY rank LIMIT ?2",
     )?;
-    for row in stmt.query_map(params![q, limit as i64], |r| {
+    for row in stmt.query_map(params![q, limit as i64, meeting_id], |r| {
         Ok(SearchHit {
             meeting_id: r.get(0)?,
             title: r.get(1)?,
@@ -451,6 +465,7 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
             start_ms: None,
             speaker: None,
             snippet: r.get(3)?,
+            line: None,
         })
     })? {
         hits.push(row?);
@@ -459,7 +474,7 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
     let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut push_segments = |sql: &str, q: &str, hits: &mut Vec<SearchHit>| -> Result<()> {
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map(params![q, limit as i64], |r| {
+        let rows = stmt.query_map(params![q, limit as i64, meeting_id], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 SearchHit {
@@ -469,6 +484,7 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
                     start_ms: Some(r.get(4)?),
                     speaker: r.get(5)?,
                     snippet: r.get(6)?,
+                    line: Some(r.get(7)?),
                 },
             ))
         })?;
@@ -482,10 +498,11 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
     };
     push_segments(
         "SELECT s.id, m.id, m.title, m.started_at, s.start_ms, s.speaker,
-                snippet(segments_fts, 0, '«', '»', '…', 16)
+                snippet(segments_fts, 0, '«', '»', '…', 16), s.idx
          FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
          JOIN meetings m ON m.id = s.meeting_id
-         WHERE segments_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+         WHERE segments_fts MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
+         ORDER BY rank LIMIT ?2",
         &q,
         &mut hits,
     )?;
@@ -495,16 +512,47 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
         let tri = format!("\"{}\"", trimmed.replace('"', "\"\""));
         push_segments(
             "SELECT s.id, m.id, m.title, m.started_at, s.start_ms, s.speaker,
-                    snippet(segments_tri, 0, '«', '»', '…', 16)
+                    snippet(segments_tri, 0, '«', '»', '…', 16), s.idx
              FROM segments_tri JOIN segments s ON s.id = segments_tri.rowid
              JOIN meetings m ON m.id = s.meeting_id
-             WHERE segments_tri MATCH ?1 ORDER BY rank LIMIT ?2",
+             WHERE segments_tri MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
+             ORDER BY rank LIMIT ?2",
             &tri,
             &mut hits,
         )?;
     }
     hits.truncate(limit);
     Ok(hits)
+}
+
+/// A transcript line around a search hit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub start_ms: i64,
+    pub speaker: Option<String>,
+    pub text: String,
+}
+
+/// The line at [`SearchHit::line`] with `around` lines before and after it.
+pub fn lines_around(
+    conn: &Connection,
+    meeting_id: &str,
+    line: i64,
+    around: u32,
+) -> Result<Vec<Line>> {
+    let around = i64::from(around);
+    let mut stmt = conn.prepare(
+        "SELECT start_ms, speaker, text FROM segments
+         WHERE meeting_id = ?1 AND idx BETWEEN ?2 AND ?3 ORDER BY idx",
+    )?;
+    let rows = stmt.query_map(params![meeting_id, line - around, line + around], |r| {
+        Ok(Line {
+            start_ms: r.get(0)?,
+            speaker: r.get(1)?,
+            text: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[cfg(test)]

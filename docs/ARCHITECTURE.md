@@ -672,9 +672,9 @@ Agents shows "Last loaded 2 hours ago" for a connected app (and the restart
 it needs until then). One file per name, so apps starting the server at once
 don't overwrite each other. Names are matched to rows by part (`claude-code`,
 `claude`, `codex`/`chatgpt`/`openai`, `cursor`; Claude Desktop sends
-`claude-ai`), and only starts of the current server path count, so an old
-install doesn't vouch for a new entry. Connect and Remove forget the app's
-record for the same reason.
+`claude-ai` and `local-agent-mode-Offrecord`), and only starts of the current
+server path count, so an old install doesn't vouch for a new entry. Connect
+and Remove forget the app's record for the same reason.
 
 Stdio rather than a local HTTP server: the agent starts the binary itself, so
 there is no port, no access token to keep secret and nothing to switch on, and

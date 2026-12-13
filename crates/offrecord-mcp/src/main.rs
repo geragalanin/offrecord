@@ -12,10 +12,13 @@ use rmcp::ServiceExt;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // stdout carries the protocol; logs go to stderr.
+    // stdout carries the protocol; logs go to stderr. Nobody reads them once
+    // the app that started us is gone, and by default the subscriber reports
+    // that with `eprintln!`, which panics and leaves a crash report.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
+        .log_internal_errors(false)
         .init();
     let service = server::OffrecordServer::new()
         .serve(rmcp::transport::stdio())

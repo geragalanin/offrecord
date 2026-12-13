@@ -332,9 +332,16 @@ pinned by version and hash in the workflow).
    nothing is released: fix it and re-run the failed jobs.
 4. Open the draft release and try the downloads: the `.dmg` should open
    without a Gatekeeper warning, the Windows installer without SmartScreen's
-   warning once it is signed. Publish it. A full release becomes the latest
-   one, which installed apps pick up within a day; a version with a `-` is
-   published as a pre-release, which they never get.
+   warning once it is signed. On the Mac, check that agents still connect:
+   these apps update on their own and may move or change their MCP config.
+   In Agents (MCP), connect Claude Desktop (its window should show our icon
+   and the row turn to Connected after Install), ChatGPT and Codex, and
+   Cursor, run the Claude Code command, restart each app but Claude and ask
+   it to list your recordings; every row should say "Last loaded just now".
+   If one doesn't, fix `agents.rs` or `claude_extension.rs` and the manual
+   steps first. Publish it. A full release becomes the latest one, which
+   installed apps pick up within a day; a version with a `-` is published as
+   a pre-release, which they never get.
 
 A maintainer can build a platform's files on that platform too, with the
 same environment variables (on a Mac `APPLE_API_KEY_PATH` points at the

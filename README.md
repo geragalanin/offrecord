@@ -82,8 +82,8 @@ Prefer to build it yourself? No certificate is needed: see
   spending per service, per meeting and per period, and set a monthly budget.
 - **Out of the way.** Offrecord lives in the menu bar (the tray on Windows and
   Linux); closing the window keeps it ready for the next call.
-- **Agent-ready.** A built-in MCP server lets Claude, Cursor, Codex and other
-  agents list, search and read your meetings.
+- **Agent-ready.** A built-in MCP server lets Claude, ChatGPT, Cursor, Codex
+  and other agents list, search and read your meetings.
 
 ## How it works
 

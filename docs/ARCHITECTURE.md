@@ -36,6 +36,8 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
   staging/<id>/                recordings in progress, written by offrecord-host (Chrome)
                                or the app's call recorder (desktop calls)
   bin/                         stable copies of offrecord-host and offrecord-mcp
+  Offrecord.mcpb               the Claude extension, written when Connect opens it
+  mcp-clients/                 which AI apps started offrecord-mcp, and when
   NativeMessagingHosts/        Windows: the host manifest the registry points at
   extension/                   Linux AppImage: a stable copy of the extension
   templates/                   your note templates (the same id replaces a built-in)
@@ -758,6 +760,81 @@ works while the app is closed. A newer app changes the index's schema (version
 2 added the naming stage) and rebuilds it at launch; until then the server
 asks to open the app. Tools: `list_recordings`, `get_recording`,
 `get_transcript`, `search_transcripts`, `get_recording_files`.
+
+The server writes one thing, once per start: `mcp-clients/<name>.json` in the
+app data folder (`offrecord_core::mcp_clients`) with the name and version the
+app sends, the server's path and the time. They come with `initialize`, or
+with the request for the tools in protocol 2026-07-28, which has no
+`initialize`. An app update that moves or
+reformats its config leaves Offrecord's entry in a file nothing reads, and
+only the app starting the server proves the connection works, so Settings →
+Agents shows "Last loaded 2 hours ago" for a connected app (and the restart
+it needs until then). One file per name, so apps starting the server at once
+don't overwrite each other. Names are matched to rows by part (`claude-code`,
+`claude`, `codex`/`chatgpt`/`openai`, `cursor`; Claude Desktop sends
+`claude-ai`), and only starts of the current server path count, so an old
+install doesn't vouch for a new entry. Connect and Remove forget the app's
+record for the same reason.
+
+Stdio rather than a local HTTP server: the agent starts the binary itself, so
+there is no port, no access token to keep secret and nothing to switch on, and
+it works while Offrecord is closed.
+
+**Connecting Claude Desktop** (`claude_extension.rs`). Connect writes an
+extension, `Offrecord.mcpb`, and opens it in Claude, which shows our name and
+icon and asks to install it. A server listed in Claude's config file would
+show as an unnamed "Local dev" entry instead (Claude ignores the icons a
+server sends, [claude-ai-mcp#152](https://github.com/anthropics/claude-ai-mcp/issues/152)),
+need a restart, and mean editing Claude's settings. The extension has no copy
+of the server: its command is the path of the installed `offrecord-mcp`, which
+updates with the app. Claude builds the extension's id from its author and
+name, so those stay the same or a second extension appears.
+
+Whether it is installed, switched on and starts the current path comes from
+Claude's data folder (`Claude Extensions/<id>/manifest.json` and
+`Claude Extensions Settings/<id>.json`); the row checks every two seconds
+while the install window is open. Offrecord doesn't write there: removing and
+switching happen in Claude. The config file is the fallback under "Set it up
+by hand" (an organization can block extensions, and Linux uses it at once).
+An entry there next to the extension makes Claude list Offrecord twice, so
+the row offers to remove it.
+
+**Connecting the other apps** (`agents.rs`, Settings → Agents). Codex and
+Cursor read MCP servers from a config file at startup. The ChatGPT desktop
+app, the Codex CLI and the IDE extension share `~/.codex/config.toml`, so one
+row covers them. **Connect** adds the `offrecord` entry to that file
+(`~/.codex/config.toml`, `~/.cursor/mcp.json`) and the row says what restart
+the app needs. The same file holds each app's own settings, so the edit:
+
+- changes only the `offrecord` entry: JSON values are kept as raw text in key
+  order (`IndexMap` of `RawValue`), TOML through `toml_edit`;
+- refuses a file it can't parse and shows the error with Show file;
+- checks that the new text parses and lists the server before replacing the
+  file, and reads the file back afterwards;
+- writes through a symlink (dotfiles setups) and keeps the file's permissions
+  (`fsutil::write_atomic_keeping_mode`; the library's `write_atomic` doesn't,
+  because a shared or mounted drive may refuse that).
+
+ChatGPT's MCPs page switches a server off with `enabled = false` in the entry;
+the row then says so and offers to turn it on.
+
+Connect also refuses when the app's config folder doesn't exist: the app isn't
+installed, or a newer version keeps its settings elsewhere, and a new file
+there would show "Connected" for a file nothing reads. Whenever Offrecord can't
+connect (not found, a file it can't parse or write), the row says so and opens
+steps to do it by hand; every connected row offers them too ("Not showing
+up?"). The steps go through each app's own way, which survives a moved config:
+Claude's Extensions page, `codex mcp add`, and Cursor's install link
+(`cursor://anysphere.cursor-deeplink/mcp/install`, opened from Rust so the
+webview's URL permissions stay at http and https).
+
+Claude Desktop rewrites its config while running and keeps the entry.
+Claude Code rewrites `~/.claude.json` constantly, so the app only reads it and
+gives `claude mcp add --scope user …`, which goes through Claude Code's own
+locking; user scope makes the server work in every project and in the Claude
+app's Code tab. Every row shows whether the app lists the server with the
+current path ("Update" when it points at another copy), re-read when the
+window gets focus so a command run in Terminal shows up.
 
 ## UI
 

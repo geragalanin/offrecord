@@ -8,6 +8,9 @@ Offrecord has no servers and no telemetry.
 - The search index, app settings, the usage history (with meeting titles),
   logs, recordings in progress and a waveform cache, in the app data folder.
 - API keys, in your operating system's keychain.
+- Which AI apps started the MCP server and when (the app's name and version),
+  in the app data folder, so Settings → Agents can show that a connection
+  works.
 - Deleted meetings, and videos removed by **Keep audio only**, go to the
   system Trash, so they stay on your computer until you empty it.
 
@@ -39,6 +42,11 @@ for, unless you turn off **Use another provider if this one fails** (Settings
   send no frames.
 
 Each provider's own data policy applies to what you send them.
+
+- **AI agents (MCP):** apps you connect in Settings → Agents (Claude,
+  ChatGPT and Codex, Cursor and others) can search and read your meetings,
+  and send what they read to their own model provider. Offrecord's server
+  sends nothing itself.
 
 ## Update checks
 

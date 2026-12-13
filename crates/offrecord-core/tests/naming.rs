@@ -7,7 +7,7 @@ use chrono::Utc;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{ChosenBy, Media, MediaKind, Meeting, Source, StageStatus};
-use offrecord_core::naming::{RAW_FILE, name_speakers};
+use offrecord_core::naming::{RAW_FILE, name_speakers, wants_names};
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::secrets;
 use offrecord_core::transcript::{SCHEMA_VERSION, Segment, Transcript};
@@ -130,8 +130,13 @@ async fn speakers_are_named_and_joined_from_the_video() {
     let dir = tmp.path().join("m");
     video_meeting(&ff, &dir);
 
+    assert!(wants_names(&dir, &Meeting::load(&dir).unwrap()));
     let (result, records) = name_speakers(&dir, &cfg, &ff).await;
     let outcome = result.unwrap();
+    assert!(
+        !wants_names(&dir, &Meeting::load(&dir).unwrap()),
+        "named now"
+    );
     assert_eq!((outcome.frames, outcome.named, outcome.merged), (3, 2, 1));
 
     // One frame per speaker went out, as JPEG images in time order.

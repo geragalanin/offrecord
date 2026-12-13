@@ -467,6 +467,20 @@ on by default; **Name from video** in the Speakers block runs it again).
    (desktop calls, imports) get the names read in the frames, for the
    rename dialog and the notes.
 
+**Older meetings.** Video meetings transcribed before this existed (or while
+it was off, or when it failed: `stages.speakers` pending or failed) are
+listed in Settings → General → **Older video meetings**, with **Name
+speakers…** to queue them all; jobs run one at a time, so each card shows
+**Naming speakers…** in turn. Their notes were written with "Speaker 2", so
+the dialog offers to write them again, with the meeting's template, but
+only where the video renamed or merged someone (one more notes request
+each, none where nothing changed). A meeting named from its page instead
+gets no new notes on its own: the notes tab says the names are newer than
+the notes, with a link to write them again. Names typed in those older
+meetings carry no `named_by` mark, so a name without one counts as typed
+unless it is an automatic one ("Speaker 2", "Room 2", "Others", "Me", or a
+participant's name from the call page), and stays.
+
 The answers are kept in `raw/names-video.json`, the request is counted in
 usage (`speaker_names`, with notes in the totals). Naming that fails leaves
 the automatic names and an error in the Speakers block; notes run either

@@ -12,6 +12,7 @@ export const keys = {
   meetings: (source?: string) => ["meetings", source ?? "all"] as const,
   meeting: (id: string) => ["meeting", id] as const,
   search: (q: string) => ["search", q] as const,
+  namingBacklog: ["naming-backlog"] as const,
 };
 
 export function useAppInfo() {
@@ -24,6 +25,11 @@ export function useMeetings(source?: string) {
 
 export function useMeeting(id: string) {
   return useQuery({ queryKey: keys.meeting(id), queryFn: () => api.getMeeting(id) });
+}
+
+/** Older video meetings whose speakers were never named from the video. */
+export function useNamingBacklog() {
+  return useQuery({ queryKey: keys.namingBacklog, queryFn: api.namingBacklog });
 }
 
 export function useSearch(query: string) {
@@ -44,6 +50,7 @@ export function useLibraryEvents() {
       void client.invalidateQueries({ queryKey: ["meetings"] });
       void client.invalidateQueries({ queryKey: keys.app });
       void client.invalidateQueries({ queryKey: ["search"] });
+      void client.invalidateQueries({ queryKey: keys.namingBacklog });
       if (e.payload.id) void client.invalidateQueries({ queryKey: keys.meeting(e.payload.id) });
       else void client.invalidateQueries({ queryKey: ["meeting"] });
     });

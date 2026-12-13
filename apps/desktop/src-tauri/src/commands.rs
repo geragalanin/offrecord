@@ -19,7 +19,7 @@ use offrecord_core::{fsutil, naming, paths, secrets, speakers};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::jobs::{self, Changed, Job};
+use crate::jobs::{self, Changed, Job, NotesAfter};
 use crate::state::AppState;
 
 type CmdResult<T> = Result<T, String>;
@@ -580,13 +580,74 @@ pub fn name_speakers(app: AppHandle, id: String) -> CmdResult<()> {
         Job::NameSpeakers {
             id: id.clone(),
             dir,
-            then_summarize: false,
+            notes: NotesAfter::No,
         },
     ) {
         return Err("This meeting is already being processed.".into());
     }
     changed(&app, Some(id));
     Ok(())
+}
+
+/// Older video meetings whose speakers were never named from the video.
+#[derive(Serialize)]
+pub struct NamingBacklog {
+    meetings: usize,
+    /// Of those, the ones with notes (written with the automatic names).
+    with_notes: usize,
+}
+
+/// Transcribed video meetings to name, with whether each has notes.
+fn meetings_to_name(state: &AppState) -> CmdResult<Vec<(String, PathBuf, bool)>> {
+    let rows = {
+        let conn = state.index.lock().expect("index lock");
+        index::list_meetings(&conn, &ListFilter::default()).map_err(err)?
+    };
+    let busy = state.busy.lock().expect("lock").clone();
+    Ok(rows
+        .into_iter()
+        .filter(|r| {
+            r.media_kind.as_deref() == Some("video")
+                && r.has_transcript
+                && matches!(r.speakers.as_str(), "pending" | "failed")
+                && !busy.contains(&r.id)
+        })
+        .filter_map(|r| {
+            let dir = PathBuf::from(&r.dir);
+            let m = Meeting::load(&dir).ok()?;
+            naming::wants_names(&dir, &m).then_some((r.id, dir, r.has_summary))
+        })
+        .collect())
+}
+
+#[tauri::command(async)]
+pub fn naming_backlog(state: State<'_, AppState>) -> CmdResult<NamingBacklog> {
+    let list = meetings_to_name(&state)?;
+    Ok(NamingBacklog {
+        meetings: list.len(),
+        with_notes: list.iter().filter(|(_, _, notes)| *notes).count(),
+    })
+}
+
+/// Names the speakers of every older video meeting from its video, one at
+/// a time; with `rewrite_notes`, meetings whose names changed get their
+/// notes written again. Returns how many were queued.
+#[tauri::command(async)]
+pub fn name_speakers_in_library(app: AppHandle, rewrite_notes: bool) -> CmdResult<usize> {
+    let state = app.state::<AppState>();
+    let mut queued = 0;
+    for (id, dir, has_notes) in meetings_to_name(&state)? {
+        let notes = if rewrite_notes && has_notes {
+            NotesAfter::IfNamesChanged
+        } else {
+            NotesAfter::No
+        };
+        if jobs::enqueue(&state, Job::NameSpeakers { id, dir, notes }) {
+            queued += 1;
+        }
+    }
+    changed(&app, None);
+    Ok(queued)
 }
 
 #[tauri::command]

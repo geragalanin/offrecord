@@ -27,18 +27,28 @@ pub enum Job {
         id: String,
         dir: PathBuf,
     },
-    /// Names speakers from the video; notes follow when `then_summarize`
-    /// (they use the names).
+    /// Names speakers from the video; notes may follow (they use the names).
     NameSpeakers {
         id: String,
         dir: PathBuf,
-        then_summarize: bool,
+        notes: NotesAfter,
     },
     Summarize {
         id: String,
         dir: PathBuf,
         template: Option<String>,
     },
+}
+
+/// Whether notes are written after naming speakers from the video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotesAfter {
+    No,
+    /// A new transcript: its first notes.
+    Yes,
+    /// An older meeting: its notes again, with the same template, if the
+    /// video renamed or merged anyone.
+    IfNamesChanged,
 }
 
 /// Payload of the `library-changed` event.
@@ -157,7 +167,11 @@ async fn run(app: &AppHandle, job: Job) {
                             Job::NameSpeakers {
                                 id,
                                 dir,
-                                then_summarize: notes,
+                                notes: if notes {
+                                    NotesAfter::Yes
+                                } else {
+                                    NotesAfter::No
+                                },
                             },
                         );
                     } else if notes {
@@ -174,11 +188,7 @@ async fn run(app: &AppHandle, job: Job) {
                 Err(e) => tracing::warn!(meeting = %id, "transcription failed: {e}"),
             }
         }
-        Job::NameSpeakers {
-            id,
-            dir,
-            then_summarize,
-        } => {
+        Job::NameSpeakers { id, dir, notes } => {
             mark_running(app, &state, &id, &dir, |m| &mut m.stages.speakers);
             let config = state.config();
             let (result, records) = match state.ffmpeg() {
@@ -197,23 +207,26 @@ async fn run(app: &AppHandle, job: Job) {
             if let Err(e) = usage::append(&records) {
                 tracing::warn!("usage log: {e}");
             }
+            let renamed = matches!(&result, Ok(o) if o.named + o.merged > 0);
             if let Err(e) = result {
                 tracing::warn!(meeting = %id, "naming speakers from the video failed: {e}");
             }
             state.busy.lock().expect("lock").remove(&id);
             state.reindex(&dir);
             notify(app, Some(id.clone()));
-            // Notes follow either way: without names from the video they
-            // use the automatic ones.
-            if then_summarize {
-                enqueue(
-                    &state,
-                    Job::Summarize {
-                        id,
-                        dir,
-                        template: None,
-                    },
-                );
+            // First notes follow either way: without names from the video
+            // they use the automatic ones.
+            let template = match notes {
+                NotesAfter::Yes => Some(None),
+                NotesAfter::IfNamesChanged if renamed => Some(
+                    Meeting::load(&dir)
+                        .ok()
+                        .and_then(|m| m.summary.and_then(|s| s.template)),
+                ),
+                _ => None,
+            };
+            if let Some(template) = template {
+                enqueue(&state, Job::Summarize { id, dir, template });
             }
         }
         Job::Summarize { id, dir, template } => {
@@ -346,14 +359,19 @@ pub fn resume_interrupted(state: &AppState) {
                 },
             );
         } else if m.stages.speakers.status == StageStatus::Running {
-            let then_summarize =
-                m.stages.summarize.status == StageStatus::Pending && state.config().auto_summarize;
+            let notes = if m.stages.summarize.status == StageStatus::Pending
+                && state.config().auto_summarize
+            {
+                NotesAfter::Yes
+            } else {
+                NotesAfter::No
+            };
             enqueue(
                 state,
                 Job::NameSpeakers {
                     id: m.id.clone(),
                     dir,
-                    then_summarize,
+                    notes,
                 },
             );
         } else if m.stages.summarize.status == StageStatus::Running {

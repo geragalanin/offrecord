@@ -207,6 +207,8 @@ pub fn run() {
             commands::merge_speakers,
             commands::separate_speakers,
             commands::name_speakers,
+            commands::naming_backlog,
+            commands::name_speakers_in_library,
             commands::delete_meeting,
             commands::reveal_meeting,
             commands::reveal_path,

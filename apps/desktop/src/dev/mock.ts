@@ -294,10 +294,14 @@ const segments = Array.from({ length: 8 }, (_, round) =>
     text,
   }));
 
-/** Preview naming speakers from the video with `?names=running|failed`. */
+/** Older video meetings not named from the video (Settings → General). */
+let namingBacklog = { meetings: 7, with_notes: 5 };
+
+/** Preview naming speakers from the video with `?names=running|failed|stale`. */
 function namingStage(): MeetingDetail["meeting"]["stages"]["speakers"] {
   const mode = new URLSearchParams(location.search).get("names");
   if (mode === "running") return { status: "running" };
+  if (mode === "stale") return { status: "done", updated_at: iso(H / 2) };
   if (mode === "failed")
     return {
       status: "failed",
@@ -363,7 +367,11 @@ const detail: MeetingDetail = {
       },
     ],
     transcription: { provider: "xai", model: "grok-voice-transcribe-2.0", at: iso(H) },
-    naming: { provider: "anthropic", model: "claude-opus-5-5", at: iso(H) },
+    naming: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      at: new URLSearchParams(location.search).get("names") === "stale" ? iso(H / 2) : iso(H),
+    },
     summary: {
       provider: "anthropic",
       model: "claude-opus-5-5",
@@ -630,6 +638,14 @@ export function install() {
         }
         setTimeout(() => void invalidateAll());
         return null;
+      }
+      case "naming_backlog":
+        return namingBacklog;
+      case "name_speakers_in_library": {
+        const queued = namingBacklog.meetings;
+        namingBacklog = { meetings: 0, with_notes: 0 };
+        setTimeout(() => void invalidateAll());
+        return queued;
       }
       case "name_speakers": {
         detail.meeting.stages.speakers = { status: "running" };

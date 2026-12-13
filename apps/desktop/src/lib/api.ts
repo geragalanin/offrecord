@@ -320,6 +320,11 @@ export const api = {
     invoke<void>("separate_speakers", { id, speaker }),
   /** Reads the speakers' names from the meeting's video. */
   nameSpeakers: (id: string) => invoke<void>("name_speakers", { id }),
+  /** Older video meetings whose speakers were never named from the video. */
+  namingBacklog: () => invoke<NamingBacklog>("naming_backlog"),
+  /** Names them all, one at a time; returns how many were queued. */
+  nameSpeakersInLibrary: (rewriteNotes: boolean) =>
+    invoke<number>("name_speakers_in_library", { rewriteNotes }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
   revealMeeting: (id: string) => invoke<void>("reveal_meeting", { id }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
@@ -351,6 +356,12 @@ export const api = {
   setAutoAudioOnly: (days: number | null, runNow: boolean) =>
     invoke<number>("set_auto_audio_only", { days, runNow }),
 };
+
+export interface NamingBacklog {
+  meetings: number;
+  /** Of those, the ones with notes written with the automatic names. */
+  with_notes: number;
+}
 
 /** Loudness overview of a meeting's audio, for the player. */
 export interface Waveform {

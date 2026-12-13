@@ -516,6 +516,14 @@ function NotesPanel({
       meeting.stages.transcribe.status === "done" &&
       meeting.stages.speakers?.status !== "running");
   const hasTranscript = !!detail.transcript;
+  // The notes still use the automatic names ("Speaker 2").
+  const namesNewer =
+    !!detail.summary_markdown &&
+    !!meeting.naming &&
+    !!meeting.summary &&
+    Date.parse(meeting.naming.at) > Date.parse(meeting.summary.at) &&
+    (Object.values(meeting.speakers ?? {}).some((s) => s.named_by === "video") ||
+      (meeting.merges ?? []).some((m) => m.by === "video"));
 
   const write = async () => {
     setError(null);
@@ -574,6 +582,14 @@ function NotesPanel({
         <div className="flex items-center gap-2 text-[13px] text-fg-muted">
           <Spinner /> Writing notes…
         </div>
+      ) : null}
+      {namesNewer && !running ? (
+        <Notice>
+          Speaker names were read from the video after these notes were written.{" "}
+          <button type="button" onClick={() => void write()} className="font-medium underline">
+            Write them again
+          </button>
+        </Notice>
       ) : null}
       {detail.summary_markdown ? (
         <>

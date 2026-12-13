@@ -32,7 +32,9 @@ use crate::attribution::REMOTE;
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::llm::{Image, JsonRequest, LlmClient, LlmError};
-use crate::meeting::{ChosenBy, FailedAttempt, MediaKind, Meeting, ProviderInfo, StageStatus};
+use crate::meeting::{
+    ChosenBy, FailedAttempt, MediaKind, Meeting, Participant, ProviderInfo, Speaker, StageStatus,
+};
 use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, llm_candidates};
 use crate::transcript::{self, Segment, Transcript, format_timestamp};
@@ -346,7 +348,7 @@ pub fn plan(
             && meeting
                 .speakers
                 .get(id)
-                .is_none_or(|s| !s.is_me && s.named_by != Some(ChosenBy::User))
+                .is_none_or(|s| !s.is_me && !typed_by_user(s, &meeting.participants))
     };
     // People, by name ("" for the person who recorded), with their ids.
     let mut people: BTreeMap<String, Vec<&str>> = BTreeMap::new();
@@ -639,6 +641,40 @@ pub fn video_path(dir: &Path, meeting: &Meeting) -> Option<PathBuf> {
         .filter(|p| p.is_file())
 }
 
+/// A transcribed video meeting whose speakers were never named from the
+/// video (older meetings, or naming that failed or was off).
+pub fn wants_names(dir: &Path, meeting: &Meeting) -> bool {
+    matches!(
+        meeting.stages.speakers.status,
+        StageStatus::Pending | StageStatus::Failed
+    ) && meeting.stages.transcribe.status == StageStatus::Done
+        && dir.join(transcript::TRANSCRIPT_JSON).is_file()
+        && video_path(dir, meeting).is_some()
+}
+
+/// Whether the user typed a speaker's name: such a name is never replaced
+/// by one read from the video. Names typed before Offrecord marked them
+/// carry no mark; one that is not an automatic name ("Speaker 2", "Room 2",
+/// "Others", "Me", or a participant's name from the call page) was typed.
+pub fn typed_by_user(speaker: &Speaker, participants: &[Participant]) -> bool {
+    match speaker.named_by {
+        Some(ChosenBy::User) => true,
+        Some(ChosenBy::Video) => false,
+        None => {
+            let name = speaker.name.trim();
+            let numbered = |prefix: &str| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            };
+            !(name.is_empty()
+                || matches!(name, "Me" | "Others")
+                || numbered("Speaker ")
+                || numbered("Room ")
+                || participants.iter().any(|p| p.name.trim() == name))
+        }
+    }
+}
+
 /// Names a transcribed meeting's speakers from its video. Returns the
 /// outcome with every paid request, for the caller's usage log;
 /// `meeting.json` gets them too.
@@ -692,7 +728,7 @@ async fn run(
             || meeting
                 .speakers
                 .get(id)
-                .is_some_and(|s| s.is_me || s.named_by == Some(ChosenBy::User))
+                .is_some_and(|s| s.is_me || typed_by_user(s, &meeting.participants))
     };
     let moments = pick_moments(&transcript.segments, &skip);
     if moments.is_empty() {
@@ -1112,6 +1148,45 @@ mod tests {
         ]);
         // s3 "is the user" by the frames, but the microphone found them already.
         assert_eq!(plan(&m, &t, &verdicts), Plan::default());
+    }
+
+    #[test]
+    fn names_typed_before_they_were_marked_stay() {
+        let participants = [crate::meeting::Participant {
+            name: "Anna Petrova".into(),
+            id: None,
+            is_self: false,
+        }];
+        let typed = |name: &str| typed_by_user(&Speaker::new(name, false), &participants);
+        for automatic in [
+            "Speaker 2",
+            "Speaker 12",
+            "Room 3",
+            "Others",
+            "Me",
+            "Anna Petrova",
+        ] {
+            assert!(!typed(automatic), "{automatic}");
+        }
+        for by_hand in ["Boris", "Speaker", "Speaker two", "Room 2b"] {
+            assert!(typed(by_hand), "{by_hand}");
+        }
+        let mut read = Speaker::new("Boris", false);
+        read.named_by = Some(ChosenBy::Video);
+        assert!(!typed_by_user(&read, &participants));
+
+        // An older meeting: "Boris" was typed by hand, so the video names
+        // only the others.
+        let m = meeting(&[("s1", "Boris"), ("s2", "Speaker 2")]);
+        let t = transcript(vec![seg(0.0, 10.0, "s1"), seg(10.0, 20.0, "s2")]);
+        let verdicts = BTreeMap::from([
+            ("s1".to_string(), verdict("Clara")),
+            ("s2".to_string(), verdict("Dmitry")),
+        ]);
+        assert_eq!(
+            plan(&m, &t, &verdicts).names,
+            [("s2".to_string(), "Dmitry".to_string())]
+        );
     }
 
     #[test]

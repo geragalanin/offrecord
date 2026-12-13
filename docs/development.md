@@ -70,7 +70,8 @@ Settings → About and the sidebar take
 `?update=ready|password|downloading|installing|checking|failed|source|never`. The
 first meeting (Weekly product sync) shows names read from the video and a
 merge made from it (**Separate** works in the mock); `?names=running|failed`
-shows naming in progress or failed.
+shows naming in progress or failed, and `?names=stale` notes older than the
+names. Settings → General lists seven older video meetings to name.
 
 ## Testing desktop call recording (macOS 14.2+)
 
@@ -409,12 +410,13 @@ cargo run -p offrecord-cli -- set-key xai          # or openai, anthropic, ...
 cargo run -p offrecord-cli -- info                 # shows which providers will be used
 cargo run -p offrecord-cli -- import ~/Downloads/call.mp4
 cargo run -p offrecord-cli -- transcribe --pending
-cargo run -p offrecord-cli -- name-speakers "<meeting folder>"   # video meetings
+cargo run -p offrecord-cli -- name-speakers "<meeting folder>"   # or --pending
 cargo run -p offrecord-cli -- search budget
 ```
 
 `name-speakers` sends the meeting's frames to the notes provider and prints
-how many speakers it named and merged; `raw/names-video.json` in the
+how many speakers it named and merged (`--pending`: every transcribed video
+meeting not named yet); `raw/names-video.json` in the
 meeting folder has each frame's time, the speaker it was taken for and what
 the model read.
 

@@ -18,6 +18,8 @@
 - Speakers named from the video: frames taken while one voice talks go to
   the notes provider, which reads the name the call app marks as talking;
   speakers the frames show as one person are merged (and can be separated).
+  Older video meetings can be named all at once, their notes rewritten where
+  names changed.
 - Full-text search across titles, notes and transcripts.
 - MCP server for AI agents.
 - Usage and costs: spending per request, service, meeting and period, with an

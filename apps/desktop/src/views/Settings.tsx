@@ -1,7 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowRight, Check, ExternalLink, FolderOpen, KeyRound, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ExternalLink,
+  FolderOpen,
+  KeyRound,
+  Plus,
+  ScanFace,
+  Trash2,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import {
   Badge,
@@ -28,7 +37,7 @@ import {
   type Template,
   type Theme,
 } from "../lib/api";
-import { keys } from "../lib/data";
+import { keys, useNamingBacklog } from "../lib/data";
 import { formatDateTime, LANGUAGES } from "../lib/format";
 import type { Router, SettingsSection } from "../lib/route";
 import { RELEASES_URL, type UpdateStatus, updatesApi, useUpdateStatus } from "../lib/updates";
@@ -259,7 +268,96 @@ function General({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
           label="Name speakers from the video"
         />
       </Field>
+      <NameOlderMeetings info={info} />
     </Section>
+  );
+}
+
+const meetings = (n: number) => (n === 1 ? "1 meeting" : `${n} meetings`);
+
+/**
+ * Names the speakers of video meetings transcribed before naming from the
+ * video existed (or while it was off, or when it failed), all at once.
+ */
+function NameOlderMeetings({ info }: { info: AppInfo }) {
+  const { data } = useNamingBacklog();
+  const [confirm, setConfirm] = useState(false);
+  const [rewrite, setRewrite] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const n = data?.meetings ?? 0;
+  const withNotes = data?.with_notes ?? 0;
+  if (!n && !result) return null;
+
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const queued = await api.nameSpeakersInLibrary(rewrite);
+      setResult(
+        queued
+          ? `Naming speakers in ${meetings(queued)}, one at a time. Each shows Naming speakers… in the library while it runs.`
+          : "Nothing to name: these meetings are being processed.",
+      );
+      setConfirm(false);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Field
+        label="Older video meetings"
+        hint={
+          n
+            ? `${meetings(n)} with video ${n === 1 ? "has" : "have"} no speaker names from the video yet.`
+            : "None left to name."
+        }
+      >
+        <Button disabled={!n || !!info.llm_error} onClick={() => setConfirm(true)}>
+          <ScanFace className="h-3.5 w-3.5" />
+          Name speakers…
+        </Button>
+      </Field>
+      {info.llm_error && n ? <Notice tone="danger">{info.llm_error}</Notice> : null}
+      {result ? <Notice>{result}</Notice> : null}
+      <Dialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={`Name speakers in ${meetings(n)}?`}
+        description="A few frames of each video go to your AI notes provider, one meeting at a time. Names you typed stay. Speakers the video shows as one person are merged; you can separate them on the meeting page."
+        footer={
+          <>
+            <Button onClick={() => setConfirm(false)}>Cancel</Button>
+            <Button variant="primary" loading={busy} onClick={() => void start()}>
+              Name speakers
+            </Button>
+          </>
+        }
+      >
+        {withNotes ? (
+          <div className="flex items-start justify-between gap-6">
+            <div className="text-[13px]">
+              <div className="font-medium">Write notes again where names change</div>
+              <div className="mt-0.5 text-[12px] text-fg-muted">
+                {withNotes === n ? "They all have" : `${meetings(withNotes)} have`} notes with the
+                old names. Each rewrite is one more notes request, with the same template.
+              </div>
+            </div>
+            <Switch checked={rewrite} onChange={setRewrite} label="Write notes again" />
+          </div>
+        ) : null}
+        {error ? (
+          <Notice tone="danger" className="mt-3">
+            {error}
+          </Notice>
+        ) : null}
+      </Dialog>
+    </>
   );
 }
 

@@ -83,8 +83,13 @@ enum Command {
         template: Option<String>,
     },
     /// Name a video meeting's speakers from frames of its video (sent to
-    /// the notes provider), joining speakers the frames show as one person.
-    NameSpeakers { dir: PathBuf },
+    /// the notes provider), joining speakers the frames show as one person;
+    /// --pending: every transcribed video meeting not named yet.
+    NameSpeakers {
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        pending: bool,
+    },
     /// List note templates.
     Templates,
     /// Rebuild the search index from the library folder.
@@ -326,19 +331,37 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Command::NameSpeakers { dir } => {
+        Command::NameSpeakers { dir, pending } => {
             let ff = Ffmpeg::locate()?;
-            let (result, records) = offrecord_core::naming::name_speakers(&dir, &config, &ff).await;
-            offrecord_core::usage::append(&records)?;
-            let outcome = result?;
-            reindex_one(&dir)?;
-            println!(
-                "{} frames: {} speakers named, {} merged (details in {})",
-                outcome.frames,
-                outcome.named,
-                outcome.merged,
-                dir.join(offrecord_core::naming::RAW_FILE).display()
-            );
+            let dirs: Vec<PathBuf> = match (dir, pending) {
+                (Some(d), _) => vec![d],
+                (None, true) => index::scan_library(&library(&config)?)
+                    .into_iter()
+                    .filter(|d| {
+                        Meeting::load(d).is_ok_and(|m| offrecord_core::naming::wants_names(d, &m))
+                    })
+                    .collect(),
+                (None, false) => bail!("pass a meeting folder or --pending"),
+            };
+            for d in dirs {
+                print!("{} … ", d.display());
+                let (result, records) =
+                    offrecord_core::naming::name_speakers(&d, &config, &ff).await;
+                offrecord_core::usage::append(&records)?;
+                match result {
+                    Ok(o) => {
+                        reindex_one(&d)?;
+                        println!(
+                            "{} frames: {} named, {} merged (see {})",
+                            o.frames,
+                            o.named,
+                            o.merged,
+                            offrecord_core::naming::RAW_FILE
+                        );
+                    }
+                    Err(e) => println!("failed: {e}"),
+                }
+            }
         }
         Command::Templates => {
             for t in offrecord_core::templates::list() {

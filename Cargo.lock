@@ -3228,7 +3228,10 @@ name = "offrecord-desktop"
 version = "0.1.0-rc.5"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
+ "dirs 7.0.0",
+ "indexmap 2.14.2",
  "offrecord-capture",
  "offrecord-core",
  "rustix",
@@ -3243,9 +3246,11 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "trash",
+ "zip",
 ]
 
 [[package]]
@@ -5306,6 +5311,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

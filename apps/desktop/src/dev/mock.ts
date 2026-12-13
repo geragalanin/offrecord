@@ -4,7 +4,7 @@
  * Never loaded inside the app.
  */
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
+import type { AgentClient, AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
 import type { UpdateStatus } from "../lib/updates";
@@ -411,6 +411,73 @@ function callUi(): CallUi {
   }
 }
 
+const agentClients: AgentClient[] = [
+  {
+    id: "claude_desktop",
+    name: "Claude Desktop",
+    config_path: "/Users/you/Library/Application Support/Claude/claude_desktop_config.json",
+    can_connect: true,
+    found: true,
+    connection: "not_connected",
+    error: null,
+    last_seen_ms: null,
+    installer: true,
+    extension: false,
+    in_config: false,
+    off: false,
+  },
+  {
+    id: "claude_code",
+    name: "Claude Code",
+    config_path: "/Users/you/.claude.json",
+    can_connect: false,
+    found: true,
+    connection: "connected",
+    error: null,
+    last_seen_ms: now - 2 * H,
+    installer: false,
+    extension: false,
+    in_config: true,
+    off: false,
+  },
+  {
+    id: "codex",
+    name: "ChatGPT and Codex",
+    config_path: "/Users/you/.codex/config.toml",
+    can_connect: true,
+    found: true,
+    connection: "outdated",
+    error: null,
+    last_seen_ms: null,
+    installer: false,
+    extension: false,
+    in_config: true,
+    off: false,
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    config_path: "/Users/you/.cursor/mcp.json",
+    can_connect: true,
+    found: true,
+    connection: "not_connected",
+    error: "mcp.json isn't a JSON object: expected value at line 3 column 1",
+    last_seen_ms: null,
+    installer: false,
+    extension: false,
+    in_config: false,
+    off: false,
+  },
+];
+
+function setAgent(id: unknown, connection: AgentClient["connection"]) {
+  const client = agentClients.find((c) => c.id === id);
+  if (client) {
+    Object.assign(client, { connection, error: null, in_config: connection === "connected" });
+  }
+  return agentClients.map((c) => ({ ...c }));
+}
+
 const callsStatus: CallsStatus = {
   unsupported: null,
   detect: true,
@@ -629,6 +696,21 @@ export function install() {
         });
         return { duration_ms: 46 * 60_000, peaks };
       }
+      case "agent_clients":
+        return agentClients.map((c) => ({ ...c }));
+      case "connect_agent":
+        return setAgent(a.id, "connected");
+      case "disconnect_agent":
+        return setAgent(a.id, "not_connected");
+      case "open_agent_installer":
+        // As if the user clicked Install in Claude a moment later.
+        setTimeout(() => {
+          const client = agentClients.find((c) => c.id === a.id);
+          if (client) Object.assign(client, { connection: "connected", extension: true });
+        }, 4000);
+        return null;
+      case "agent_extension_file":
+        return "/Users/you/Library/Application Support/Offrecord/Offrecord.mcpb";
       case "audio_only_estimate":
         return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000 };
       case "keep_audio_only":

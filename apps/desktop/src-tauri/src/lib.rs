@@ -1,6 +1,8 @@
+mod agents;
 #[cfg(target_os = "macos")]
 mod applications;
 mod calls;
+mod claude_extension;
 mod commands;
 mod jobs;
 mod pending;
@@ -222,6 +224,11 @@ pub fn run() {
             commands::usage_summary,
             commands::set_budget,
             commands::waveform,
+            commands::agent_clients,
+            commands::connect_agent,
+            commands::disconnect_agent,
+            commands::open_agent_installer,
+            commands::agent_extension_file,
             storage::audio_only_estimate,
             storage::keep_audio_only,
             storage::storage_summary,

@@ -4,7 +4,8 @@ Offrecord ships an MCP server, `offrecord-mcp`, that gives your AI agents
 read-only access to your meetings. It runs on your computer over stdio, reads
 the local search index and library folder, and works while the Offrecord app is
 closed, once the app has run and built the index. Nothing is uploaded by the
-server itself; what an agent does with the text is up to that agent.
+server itself; what an agent does with the text is up to that agent. The only
+thing it writes is which app started it and when, for Settings → Agents.
 
 ## Tools
 
@@ -18,26 +19,65 @@ server itself; what an agent does with the text is up to that agent.
 
 ## Setup
 
+Open **Agents (MCP)** in the app's sidebar:
+
+| App | What to do |
+| --- | --- |
+| Claude Desktop | Click **Connect**, then **Install** in the Claude window that opens. No restart needed. |
+| Claude Code | Click **Copy command** and run it in Terminal. It works in every project and in the Claude app's Code tab. |
+| ChatGPT and Codex | Click **Connect**; restart the ChatGPT app or Codex if it's open. The ChatGPT desktop app, the Codex CLI and the IDE extension share one config. |
+| Cursor | Click **Connect**; restart Cursor if it's open. |
+
+For Claude Desktop, **Connect** opens an extension that starts the server
+installed with Offrecord, so it stays up to date. Remove it or switch it off
+in Claude: Settings → Desktop app → Extensions. If you added Offrecord to
+Claude's settings file before, Claude lists it twice; **Remove old entry**
+takes it out of the file.
+
+For ChatGPT and Codex and for Cursor, **Connect** adds an `offrecord` entry to
+the app's config file and changes nothing else in it; the trash button removes
+the entry.
+
+Each row shows whether the app is connected, or **Update** when it points at
+another copy of the server, and when the app last loaded Offrecord ("Last
+loaded 2 hours ago"). Until a connected app has loaded it, the row says what
+restart it needs.
+
+If Offrecord can't connect an app (the app isn't found, or its config file
+can't be read or changed), the row says why and shows the steps to do it by
+hand; Offrecord leaves the file alone, and **Show file** opens it. **Set it up
+by hand** shows the same steps at any time, for example when a connected app
+doesn't show Offrecord.
+
 The desktop app installs the server to
 `~/Library/Application Support/Offrecord/bin/offrecord-mcp` (macOS),
 `%APPDATA%\Offrecord\bin\offrecord-mcp.exe` (Windows) or
-`~/.local/share/offrecord/bin/offrecord-mcp` (Linux), and shows these commands
-in **Settings → Agents**. From a source checkout:
+`~/.local/share/offrecord/bin/offrecord-mcp` (Linux). From a source checkout:
 
 ```bash
 cargo build -p offrecord-mcp && cargo run -p offrecord-cli -- install-mcp
 ```
 
-### Claude Code
+### By hand
+
+Claude Code:
 
 ```bash
-claude mcp add offrecord -- "$HOME/Library/Application Support/Offrecord/bin/offrecord-mcp"
+claude mcp add --scope user offrecord -- "$HOME/Library/Application Support/Offrecord/bin/offrecord-mcp"
 ```
 
-### Claude Desktop and Cursor
+Claude Desktop: in Settings → Desktop app → Extensions → Manage, drop the
+file that **Show file** under Set it up by hand opens. If your organization
+blocks extensions, use Claude's settings file as below; it works the same,
+without the icon.
 
-Add to `mcpServers` in `claude_desktop_config.json` (Claude Desktop) or
-`~/.cursor/mcp.json` (Cursor):
+Cursor: **Add in Cursor** under Set it up by hand opens Cursor's own install
+prompt.
+
+Cursor (`~/.cursor/mcp.json`), Claude Desktop's settings file
+(`~/Library/Application Support/Claude/claude_desktop_config.json`, or
+Edit config on the Extensions page) and most other apps: add `offrecord` under
+`mcpServers`, keeping the servers already there, and restart the app.
 
 ```json
 {
@@ -49,9 +89,15 @@ Add to `mcpServers` in `claude_desktop_config.json` (Claude Desktop) or
 }
 ```
 
-### Codex
+ChatGPT desktop app: Settings → Plugins → MCPs → Add → Add MCP server. Enter
+the name `offrecord`, choose STDIO, paste the server path into Command to
+launch, save and restart the app. Or, in Terminal:
 
-In `~/.codex/config.toml`:
+```bash
+codex mcp add offrecord -- "$HOME/Library/Application Support/Offrecord/bin/offrecord-mcp"
+```
+
+or in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.offrecord]

@@ -19,6 +19,8 @@ use offrecord_core::{fsutil, paths, secrets};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::agents;
+use crate::claude_extension;
 use crate::jobs::{self, Changed, Job};
 use crate::state::AppState;
 
@@ -117,18 +119,78 @@ fn chain(
     }
 }
 
+/// Where the app installs the MCP server, named as
+/// `native_host::install_binary` names it (".exe" on Windows).
+fn mcp_binary() -> PathBuf {
+    paths::bin_dir().join(if cfg!(windows) {
+        "offrecord-mcp.exe"
+    } else {
+        "offrecord-mcp"
+    })
+}
+
+/// AI apps that can use the MCP server and whether each lists it. Async:
+/// `~/.claude.json` can be megabytes, too much to parse on the main thread.
+#[tauri::command(async)]
+pub fn agent_clients() -> Vec<agents::AgentClient> {
+    agents::clients(&mcp_binary().display().to_string())
+}
+
+/// The path agents start the server with, once it is installed.
+fn installed_mcp() -> CmdResult<String> {
+    let mcp = mcp_binary();
+    if mcp.is_file() {
+        Ok(mcp.display().to_string())
+    } else {
+        Err("The MCP server isn't installed yet. Open a full build of Offrecord once.".into())
+    }
+}
+
+/// Adds Offrecord to the app's config file.
+#[tauri::command(async)]
+pub fn connect_agent(id: agents::ClientId) -> CmdResult<Vec<agents::AgentClient>> {
+    let command = installed_mcp()?;
+    agents::connect(id, &command)?;
+    Ok(agents::clients(&command))
+}
+
+/// Opens the app's own window for adding the server, where the user confirms
+/// it: Claude's extension or Cursor's install link.
+#[tauri::command(async)]
+pub fn open_agent_installer(id: agents::ClientId) -> CmdResult<()> {
+    let command = installed_mcp()?;
+    match id {
+        agents::ClientId::ClaudeDesktop => {
+            claude_extension::open(&claude_extension::write(&command)?)
+        }
+        agents::ClientId::Cursor => {
+            let link = agents::cursor_install_link(&command);
+            tauri_plugin_opener::open_url(link, None::<&str>).map_err(err)
+        }
+        _ => Err("This app has no installer.".into()),
+    }
+}
+
+/// Writes Claude's extension file, for dragging it into Claude by hand.
+#[tauri::command(async)]
+pub fn agent_extension_file() -> CmdResult<String> {
+    let file = claude_extension::write(&installed_mcp()?)?;
+    Ok(file.display().to_string())
+}
+
+#[tauri::command(async)]
+pub fn disconnect_agent(id: agents::ClientId) -> CmdResult<Vec<agents::AgentClient>> {
+    agents::disconnect(id)?;
+    Ok(agents::clients(&mcp_binary().display().to_string()))
+}
+
 #[tauri::command]
 pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     let config = state.config();
     let (stt_chain, stt_error) = chain(providers::stt_candidates(&config, &has_key));
     let (llm_chain, llm_error) = chain(providers::llm_candidates(&config, &has_key));
     let sessions = list_sessions(&paths::staging_dir()).unwrap_or_default();
-    // Named as `native_host::install_binary` names them (".exe" on Windows).
-    let mcp = paths::bin_dir().join(if cfg!(windows) {
-        "offrecord-mcp.exe"
-    } else {
-        "offrecord-mcp"
-    });
+    let mcp = mcp_binary();
     AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         library_ok: config.library_dir.as_ref().is_some_and(|d| d.is_dir()),

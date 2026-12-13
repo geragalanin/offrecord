@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+import { hasTag, MAX_TAG_LENGTH, normalizeTag, sameTag, tagCounts } from "./tags";
+
+describe("normalizeTag", () => {
+  it("cleans up a tag as the backend does", () => {
+    expect(normalizeTag("  Sales  ")).toBe("Sales");
+    expect(normalizeTag("#hiring")).toBe("hiring");
+    expect(normalizeTag("Q4   planning\tand\nbudget")).toBe("Q4 planning and budget");
+    expect(normalizeTag("  # ")).toBe("");
+  });
+
+  it("cuts long tags by characters", () => {
+    expect(Array.from(normalizeTag("я".repeat(60)))).toHaveLength(MAX_TAG_LENGTH);
+    expect(normalizeTag(`${"a".repeat(MAX_TAG_LENGTH - 1)} b`)).toBe(
+      "a".repeat(MAX_TAG_LENGTH - 1),
+    );
+  });
+});
+
+describe("tag identity", () => {
+  it("ignores case in any script", () => {
+    expect(sameTag("Продажи", "продажи")).toBe(true);
+    expect(sameTag("Sales", " sales ")).toBe(true);
+    expect(sameTag("Sales", "Hiring")).toBe(false);
+    expect(hasTag({ tags: ["ACME"] }, "acme")).toBe(true);
+    expect(hasTag({}, "acme")).toBe(false);
+  });
+
+  it("counts each tag once per meeting, by name", () => {
+    expect(
+      tagCounts([
+        { tags: ["Продажи", "Acme"] },
+        { tags: ["продажи", "Продажи", "beta"] },
+        { tags: [] },
+        {},
+      ]),
+    ).toEqual([
+      { name: "Acme", count: 1 },
+      { name: "beta", count: 1 },
+      { name: "Продажи", count: 2 },
+    ]);
+  });
+});

@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { Check, ChevronDown, Loader2, X } from "lucide-react";
-import { Dialog as D, DropdownMenu as DM, Select as S, Switch as Sw } from "radix-ui";
+import { Dialog as D, DropdownMenu as DM, Popover as P, Select as S, Switch as Sw } from "radix-ui";
 import {
   type ButtonHTMLAttributes,
   forwardRef,
@@ -346,6 +346,32 @@ export const Menu = {
   },
   Separator() {
     return <DM.Separator className="my-1 h-px bg-border" />;
+  },
+};
+
+export const Popover = {
+  Root: P.Root,
+  Trigger: P.Trigger,
+  Content({
+    children,
+    align = "start",
+    className,
+  }: {
+    children: ReactNode;
+    align?: "start" | "end";
+    className?: string;
+  }) {
+    return (
+      <P.Portal>
+        <P.Content
+          align={align}
+          sideOffset={4}
+          className={clsx("z-50 rounded-lg border border-border bg-bg outline-none", className)}
+        >
+          {children}
+        </P.Content>
+      </P.Portal>
+    );
   },
 };
 

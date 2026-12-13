@@ -7,6 +7,7 @@ import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks"
 import type { AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
+import { normalizeTag, sameTag, tagCounts } from "../lib/tags";
 import type { UpdateStatus } from "../lib/updates";
 
 const now = Date.now();
@@ -25,6 +26,7 @@ const cards: MeetingCard[] = [
     thumbnail: null,
     transcribe: "done",
     summarize: "done",
+    tags: ["Product", "Weekly"],
   },
   {
     id: "m6",
@@ -37,6 +39,7 @@ const cards: MeetingCard[] = [
     thumbnail: null,
     transcribe: "done",
     summarize: "running",
+    tags: [],
   },
   {
     id: "m2",
@@ -49,6 +52,7 @@ const cards: MeetingCard[] = [
     thumbnail: null,
     transcribe: "running",
     summarize: "pending",
+    tags: ["Hiring"],
   },
   {
     id: "m3",
@@ -61,6 +65,7 @@ const cards: MeetingCard[] = [
     thumbnail: null,
     transcribe: "failed",
     summarize: "pending",
+    tags: ["Acme", "Customers"],
   },
   {
     id: "m4",
@@ -73,6 +78,7 @@ const cards: MeetingCard[] = [
     thumbnail: null,
     transcribe: "done",
     summarize: "done",
+    tags: ["Design", "Product"],
   },
   {
     id: "m5",
@@ -85,6 +91,7 @@ const cards: MeetingCard[] = [
     thumbnail: null,
     transcribe: "pending",
     summarize: "pending",
+    tags: [],
   },
 ];
 
@@ -537,6 +544,17 @@ function usageView() {
   };
 }
 
+/** The mock sends no events; refetch as library-changed would. */
+function changed() {
+  setTimeout(() => void invalidateAll());
+}
+
+function addTag(tags: string[], tag: string): string[] {
+  return tags.some((t) => sameTag(t, tag))
+    ? tags
+    : [...tags, tag].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
 export function install() {
   mockWindows("main");
   mockConvertFileSrc("macos");
@@ -546,10 +564,12 @@ export function install() {
       case "app_info":
         return info;
       case "list_meetings":
-        return cards;
+        // A copy, as the backend sends: the UI must see the changes.
+        return structuredClone(cards);
       case "get_meeting": {
         const card = cards.find((c) => c.id === a.id);
-        if (a.id === "m1" || !card) return detail;
+        if (!card) return detail;
+        if (a.id === "m1") return { ...detail, meeting: { ...detail.meeting, tags: card.tags } };
         return {
           ...detail,
           meeting: {
@@ -570,6 +590,7 @@ export function install() {
               summarize: { status: card.summarize },
             },
             summary: undefined,
+            tags: card.tags,
           },
           media_path:
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
@@ -580,11 +601,48 @@ export function install() {
       case "skip_transcription": {
         const card = cards.find((c) => c.id === a.id);
         if (card) card.transcribe = "skipped";
-        // The mock sends no events; refetch as library-changed would.
-        setTimeout(() => void invalidateAll());
+        changed();
         return null;
       }
+      case "add_meeting_tag": {
+        const typed = normalizeTag(String(a.tag ?? ""));
+        if (!typed) throw "The tag is empty.";
+        const tag = tagCounts(cards).find((t) => sameTag(t.name, typed))?.name ?? typed;
+        const card = cards.find((c) => c.id === a.id);
+        if (card) card.tags = addTag(card.tags, tag);
+        changed();
+        return tag;
+      }
+      case "remove_meeting_tag": {
+        const card = cards.find((c) => c.id === a.id);
+        if (card) card.tags = card.tags.filter((t) => !sameTag(t, String(a.tag)));
+        changed();
+        return null;
+      }
+      case "rename_tag": {
+        const to = normalizeTag(String(a.to ?? ""));
+        if (!to) throw "The name is empty.";
+        for (const card of cards) {
+          if (!card.tags.some((t) => sameTag(t, String(a.from)) || sameTag(t, to))) continue;
+          const rest = card.tags.filter((t) => !sameTag(t, String(a.from)) && !sameTag(t, to));
+          card.tags = addTag(rest, to);
+        }
+        changed();
+        return to;
+      }
+      case "delete_tag": {
+        let n = 0;
+        for (const card of cards) {
+          const kept = card.tags.filter((t) => !sameTag(t, String(a.tag)));
+          if (kept.length !== card.tags.length) n += 1;
+          card.tags = kept;
+        }
+        changed();
+        return n;
+      }
       case "search":
+        if (a.tag && !sameTag(String(a.tag), "Product") && !sameTag(String(a.tag), "Weekly"))
+          return [];
         return [
           {
             meeting_id: "m1",

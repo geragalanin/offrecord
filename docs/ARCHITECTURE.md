@@ -13,7 +13,7 @@ model provider, using the user's own API keys.
 | Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button on Meet and Teams pages, tab + microphone capture, participant lists, streams chunks to the host |
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
 | Capture (`crates/offrecord-capture`) | Rust, Core Audio and ScreenCaptureKit (macOS) | Notices calls in desktop apps (Teams, Zoom, Webex, Slack) and records them into the same staging format |
-| Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, staging (`SessionWriter`), finalization, library scan/import, SQLite index, ffmpeg, extension protocol, native host registration, keychain, providers, attribution, templates, usage, storage |
+| Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, staging (`SessionWriter`), finalization, library scan/import, SQLite index, tags, ffmpeg, extension protocol, native host registration, keychain, providers, attribution, templates, usage, storage |
 | MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Read-only stdio MCP server over the index and library files |
 | CLI (`crates/offrecord-cli`) | Rust | Developer entry point to run the pipeline without the UI |
 | Protocol (`packages/protocol`) | TypeScript | Versioned extension ↔ host messages (mirrored by Rust types in core) |
@@ -80,7 +80,8 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
                             with one rename
   2026/
     2026-12-08 14.30 Weekly product sync/
-      meeting.json          metadata, source (recorded|imported), stage statuses
+      meeting.json          metadata, source (recorded|imported), stage statuses,
+                            tags
       video.mp4             or video.webm if it can't be made H.264, audio.m4a,
                             or the original imported file (audio.m4a, or
                             <name>.m4a for an import, after "Keep audio only")
@@ -124,6 +125,38 @@ Rules:
   gets `library-changed`. Polling instead of file system events: it works
   the same on every platform and on network or synced folders, and a stat
   per file every few seconds costs little.
+
+## Tags
+
+Tags group meetings by what the user cares about (a client, a project, a kind
+of call). A meeting's tags are stored in its `meeting.json` (`"tags":
+["Acme", "Hiring"]`, left out when empty), like its title: files are the
+source of truth, so tags survive an index rebuild, move with the library and
+arrive with a synced folder.
+
+- **No list of tags apart from the meetings.** A tag exists while a meeting
+  has it; creating one is typing a new name in a meeting's tag picker. A
+  separate tags file would have to be kept in step with every `meeting.json`
+  (and with copies a sync tool makes), and would hold nothing else: tags
+  have no colors, to keep the neutral palette.
+- **One tag, any case.** `Sales` and `sales` are one tag
+  (`offrecord_core::tags::key`, Unicode lowercasing: SQLite's `NOCASE` folds
+  only ASCII and would split Cyrillic tags). Adding a tag the library already
+  has takes the library's spelling; renaming writes the new spelling into
+  every meeting that has either name, so renaming onto an existing tag merges
+  the two. Typed names are cleaned up (spaces folded, a leading `#` dropped,
+  at most 40 characters).
+- **Where.** A meeting's tags show under its title, with a picker to find,
+  create, add and remove them; cards show the first three. The sidebar lists
+  every tag with its count; a tag's page is the library filtered to it, with
+  **Rename tag** and **Delete tag**, and its search looks only in those
+  meetings.
+- **Index.** `meeting_tags` (meeting, tag, key) is filled from `meeting.json`
+  when a meeting is indexed and filters `list_meetings`, `search` and the MCP
+  tools by key. Renaming or deleting a tag rewrites the `meeting.json` of each
+  meeting the index lists for it, then re-indexes them. Jobs re-read
+  `meeting.json` before they save (as for a renamed title), and **Keep audio
+  only** does too, so a tag changed meanwhile is kept.
 
 ## Recording flow (calls in Chrome)
 
@@ -656,8 +689,12 @@ one job per platform and a last one that puts them together:
 ## MCP
 
 `offrecord-mcp` is a stdio server that opens the index read-only per call, so it
-works while the app is closed. Tools: `list_recordings`, `get_recording`,
-`get_transcript`, `search_transcripts`, `get_recording_files`.
+works while the app is closed. Tools: `list_recordings`, `list_tags`,
+`get_recording`, `get_transcript`, `search_transcripts`, `get_recording_files`.
+`list_recordings` and `search_transcripts` take a `tag`, so an agent can work
+with one client's or one project's meetings. A new index schema (tags came
+with schema 2) is built by the app at its next launch; until then the server
+says to open the app.
 
 ## UI
 

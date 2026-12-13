@@ -104,6 +104,8 @@ export interface MeetingCard {
   thumbnail: string | null;
   transcribe: StageStatus;
   summarize: StageStatus;
+  /** Sorted without regard to case. */
+  tags: string[];
 }
 
 export interface Stage {
@@ -207,6 +209,7 @@ export interface Meeting {
   transcription?: ProviderInfo;
   summary?: ProviderInfo;
   usage?: UsageRecord[];
+  tags?: string[];
 }
 
 export interface Segment {
@@ -293,6 +296,13 @@ export const api = {
   mergeSpeakers: (id: string, from: string, into: string) =>
     invoke<void>("merge_speakers", { id, from, into }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
+  /** Returns the tag as saved, in the library's spelling if it has one. */
+  addMeetingTag: (id: string, tag: string) => invoke<string>("add_meeting_tag", { id, tag }),
+  removeMeetingTag: (id: string, tag: string) => invoke<void>("remove_meeting_tag", { id, tag }),
+  /** Renames a tag everywhere (onto an existing tag: merges). Returns the new name. */
+  renameTag: (from: string, to: string) => invoke<string>("rename_tag", { from, to }),
+  /** Removes a tag from every meeting; returns how many had it. */
+  deleteTag: (tag: string) => invoke<number>("delete_tag", { tag }),
   revealMeeting: (id: string) => invoke<void>("reveal_meeting", { id }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   transcribe: (id: string) => invoke<void>("transcribe", { id }),
@@ -302,7 +312,8 @@ export const api = {
     invoke<void>("summarize", { id, template: template ?? null }),
   importFiles: (paths: string[], moveFiles: boolean) =>
     invoke<number>("import_files", { paths, moveFiles }),
-  search: (query: string) => invoke<SearchHit[]>("search", { query }),
+  search: (query: string, tag?: string) =>
+    invoke<SearchHit[]>("search", { query, tag: tag ?? null }),
   exportTranscript: (id: string, format: string, path: string) =>
     invoke<void>("export_transcript", { id, format, path }),
   retryFailedRecordings: () => invoke<void>("retry_failed_recordings"),

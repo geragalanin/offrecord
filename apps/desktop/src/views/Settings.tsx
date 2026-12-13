@@ -795,7 +795,7 @@ function Agents({ info }: { info: AppInfo }) {
         code={`[mcp_servers.offrecord]\ncommand = "${path}"`}
       />
       <p className="text-[13px] text-fg-muted">
-        Tools: list_recordings, search_transcripts, get_recording, get_transcript,
+        Tools: list_recordings, list_tags, search_transcripts, get_recording, get_transcript,
         get_recording_files.
       </p>
     </Section>

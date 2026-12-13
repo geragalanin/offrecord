@@ -19,6 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
+import { MeetingTags } from "../components/Tags";
 import {
   Badge,
   Button,
@@ -42,7 +43,7 @@ import {
   type Segment,
   type UsageRecord,
 } from "../lib/api";
-import { useMeeting } from "../lib/data";
+import { useMeeting, useMeetings } from "../lib/data";
 import { followDelta, isVisible } from "../lib/follow";
 import {
   formatBytes,
@@ -58,6 +59,7 @@ import {
   speakerColor,
 } from "../lib/format";
 import type { Router } from "../lib/route";
+import { tagCounts } from "../lib/tags";
 
 type Seek = (ms: number) => void;
 
@@ -932,6 +934,9 @@ export function MeetingView({
   info: AppInfo;
 }) {
   const { data: detail, error } = useMeeting(id);
+  // Every tag in the library, for the tag picker.
+  const { data: cards } = useMeetings();
+  const libraryTags = useMemo(() => tagCounts(cards ?? []), [cards]);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const [currentMs, setCurrentMs] = useState(0);
   const [tab, setTab] = useState<"notes" | "transcript">(at != null ? "transcript" : "notes");
@@ -1120,6 +1125,13 @@ export function MeetingView({
                 <Badge>Without your microphone</Badge>
               ) : null}
             </div>
+            <MeetingTags
+              meetingId={meeting.id}
+              tags={meeting.tags ?? []}
+              library={libraryTags}
+              onOpenTag={(tag) => router.go({ view: "library", filter: { tag } })}
+              onError={setActionError}
+            />
           </div>
 
           {actionError ? (

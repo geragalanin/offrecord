@@ -352,7 +352,7 @@ async fn main() -> Result<()> {
         }
         Command::Search { query } => {
             let conn = index::open(&paths::index_db())?;
-            for hit in index::search(&conn, &query.join(" "), 20)? {
+            for hit in index::search(&conn, &query.join(" "), None, 20)? {
                 let at = hit
                     .start_ms
                     .map(|ms| offrecord_core::transcript::format_timestamp(ms as u64))

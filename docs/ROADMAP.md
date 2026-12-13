@@ -16,6 +16,8 @@
 - Rename and merge speakers; export transcripts as Markdown, plain text, SRT
   or WebVTT.
 - Full-text search across titles, notes and transcripts.
+- Tags: add and remove them on a meeting, browse and search a tag from the
+  sidebar, rename, merge and delete tags; agents can filter by tag.
 - MCP server for AI agents.
 - Usage and costs: spending per request, service, meeting and period, with an
   optional monthly budget that pauses automatic processing.
@@ -58,7 +60,8 @@
 - More speech-to-text providers with their own keys: ElevenLabs (Scribe
   already works through OpenRouter), Deepgram, AssemblyAI, Soniox, Gladia,
   Mistral.
-- Collections and tags.
+- Tags, next: tag several recordings at once from the library, and suggest
+  tags with the AI notes.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
 - Long recordings: send OpenAI short samples of each voice from the first part

@@ -14,9 +14,10 @@ use rusqlite::{OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::meeting::{MEETING_FILE, Meeting, StageStatus};
+use crate::tags;
 use crate::transcript::{TRANSCRIPT_JSON, Transcript, speaker_name};
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 pub const SUMMARY_MD: &str = "summary.md";
 
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +80,15 @@ CREATE TRIGGER IF NOT EXISTS segments_ad AFTER DELETE ON segments BEGIN
     INSERT INTO segments_tri(segments_tri, rowid, text) VALUES ('delete', old.id, old.text);
 END;
 
+-- `key` is the tag's lowercase form (`tags::key`): Unicode-aware, unlike NOCASE.
+CREATE TABLE IF NOT EXISTS meeting_tags (
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    tag        TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    PRIMARY KEY (meeting_id, key)
+);
+CREATE INDEX IF NOT EXISTS meeting_tags_key ON meeting_tags(key);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(
     meeting_id UNINDEXED, title, summary, tokenize='unicode61 remove_diacritics 2'
 );
@@ -104,7 +114,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         conn.execute_batch(
             "DROP TABLE IF EXISTS segments_fts; DROP TABLE IF EXISTS segments_tri;
              DROP TABLE IF EXISTS meetings_fts; DROP TABLE IF EXISTS segments;
-             DROP TABLE IF EXISTS meetings;",
+             DROP TABLE IF EXISTS meeting_tags; DROP TABLE IF EXISTS meetings;",
         )?;
         conn.execute_batch(SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -183,6 +193,15 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
         "INSERT INTO meetings_fts (meeting_id, title, summary) VALUES (?1, ?2, ?3)",
         params![meeting.id, meeting.title, summary.unwrap_or_default()],
     )?;
+    {
+        // `OR IGNORE`: a meeting.json edited by hand may list one tag twice.
+        let mut stmt = tx.prepare(
+            "INSERT OR IGNORE INTO meeting_tags (meeting_id, tag, key) VALUES (?1, ?2, ?3)",
+        )?;
+        for tag in meeting.tags.iter().filter_map(|t| tags::normalize(t)) {
+            stmt.execute(params![meeting.id, tag, tags::key(&tag)])?;
+        }
+    }
     if let Some(t) = &transcript {
         let mut stmt = tx.prepare(
             "INSERT INTO segments (meeting_id, idx, start_ms, end_ms, speaker, text)
@@ -230,7 +249,10 @@ pub fn scan_library(library: &Path) -> Vec<PathBuf> {
 
 /// Rebuilds the whole index from the library folder.
 pub fn rebuild(conn: &mut Connection, library: &Path) -> Result<usize> {
-    conn.execute_batch("DELETE FROM segments; DELETE FROM meetings; DELETE FROM meetings_fts;")?;
+    conn.execute_batch(
+        "DELETE FROM segments; DELETE FROM meeting_tags; DELETE FROM meetings;
+         DELETE FROM meetings_fts;",
+    )?;
     let mut n = 0;
     for dir in scan_library(library) {
         match index_meeting(conn, &dir) {
@@ -347,6 +369,8 @@ pub struct MeetingRow {
     pub summarize: String,
     pub has_transcript: bool,
     pub has_summary: bool,
+    /// Sorted without regard to case.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -354,7 +378,24 @@ pub struct ListFilter {
     pub source: Option<String>,
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
+    /// Only meetings with this tag, in any case.
+    pub tag: Option<String>,
     pub limit: Option<usize>,
+}
+
+/// Tags are joined with the unit separator, which `tags::normalize` never
+/// lets into a tag.
+const TAG_SEPARATOR: char = '\u{1f}';
+
+fn split_tags(joined: Option<String>) -> Vec<String> {
+    let mut out: Vec<String> = joined
+        .unwrap_or_default()
+        .split(TAG_SEPARATOR)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect();
+    out.sort_by_key(|t| tags::key(t));
+    out
 }
 
 fn row_to_meeting(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingRow> {
@@ -371,12 +412,14 @@ fn row_to_meeting(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingRow> {
         summarize: r.get(9)?,
         has_transcript: r.get(10)?,
         has_summary: r.get(11)?,
+        tags: split_tags(r.get(12)?),
     })
 }
 
 const MEETING_COLUMNS: &str =
     "id, dir, title, source, platform, started_at, duration_ms, media_kind,
-    transcribe, summarize, has_transcript, has_summary";
+    transcribe, summarize, has_transcript, has_summary,
+    (SELECT group_concat(tag, char(31)) FROM meeting_tags t WHERE t.meeting_id = meetings.id)";
 
 /// Meetings, newest first.
 pub fn list_meetings(conn: &Connection, filter: &ListFilter) -> Result<Vec<MeetingRow>> {
@@ -385,6 +428,7 @@ pub fn list_meetings(conn: &Connection, filter: &ListFilter) -> Result<Vec<Meeti
          WHERE (?1 IS NULL OR source = ?1)
            AND (?2 IS NULL OR started_at >= ?2)
            AND (?3 IS NULL OR started_at < ?3)
+           AND (?5 IS NULL OR id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?5))
          ORDER BY started_at DESC LIMIT ?4"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -394,7 +438,8 @@ pub fn list_meetings(conn: &Connection, filter: &ListFilter) -> Result<Vec<Meeti
                 filter.source,
                 filter.from_ms,
                 filter.to_ms,
-                filter.limit.unwrap_or(10_000) as i64
+                filter.limit.unwrap_or(10_000) as i64,
+                filter.tag.as_deref().map(tags::key),
             ],
             row_to_meeting,
         )?
@@ -407,6 +452,41 @@ pub fn get_meeting(conn: &Connection, id: &str) -> Result<Option<MeetingRow>> {
     Ok(conn
         .query_row(&sql, params![id], row_to_meeting)
         .optional()?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TagCount {
+    pub name: String,
+    pub meetings: usize,
+}
+
+/// Every tag in the library with its number of meetings, by name. A tag
+/// spelled in several ways (edited by hand) is listed once.
+pub fn list_tags(conn: &Connection) -> Result<Vec<TagCount>> {
+    let mut stmt =
+        conn.prepare("SELECT min(tag), count(*) FROM meeting_tags GROUP BY key ORDER BY key")?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(TagCount {
+                name: r.get(0)?,
+                meetings: r.get::<_, i64>(1)? as usize,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Folders of the meetings with a tag, in any case.
+pub fn tagged_dirs(conn: &Connection, tag: &str) -> Result<Vec<PathBuf>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.dir FROM meeting_tags t JOIN meetings m ON m.id = t.meeting_id
+         WHERE t.key = ?1 ORDER BY m.started_at DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![tags::key(tag)], |r| r.get::<_, String>(0))?
+        .map(|r| r.map(PathBuf::from))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -431,19 +511,28 @@ fn fts_query(query: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
-/// Full-text search over titles, notes and transcripts.
-pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+/// Full-text search over titles, notes and transcripts; with `tag`, only in
+/// meetings with that tag.
+pub fn search(
+    conn: &Connection,
+    query: &str,
+    tag: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SearchHit>> {
     let mut hits = Vec::new();
     let Some(q) = fts_query(query) else {
         return Ok(hits);
     };
+    let tag_key = tag.map(tags::key);
 
     let mut stmt = conn.prepare(
         "SELECT m.id, m.title, m.started_at, snippet(meetings_fts, 2, '«', '»', '…', 16)
          FROM meetings_fts JOIN meetings m ON m.id = meetings_fts.meeting_id
-         WHERE meetings_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+         WHERE meetings_fts MATCH ?1
+           AND (?3 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?3))
+         ORDER BY rank LIMIT ?2",
     )?;
-    for row in stmt.query_map(params![q, limit as i64], |r| {
+    for row in stmt.query_map(params![q, limit as i64, tag_key], |r| {
         Ok(SearchHit {
             meeting_id: r.get(0)?,
             title: r.get(1)?,
@@ -459,7 +548,7 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
     let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut push_segments = |sql: &str, q: &str, hits: &mut Vec<SearchHit>| -> Result<()> {
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map(params![q, limit as i64], |r| {
+        let rows = stmt.query_map(params![q, limit as i64, tag_key], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 SearchHit {
@@ -485,7 +574,9 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
                 snippet(segments_fts, 0, '«', '»', '…', 16)
          FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
          JOIN meetings m ON m.id = s.meeting_id
-         WHERE segments_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+         WHERE segments_fts MATCH ?1
+           AND (?3 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?3))
+         ORDER BY rank LIMIT ?2",
         &q,
         &mut hits,
     )?;
@@ -498,7 +589,9 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Search
                     snippet(segments_tri, 0, '«', '»', '…', 16)
              FROM segments_tri JOIN segments s ON s.id = segments_tri.rowid
              JOIN meetings m ON m.id = s.meeting_id
-             WHERE segments_tri MATCH ?1 ORDER BY rank LIMIT ?2",
+             WHERE segments_tri MATCH ?1
+               AND (?3 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?3))
+             ORDER BY rank LIMIT ?2",
             &tri,
             &mut hits,
         )?;
@@ -570,7 +663,7 @@ mod tests {
             2
         );
 
-        let hits = search(&conn, "budget", 10).unwrap();
+        let hits = search(&conn, "budget", None, 10).unwrap();
         assert!(
             hits.iter()
                 .any(|h| h.title == "Budget review" && h.start_ms.is_none())
@@ -581,14 +674,95 @@ mod tests {
         );
 
         // Prefix match on Cyrillic, substring match on Japanese.
-        assert!(!search(&conn, "бюджет", 10).unwrap().is_empty());
-        assert!(!search(&conn, "議事録", 10).unwrap().is_empty());
-        assert!(search(&conn, "\"*()", 10).unwrap().is_empty());
+        assert!(!search(&conn, "бюджет", None, 10).unwrap().is_empty());
+        assert!(!search(&conn, "議事録", None, 10).unwrap().is_empty());
+        assert!(search(&conn, "\"*()", None, 10).unwrap().is_empty());
 
         // The read-only connection sees the same data.
         let ro = open_read_only(&tmp.path().join("index.db")).unwrap();
         assert_eq!(list_meetings(&ro, &ListFilter::default()).unwrap().len(), 2);
         assert!(ro.execute("DELETE FROM meetings", []).is_err());
+    }
+
+    #[test]
+    fn filters_and_counts_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let tag = |dir: &Path, tags: &[&str]| {
+            let mut m = Meeting::load(dir).unwrap();
+            m.tags = tags.iter().map(|t| t.to_string()).collect();
+            m.save(dir).unwrap();
+        };
+        let a = make_meeting(&lib, "Acme kickoff", &["pricing for the pilot"]);
+        tag(&a, &["Продажи", "Acme"]);
+        let b = make_meeting(&lib, "Hiring sync", &["pricing of the job board"]);
+        // Edited by hand: another spelling, a duplicate and stray spaces.
+        tag(&b, &["продажи ", "Продажи", "Hiring"]);
+        make_meeting(&lib, "Untagged", &["pricing"]);
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        rebuild(&mut conn, &lib).unwrap();
+
+        let rows = list_meetings(&conn, &ListFilter::default()).unwrap();
+        let acme = rows.iter().find(|r| r.title == "Acme kickoff").unwrap();
+        assert_eq!(acme.tags, ["Acme", "Продажи"]);
+        assert!(
+            rows.iter()
+                .find(|r| r.title == "Untagged")
+                .unwrap()
+                .tags
+                .is_empty()
+        );
+
+        let sales = ListFilter {
+            tag: Some("ПРОДАЖИ".into()),
+            ..Default::default()
+        };
+        let mut titles: Vec<_> = list_meetings(&conn, &sales)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.title)
+            .collect();
+        titles.sort();
+        assert_eq!(titles, ["Acme kickoff", "Hiring sync"]);
+
+        assert_eq!(
+            list_tags(&conn).unwrap(),
+            [
+                TagCount {
+                    name: "Acme".into(),
+                    meetings: 1
+                },
+                TagCount {
+                    name: "Hiring".into(),
+                    meetings: 1
+                },
+                TagCount {
+                    name: "Продажи".into(),
+                    meetings: 2
+                },
+            ]
+        );
+        assert_eq!(
+            tagged_dirs(&conn, "acme").unwrap(),
+            std::slice::from_ref(&a)
+        );
+
+        assert_eq!(search(&conn, "pricing", None, 10).unwrap().len(), 3);
+        let hits = search(&conn, "pricing", Some("hiring"), 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Hiring sync");
+        assert!(
+            search(&conn, "pricing", Some("nobody"), 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Re-indexing and removing a meeting drop its old tags.
+        tag(&a, &["Acme"]);
+        index_meeting(&mut conn, &a).unwrap();
+        assert_eq!(list_tags(&conn).unwrap()[2].meetings, 1);
+        remove_meeting(&conn, &Meeting::load(&a).unwrap().id).unwrap();
+        assert!(tagged_dirs(&conn, "Acme").unwrap().is_empty());
     }
 
     #[test]
@@ -603,7 +777,7 @@ mod tests {
             .query_row("SELECT count(*) FROM segments", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
-        assert_eq!(search(&conn, "first", 10).unwrap().len(), 1);
+        assert_eq!(search(&conn, "first", None, 10).unwrap().len(), 1);
     }
 
     #[test]
@@ -652,7 +826,7 @@ mod tests {
         assert_eq!(titles, ["Added", "Kept, retitled", "Renamed"]);
         let row = rows.iter().find(|r| r.title == "Renamed").unwrap();
         assert_eq!(row.dir, moved.display().to_string());
-        assert!(search(&conn, "three", 10).unwrap().is_empty());
-        assert_eq!(search(&conn, "two", 10).unwrap().len(), 1);
+        assert!(search(&conn, "three", None, 10).unwrap().is_empty());
+        assert_eq!(search(&conn, "two", None, 10).unwrap().len(), 1);
     }
 }

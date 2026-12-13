@@ -128,7 +128,7 @@ async fn transcribes_and_attributes_a_recorded_meeting() {
 
     let mut conn = index::open(&tmp.path().join("index.db")).unwrap();
     index::rebuild(&mut conn, &lib).unwrap();
-    let hits = index::search(&conn, "how are", 5).unwrap();
+    let hits = index::search(&conn, "how are", None, 5).unwrap();
     assert_eq!(hits[0].speaker.as_deref(), Some("Anna"));
 }
 

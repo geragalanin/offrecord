@@ -10,9 +10,10 @@ server itself; what an agent does with the text is up to that agent.
 
 | Tool | What it returns |
 | --- | --- |
-| `list_recordings` | Meetings, newest first; filter by words, `from`/`to` dates (`YYYY-MM-DD`, UTC days) or `source` (`recorded`, `imported`); `limit` (default 50, at most 500) |
-| `search_transcripts` | Matching lines across all transcripts, titles and notes, with meeting, time and speaker; `limit` (default 20, at most 200) |
-| `get_recording` | Title, date, duration, participants, speakers, processing status and the AI notes |
+| `list_recordings` | Meetings with their tags, newest first; filter by words, `from`/`to` dates (`YYYY-MM-DD`, UTC days), `source` (`recorded`, `imported`) or `tag` (any case); `limit` (default 50, at most 500) |
+| `list_tags` | Your tags, with how many meetings have each |
+| `search_transcripts` | Matching lines across all transcripts, titles and notes, with meeting, time and speaker; `tag` searches only meetings with that tag; `limit` (default 20, at most 200) |
+| `get_recording` | Title, date, duration, tags, participants, speakers, processing status and the AI notes |
 | `get_transcript` | `[time] Speaker: text` lines; `start`/`end` (`mm:ss`, `hh:mm:ss` or seconds) read part of a long meeting |
 | `get_recording_files` | Absolute paths of the video/audio, the separate microphone and meeting tracks, transcript and notes |
 
@@ -61,5 +62,5 @@ command = "/Users/you/Library/Application Support/Offrecord/bin/offrecord-mcp"
 ## Try it
 
 Ask your agent things like "What did we decide about the budget last week?",
-"List my calls with Anna in November", or "Summarize the action items from my
-last three meetings".
+"List my calls with Anna in November", "Summarize the action items from my
+last three meetings", or "What did Acme ask for in the calls tagged Acme?".

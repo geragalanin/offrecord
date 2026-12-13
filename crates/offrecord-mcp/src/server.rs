@@ -6,8 +6,8 @@ use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use offrecord_core::config::Config;
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{Meeting, StageStatus};
-use offrecord_core::paths;
 use offrecord_core::transcript::{TRANSCRIPT_MD, Transcript, format_timestamp, speaker_name};
+use offrecord_core::{paths, tags};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 const INSTRUCTIONS: &str = "Offrecord stores the user's recorded and imported meetings on their \
 computer. Use `search_transcripts` to find where something was discussed, `list_recordings` to \
 browse by date, `get_recording` for a meeting's details and AI notes, and `get_transcript` (with \
-`start`/`end` to read around a search hit) for what was actually said. Speaker names come from \
-the meeting; 'Me' or the user's own name is the user. Timestamps are positions in the recording.";
+`start`/`end` to read around a search hit) for what was actually said. The user groups meetings \
+with tags (a client, a project, a kind of call): `list_tags` lists them, and `tag` narrows \
+`list_recordings` and `search_transcripts` to one. Speaker names come from the meeting; 'Me' or \
+the user's own name is the user. Timestamps are positions in the recording.";
 
 #[derive(Debug, Clone)]
 pub struct OffrecordServer {
@@ -43,6 +45,9 @@ pub struct ListParams {
     /// `recorded` (by Offrecord) or `imported` (added from files).
     #[serde(default)]
     pub source: Option<String>,
+    /// Only meetings with this tag (any case); see `list_tags`.
+    #[serde(default)]
+    pub tag: Option<String>,
     /// Maximum number of meetings (default 50).
     #[serde(default)]
     pub limit: Option<u32>,
@@ -58,6 +63,7 @@ pub struct RecordingSummary {
     /// `recorded` or `imported`.
     pub source: String,
     pub platform: Option<String>,
+    pub tags: Vec<String>,
     pub has_transcript: bool,
     pub has_notes: bool,
 }
@@ -89,6 +95,7 @@ pub struct RecordingDetails {
     pub source: String,
     pub platform: Option<String>,
     pub language: Option<String>,
+    pub tags: Vec<String>,
     pub participants: Vec<String>,
     pub speakers: Vec<SpeakerInfo>,
     /// `pending`, `running`, `done`, `failed` or `skipped`.
@@ -115,6 +122,9 @@ pub struct TranscriptParams {
 pub struct SearchParams {
     /// Words to look for (any language).
     pub query: String,
+    /// Only meetings with this tag (any case); see `list_tags`.
+    #[serde(default)]
+    pub tag: Option<String>,
     /// Maximum number of hits (default 20).
     #[serde(default)]
     pub limit: Option<u32>,
@@ -135,6 +145,18 @@ pub struct SearchHit {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchResults {
     pub hits: Vec<SearchHit>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TagInfo {
+    pub name: String,
+    /// How many meetings have it.
+    pub recordings: usize,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TagList {
+    pub tags: Vec<TagInfo>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -254,6 +276,7 @@ impl OffrecordServer {
             duration_minutes: minutes(m.duration_ms),
             source: source(m),
             platform: m.platform.clone(),
+            tags: m.tags.clone(),
             has_transcript: dir.join("transcript.json").is_file(),
             has_notes: dir.join(SUMMARY_MD).is_file(),
         }
@@ -273,7 +296,7 @@ mod rusqlite_conn {
 
 #[tool_router(router = tool_router)]
 impl OffrecordServer {
-    /// List meetings, newest first, optionally filtered by words, dates or source.
+    /// List meetings, newest first, optionally filtered by words, dates, source or tag.
     #[tool(name = "list_recordings")]
     pub async fn list_recordings(
         &self,
@@ -283,6 +306,7 @@ impl OffrecordServer {
         let from_ms = p.from.as_deref().map(|d| date_ms(d, false)).transpose()?;
         let to_ms = p.to.as_deref().map(|d| date_ms(d, true)).transpose()?;
         let source = p.source.filter(|s| !s.is_empty());
+        let tag = p.tag.filter(|t| !t.trim().is_empty());
 
         // Matching meeting ids when a query is given.
         let matching: Option<Vec<String>> =
@@ -290,7 +314,9 @@ impl OffrecordServer {
                 Some(q) => {
                     let conn = self.open_index()?;
                     let mut ids: Vec<String> = Vec::new();
-                    for hit in index::search(&conn, q, 500).map_err(|e| e.to_string())? {
+                    for hit in
+                        index::search(&conn, q, tag.as_deref(), 500).map_err(|e| e.to_string())?
+                    {
                         if !ids.contains(&hit.meeting_id) {
                             ids.push(hit.meeting_id);
                         }
@@ -308,6 +334,7 @@ impl OffrecordServer {
                     source: source.clone(),
                     from_ms,
                     to_ms,
+                    tag: tag.clone(),
                     limit: None,
                 },
             )
@@ -337,6 +364,9 @@ impl OffrecordServer {
                     from_ms.is_none_or(|f| t >= f)
                         && to_ms.is_none_or(|e| t < e)
                         && source.as_deref().is_none_or(|s| s == self::source(m))
+                        && tag
+                            .as_deref()
+                            .is_none_or(|t| m.tags.iter().any(|x| tags::key(x) == tags::key(t)))
                 })
                 .collect();
             all.sort_by_key(|(m, _)| std::cmp::Reverse(m.started_at));
@@ -365,6 +395,7 @@ impl OffrecordServer {
             source: source(&m),
             platform: m.platform.clone(),
             language: m.language.clone(),
+            tags: m.tags.clone(),
             participants: m.participants.iter().map(|p| p.name.clone()).collect(),
             speakers: m
                 .speakers
@@ -428,7 +459,8 @@ impl OffrecordServer {
     ) -> Result<Json<SearchResults>, String> {
         let conn = self.open_index()?;
         let limit = p.limit.unwrap_or(20).clamp(1, 200) as usize;
-        let hits = index::search(&conn, &p.query, limit)
+        let tag = p.tag.as_deref().filter(|t| !t.trim().is_empty());
+        let hits = index::search(&conn, &p.query, tag, limit)
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|h| SearchHit {
@@ -445,6 +477,50 @@ impl OffrecordServer {
             })
             .collect();
         Ok(Json(SearchResults { hits }))
+    }
+
+    /// The user's tags with how many meetings have each, by name.
+    #[tool(name = "list_tags")]
+    pub async fn list_tags(&self) -> Result<Json<TagList>, String> {
+        let counts = match self.open_index() {
+            Ok(conn) => index::list_tags(&conn).map_err(|e| e.to_string())?,
+            Err(_) => {
+                // No index yet: count the folders' tags directly.
+                let library = self
+                    .library()
+                    .ok_or("No library folder is configured in Offrecord.")?;
+                let mut by_key: std::collections::BTreeMap<String, index::TagCount> =
+                    std::collections::BTreeMap::new();
+                for dir in index::scan_library(&library) {
+                    let Ok(m) = Meeting::load(&dir) else { continue };
+                    let mut seen = Vec::new();
+                    for t in m.tags.iter().filter_map(|t| tags::normalize(t)) {
+                        let key = tags::key(&t);
+                        if seen.contains(&key) {
+                            continue;
+                        }
+                        seen.push(key.clone());
+                        by_key
+                            .entry(key)
+                            .or_insert(index::TagCount {
+                                name: t,
+                                meetings: 0,
+                            })
+                            .meetings += 1;
+                    }
+                }
+                by_key.into_values().collect()
+            }
+        };
+        Ok(Json(TagList {
+            tags: counts
+                .into_iter()
+                .map(|t| TagInfo {
+                    name: t.name,
+                    recordings: t.meetings,
+                })
+                .collect(),
+        }))
     }
 
     /// Absolute paths of a meeting's files (video/audio, separate tracks,
@@ -497,6 +573,7 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap(),
         );
         m.duration_ms = Some(125_000);
+        m.tags = vec!["Acme".into()];
         m.speakers.insert(
             "s1".into(),
             Speaker {
@@ -558,12 +635,14 @@ mod tests {
                 from: Some("2026-12-01".into()),
                 to: Some("2026-12-01".into()),
                 source: Some("recorded".into()),
+                tag: Some("acme".into()),
                 limit: None,
             }))
             .await
             .unwrap();
         assert_eq!(list.recordings.len(), 1);
         assert_eq!(list.recordings[0].duration_minutes, Some(2));
+        assert_eq!(list.recordings[0].tags, ["Acme"]);
         assert!(list.recordings[0].has_transcript && list.recordings[0].has_notes);
 
         let Json(none) = server
@@ -572,15 +651,37 @@ mod tests {
                 from: None,
                 to: None,
                 source: None,
+                tag: None,
                 limit: None,
             }))
             .await
             .unwrap();
         assert!(none.recordings.is_empty());
 
+        let Json(other_tag) = server
+            .list_recordings(Parameters(ListParams {
+                query: Some("marketing".into()),
+                from: None,
+                to: None,
+                source: None,
+                tag: Some("Hiring".into()),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        assert!(other_tag.recordings.is_empty());
+
+        let Json(tags) = server.list_tags().await.unwrap();
+        assert_eq!(tags.tags.len(), 1);
+        assert_eq!(
+            (tags.tags[0].name.as_str(), tags.tags[0].recordings),
+            ("Acme", 1)
+        );
+
         let Json(found) = server
             .search_transcripts(Parameters(SearchParams {
                 query: "marketing".into(),
+                tag: None,
                 limit: None,
             }))
             .await
@@ -605,6 +706,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(details.transcript_status, "pending");
+        assert_eq!(details.tags, ["Acme"]);
         assert!(details.notes_markdown.unwrap().contains("Approved"));
 
         let Json(files) = server
@@ -638,15 +740,31 @@ mod tests {
                 from: None,
                 to: None,
                 source: None,
+                tag: None,
                 limit: None,
             }))
             .await
             .unwrap();
         assert_eq!(list.recordings[0].id, id);
+        let Json(tagged) = server
+            .list_recordings(Parameters(ListParams {
+                query: None,
+                from: None,
+                to: None,
+                source: None,
+                tag: Some("ACME".into()),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(tagged.recordings.len(), 1);
+        let Json(tags) = server.list_tags().await.unwrap();
+        assert_eq!(tags.tags[0].name, "Acme");
         assert!(
             server
                 .search_transcripts(Parameters(SearchParams {
                     query: "budget".into(),
+                    tag: None,
                     limit: None
                 }))
                 .await

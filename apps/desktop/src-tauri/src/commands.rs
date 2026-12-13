@@ -15,7 +15,7 @@ use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::templates::{self, Template};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{fsutil, paths, secrets};
+use offrecord_core::{fsutil, paths, secrets, tags};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -384,6 +384,7 @@ pub struct MeetingCard {
     thumbnail: Option<String>,
     transcribe: String,
     summarize: String,
+    tags: Vec<String>,
 }
 
 fn rfc3339_ms(ms: i64) -> String {
@@ -422,6 +423,7 @@ pub fn list_meetings(
                 thumbnail: thumb.is_file().then(|| thumb.display().to_string()),
                 transcribe: r.transcribe,
                 summarize: r.summarize,
+                tags: r.tags,
             }
         })
         .collect())
@@ -541,6 +543,87 @@ pub fn merge_speakers(app: AppHandle, id: String, from: String, into: String) ->
     state.reindex(&dir);
     changed(&app, Some(id));
     Ok(())
+}
+
+// ---------- tags ----------
+
+/// Adds a tag to a meeting and returns it as saved: in the spelling the
+/// library already uses for it, if any ("sales" joins "Sales").
+#[tauri::command]
+pub fn add_meeting_tag(app: AppHandle, id: String, tag: String) -> CmdResult<String> {
+    let state = app.state::<AppState>();
+    let tag = tags::normalize(&tag).ok_or("The tag is empty.")?;
+    let tag = {
+        let conn = state.index.lock().expect("index lock");
+        let existing = index::list_tags(&conn).map_err(err)?;
+        tags::canonical(existing.iter().map(|t| t.name.as_str()), &tag)
+    };
+    let dir = meeting_dir(&state, &id)?;
+    let mut m = Meeting::load(&dir).map_err(err)?;
+    if tags::add(&mut m.tags, &tag) {
+        m.save(&dir).map_err(err)?;
+        state.reindex(&dir);
+        changed(&app, Some(id));
+    }
+    Ok(tag)
+}
+
+#[tauri::command]
+pub fn remove_meeting_tag(app: AppHandle, id: String, tag: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let mut m = Meeting::load(&dir).map_err(err)?;
+    if tags::remove(&mut m.tags, &tag) {
+        m.save(&dir).map_err(err)?;
+        state.reindex(&dir);
+        changed(&app, Some(id));
+    }
+    Ok(())
+}
+
+/// Rewrites a tag in every meeting that has it (`to` = `None` removes it)
+/// and re-indexes them. Jobs re-read `meeting.json` before they save, so a
+/// meeting being processed keeps the change.
+fn retag_library(app: &AppHandle, from: &str, to: Option<&str>) -> CmdResult<usize> {
+    let state = app.state::<AppState>();
+    let dirs = {
+        let conn = state.index.lock().expect("index lock");
+        let mut dirs = index::tagged_dirs(&conn, from).map_err(err)?;
+        // Meetings with the new name in another spelling take this one.
+        if let Some(to) = to {
+            for d in index::tagged_dirs(&conn, to).map_err(err)? {
+                if !dirs.contains(&d) {
+                    dirs.push(d);
+                }
+            }
+        }
+        dirs
+    };
+    let result = tags::retag(&dirs, from, to);
+    // After a failure some folders changed and some didn't: re-read them all.
+    let reread = result.as_ref().map_or(&dirs, |changed| changed);
+    for dir in reread {
+        state.reindex(dir);
+    }
+    changed(app, None);
+    result
+        .map(|changed| changed.len())
+        .map_err(|e| format!("Some recordings could not be updated: {e}"))
+}
+
+/// Renames a tag everywhere; onto an existing tag, the two become one.
+/// Returns the new name as saved.
+#[tauri::command(async)]
+pub fn rename_tag(app: AppHandle, from: String, to: String) -> CmdResult<String> {
+    let to = tags::normalize(&to).ok_or("The name is empty.")?;
+    retag_library(&app, &from, Some(&to))?;
+    Ok(to)
+}
+
+/// Removes a tag from every meeting. Returns how many meetings had it.
+#[tauri::command(async)]
+pub fn delete_tag(app: AppHandle, tag: String) -> CmdResult<usize> {
+    retag_library(&app, &tag, None)
 }
 
 #[tauri::command]
@@ -703,10 +786,15 @@ pub async fn import_files(
     Ok(imported.len())
 }
 
+/// Searches the library, or only the meetings with `tag`.
 #[tauri::command]
-pub fn search(state: State<'_, AppState>, query: String) -> CmdResult<Vec<index::SearchHit>> {
+pub fn search(
+    state: State<'_, AppState>,
+    query: String,
+    tag: Option<String>,
+) -> CmdResult<Vec<index::SearchHit>> {
     let conn = state.index.lock().expect("index lock");
-    index::search(&conn, &query, 50).map_err(err)
+    index::search(&conn, &query, tag.as_deref(), 50).map_err(err)
 }
 
 #[tauri::command]

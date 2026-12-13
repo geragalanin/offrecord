@@ -222,6 +222,9 @@ pub struct Meeting {
     /// What processing this meeting cost (one record per billed request).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<crate::usage::UsageRecord>,
+    /// The user's tags, sorted without regard to case (see [`crate::tags`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl Meeting {
@@ -251,6 +254,7 @@ impl Meeting {
             transcription: None,
             summary: None,
             usage: Vec::new(),
+            tags: Vec::new(),
         }
     }
 

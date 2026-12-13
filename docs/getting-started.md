@@ -191,27 +191,40 @@ in **Settings → Calls → Video or audio**.
 
 Zoom, Webex and Slack desktop apps are detected the same way.
 
-## 7. Keep it running in the menu bar
+## 7. Sort recordings with tags
+
+Give a meeting tags for a client, a project or a kind of call: on its page,
+click **Add tag** under the title, then pick a tag or type a new name and
+press Enter. Click a tag's **×** to take it off. Tags don't care about case:
+"acme" is the same tag as "Acme".
+
+Every tag is listed in the sidebar with its number of recordings; click one
+to see only those recordings and to search only in them. A tag's **⋯** menu
+renames it (renaming onto another tag merges the two) or deletes it from
+every recording; the recordings stay. Tags are saved in each meeting's
+`meeting.json`, so they move with the library folder.
+
+## 8. Keep it running in the menu bar
 
 Closing the window keeps Offrecord in the menu bar (no Dock icon), or in the
 tray on Windows and Linux, ready to process the next recording. A recording
 made while Offrecord isn't running is saved when it starts again. Use its menu to reopen the window, import files,
 see usage and costs, or quit. **Open at login** is on by default.
 
-## 8. Watch what you spend
+## 9. Watch what you spend
 
 **Usage and costs** in the sidebar shows what transcription and notes cost per
 service, per meeting and per period. Prices are estimates from Offrecord's
 price table; your provider's bill is the final word. Set a monthly budget to
 pause automatic processing once it is reached.
 
-## 9. Save disk space
+## 10. Save disk space
 
 Video takes most of the space. **Keep audio only** (in a meeting's **⋯**
 menu) keeps the audio, transcript and notes and moves the video to the Trash.
 **Settings → Storage** shows how much space the library uses and does the same
 for every recording older than a chosen age, once or automatically.
 
-## 10. Use your meetings in AI agents
+## 11. Use your meetings in AI agents
 
 See [mcp.md](mcp.md) to connect Claude Code, Claude Desktop, Cursor or Codex.

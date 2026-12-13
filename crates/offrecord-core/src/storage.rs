@@ -114,7 +114,7 @@ fn audio_name(dir: &Path, video_file: &str) -> String {
 /// decides what to do with it (the app moves it to the Trash). On failure
 /// nothing changes.
 pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyError> {
-    let (mut meeting, video) = video_of(dir)?;
+    let (meeting, video) = video_of(dir)?;
     let probe = ff.probe(&video)?;
     let audio = probe.audio.clone().ok_or(AudioOnlyError::NoAudio)?;
     let want_ms = audio.duration_ms.or(probe.duration_ms);
@@ -172,6 +172,8 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
     fs::rename(&part, &audio_path)?;
     let video_bytes = fs::metadata(&video)?.len();
     let audio_bytes = fs::metadata(&audio_path)?.len();
+    // Re-read: the title or tags may have been edited while ffmpeg ran.
+    let mut meeting = Meeting::load(dir).unwrap_or(meeting);
     meeting.media = Some(Media {
         kind: MediaKind::Audio,
         file: name.clone(),

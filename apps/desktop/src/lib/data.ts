@@ -11,7 +11,7 @@ export const keys = {
   app: ["app"] as const,
   meetings: (source?: string) => ["meetings", source ?? "all"] as const,
   meeting: (id: string) => ["meeting", id] as const,
-  search: (q: string) => ["search", q] as const,
+  search: (q: string, tag?: string) => ["search", q, tag ?? null] as const,
 };
 
 export function useAppInfo() {
@@ -26,11 +26,12 @@ export function useMeeting(id: string) {
   return useQuery({ queryKey: keys.meeting(id), queryFn: () => api.getMeeting(id) });
 }
 
-export function useSearch(query: string) {
+/** Search results, only in meetings with `tag` when given. */
+export function useSearch(query: string, tag?: string) {
   const q = query.trim();
   return useQuery({
-    queryKey: keys.search(q),
-    queryFn: () => api.search(q),
+    queryKey: keys.search(q, tag),
+    queryFn: () => api.search(q, tag),
     enabled: q.length > 0,
     placeholderData: (prev) => prev,
   });

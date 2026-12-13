@@ -42,7 +42,8 @@ the entry.
 Each row shows whether the app is connected, or **Update** when it points at
 another copy of the server, and when the app last loaded Offrecord ("Last
 loaded 2 hours ago"). Until a connected app has loaded it, the row says what
-restart it needs.
+restart it needs. **Other apps** lists every other app that loaded Offrecord in
+the last 30 days, so you can see that the prompt worked.
 
 If Offrecord can't connect an app (the app isn't found, or its config file
 can't be read or changed), the row says why and shows the steps to do it by

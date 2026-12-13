@@ -970,12 +970,15 @@ function AgentRow({
   client,
   path,
   installed,
+  now,
   onChange,
   onRefresh,
 }: {
   client: AgentClient;
   path: string;
   installed: boolean;
+  /** When the list was read: "just now" has to age when nothing else changed. */
+  now: number;
   onChange: (clients: AgentClient[]) => void;
   onRefresh: () => unknown;
 }) {
@@ -1049,7 +1052,7 @@ function AgentRow({
   const showManual = client.can_connect && (manual || unreadable != null);
   // Proof the app loads Offrecord; until then, say what restart it needs.
   const seen =
-    client.last_seen_ms != null ? `Last loaded ${formatAgo(client.last_seen_ms)}.` : null;
+    client.last_seen_ms != null ? `Last loaded ${formatAgo(client.last_seen_ms, now)}.` : null;
   const hint = problem ? (
     <span className="text-danger">{problem}</span>
   ) : notFound ? (
@@ -1171,6 +1174,7 @@ function AgentRow({
  */
 function OtherApps({ path }: { path: string }) {
   const [manual, setManual] = useState(false);
+  const loaded = useQuery({ queryKey: keys.otherAgents, queryFn: api.otherAgents });
   return (
     <div className="border-b border-border py-4 last:border-b-0">
       <div className="flex items-start justify-between gap-8">
@@ -1179,6 +1183,11 @@ function OtherApps({ path }: { path: string }) {
           <div className="mt-0.5 text-[12px] text-fg-muted">
             Paste the copied prompt into the app's chat. Its agent sets up Offrecord for you.
           </div>
+          {loaded.data?.map((app) => (
+            <div key={app.name} className="mt-0.5 break-words text-[12px] text-fg-subtle">
+              Last loaded by {app.name} {formatAgo(app.last_seen_ms, loaded.dataUpdatedAt)}.
+            </div>
+          ))}
           <StepsToggle open={manual} onToggle={() => setManual(!manual)}>
             Set it up by hand
           </StepsToggle>
@@ -1213,12 +1222,13 @@ function Agents({ info }: { info: AppInfo }) {
   const queryClient = useQueryClient();
   const clients = useQuery({ queryKey: keys.agents, queryFn: api.agentClients });
   const { refetch } = clients;
-  // Shows a command run in Terminal as connected once the user is back.
+  // Shows what changed in other apps once the user is back: a command run in
+  // Terminal, a prompt an agent followed.
   useEffect(() => {
-    const onFocus = () => void refetch();
+    const onFocus = () => void queryClient.invalidateQueries({ queryKey: keys.agents });
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refetch]);
+  }, [queryClient]);
   return (
     <Section
       title="Agents (MCP)"
@@ -1241,6 +1251,7 @@ function Agents({ info }: { info: AppInfo }) {
             client={c}
             path={path}
             installed={info.mcp_path != null}
+            now={clients.dataUpdatedAt}
             onChange={(list) => queryClient.setQueryData(keys.agents, list)}
             onRefresh={refetch}
           />

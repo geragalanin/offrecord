@@ -230,6 +230,7 @@ impl OffrecordServer {
         }
         let seen = mcp_clients::ClientSeen {
             name: client.name,
+            title: client.title,
             version: client.version,
             server: std::env::current_exe()
                 .map(|p| p.display().to_string())

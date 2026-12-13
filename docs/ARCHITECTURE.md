@@ -745,6 +745,12 @@ run someone else's code, and to add it for all projects, because many command
 line tools add it to the current folder only. The settings to paste by hand
 are under "Set it up by hand", closed like in the other rows.
 
+Offrecord can't read such an app's config, so the server's record of who
+started it is the only sign that the prompt worked. Names that match no row are
+listed under Other apps ("Last loaded by gemini-cli just now"): the title the
+app sends, or its name without a `-client` ending. They stay for 30 days after
+the last start, because nothing tells that Offrecord was removed there.
+
 ## UI
 
 - Flat: no shadows, gradients or 3D; 1px borders and surface colors separate areas.

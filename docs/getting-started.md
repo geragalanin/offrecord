@@ -227,6 +227,8 @@ for every recording older than a chosen age, once or automatically.
 
 ## 11. Use your meetings in AI agents
 
-See [mcp.md](mcp.md) to connect Claude Code, Claude Desktop, Cursor or Codex.
-Agents read your meetings and can add or remove tags for you; they change
-nothing else.
+Open **Agents (MCP)** in the sidebar and click **Connect** next to your app.
+Claude Desktop opens and asks to install the Offrecord extension; restart
+ChatGPT, Codex or Cursor after connecting it. For Claude Code, copy the command
+and run it in Terminal. More in [mcp.md](mcp.md). Agents read your meetings
+and can add or remove tags for you; they change nothing else.

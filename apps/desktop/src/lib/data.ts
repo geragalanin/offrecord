@@ -9,6 +9,7 @@ export const queryClient = new QueryClient({
 
 export const keys = {
   app: ["app"] as const,
+  agents: ["agents"] as const,
   meetings: (source?: string) => ["meetings", source ?? "all"] as const,
   meeting: (id: string) => ["meeting", id] as const,
   search: (q: string, tag?: string) => ["search", q, tag ?? null] as const,

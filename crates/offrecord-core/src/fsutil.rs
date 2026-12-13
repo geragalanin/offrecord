@@ -14,6 +14,18 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// command and a job, or two MCP calls) sharing it would rename each other's
 /// half-written file into place.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_and_rename(path, bytes, false)
+}
+
+/// [`write_atomic`] that gives the new file the old one's permissions, so
+/// another app's private config stays private. Not for the library: a shared
+/// or mounted drive may allow writing but not changing permissions.
+pub fn write_atomic_keeping_mode(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_and_rename(path, bytes, true)
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
@@ -26,6 +38,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = dir.join(format!(".{file_name}.{}.{n}.tmp", std::process::id()));
     {
         let mut f = File::create(&tmp)?;
+        #[cfg(unix)]
+        if keep_mode && let Ok(meta) = fs::metadata(path) {
+            f.set_permissions(meta.permissions())?;
+        }
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -126,5 +142,20 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"two");
         let leftovers: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(leftovers.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_can_keep_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("private.json");
+        fs::write(&p, b"one").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic_keeping_mode(&p, b"two").unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }

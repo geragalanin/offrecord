@@ -1,7 +1,16 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowRight, Check, ExternalLink, FolderOpen, KeyRound, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  FolderOpen,
+  KeyRound,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import {
   Badge,
@@ -19,6 +28,8 @@ import {
   Textarea,
 } from "../components/ui";
 import {
+  type AgentClient,
+  type AgentClientId,
   type AppInfo,
   api,
   type ChainItem,
@@ -29,7 +40,7 @@ import {
   type Theme,
 } from "../lib/api";
 import { keys } from "../lib/data";
-import { formatDateTime, LANGUAGES } from "../lib/format";
+import { formatAgo, formatDateTime, LANGUAGES } from "../lib/format";
 import type { Router, SettingsSection } from "../lib/route";
 import { RELEASES_URL, type UpdateStatus, updatesApi, useUpdateStatus } from "../lib/updates";
 import { CallsSettings } from "./CallsSettings";
@@ -759,11 +770,14 @@ function Extension({ info }: { info: AppInfo }) {
 
 // ---------- agents ----------
 
-function Snippet({ title, code }: { title: string; code: string }) {
+function Snippet({ title, hint, code }: { title: string; hint?: string; code: string }) {
   return (
     <div className="mb-4">
-      <div className="mb-1.5 flex items-center justify-between">
-        <span className="text-[13px] font-medium">{title}</span>
+      <div className="mb-1.5 flex items-center justify-between gap-4">
+        <div>
+          <div className="text-[13px] font-medium">{title}</div>
+          {hint ? <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div> : null}
+        </div>
         <CopyButton text={code} />
       </div>
       <pre className="selectable overflow-x-auto rounded-lg border border-border bg-subtle p-3 font-mono text-[12px] leading-relaxed">
@@ -773,26 +787,425 @@ function Snippet({ title, code }: { title: string; code: string }) {
   );
 }
 
+/** What to do next in each app: before connecting, and once connected. */
+const AGENT_HINTS: Record<AgentClientId, { idle: string; connected: string }> = {
+  // Without the extension, through Claude's settings file.
+  claude_desktop: {
+    idle: "Adds Offrecord to the Claude app's settings.",
+    connected: "Quit Claude completely and open it again to load it.",
+  },
+  claude_code: {
+    idle: "Run the copied command in Terminal. It works in every project and in the Claude app's Code tab.",
+    connected: "Works in every project.",
+  },
+  codex: {
+    idle: "Adds Offrecord to the ChatGPT desktop app, the Codex CLI and the IDE extension.",
+    connected: "Restart the ChatGPT app or Codex if it's open.",
+  },
+  cursor: {
+    idle: "Adds Offrecord to Cursor's agent.",
+    connected: "Restart Cursor if it's open.",
+  },
+};
+
+/** `claude mcp add` refuses a name that exists, so an update removes it first. */
+function claudeCodeCommand(path: string, update: boolean) {
+  const add = `claude mcp add --scope user offrecord -- "${path}"`;
+  return update ? `claude mcp remove --scope user offrecord\n${add}` : add;
+}
+
+function CodeBlock({ code }: { code: string }) {
+  return (
+    <div className="mt-1.5 flex items-start gap-2">
+      <pre className="selectable min-w-0 flex-1 overflow-x-auto rounded-md border border-border bg-bg px-2.5 py-2 font-mono text-[11px] leading-relaxed text-fg">
+        {code}
+      </pre>
+      <CopyButton text={code} />
+    </div>
+  );
+}
+
+/**
+ * How to add the server without Offrecord: when the app isn't found, its
+ * config can't be read or changed, or a connected app doesn't show it.
+ * Each way goes through the app's own settings, command or link, so it
+ * keeps working if the app moves its config file.
+ */
+function ManualSteps({
+  client,
+  path,
+  onShowExtension,
+  onAddToConfig,
+  onOpenInstaller,
+}: {
+  client: AgentClient;
+  path: string;
+  onShowExtension: () => void;
+  onAddToConfig: () => void;
+  onOpenInstaller: () => void;
+}) {
+  const { id } = client;
+  const entry = `"offrecord": {\n  "command": ${JSON.stringify(path)}\n}`;
+  if (client.installer) {
+    return (
+      <Steps
+        steps={[
+          "In Claude, open Settings → Desktop app → Extensions and click Manage.",
+          <div key="file" className="flex flex-wrap items-center gap-2">
+            <span>Drag the extension file onto that page and click Install.</span>
+            <Button size="sm" onClick={onShowExtension}>
+              <FolderOpen className="h-3.5 w-3.5" /> Show file
+            </Button>
+          </div>,
+        ]}
+        other={
+          client.extension ? (
+            "To remove Offrecord from Claude, uninstall it on the same page."
+          ) : client.in_config ? null : client.error ? (
+            <>
+              Or add this inside <code>"mcpServers"</code> in{" "}
+              <code>claude_desktop_config.json</code>, then quit Claude completely and open it
+              again. Offrecord can't do it for you: {client.error}
+              <CodeBlock code={entry} />
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Or add Offrecord to Claude's settings file, then quit Claude completely and open it
+                again. It works the same, without the icon.
+              </span>
+              <Button size="sm" onClick={onAddToConfig}>
+                Add to the file
+              </Button>
+            </div>
+          )
+        }
+      />
+    );
+  }
+  // Numbered steps, then another way to do the same.
+  const [steps, other]: [ReactNode[], ReactNode] =
+    id === "claude_desktop"
+      ? [
+          [
+            <>
+              In Claude, open Settings → Desktop app → Extensions and click Edit config. Open{" "}
+              <code>claude_desktop_config.json</code> in a text editor.
+            </>,
+            <>
+              Add this inside <code>"mcpServers"</code>, with a comma between it and any server
+              already there:
+              <CodeBlock code={entry} />
+            </>,
+            "Save the file, quit Claude completely and open it again.",
+          ],
+          null,
+        ]
+      : id === "codex"
+        ? [
+            [
+              "In the ChatGPT app, open Settings → Plugins → MCPs, click Add and choose Add MCP server.",
+              <>
+                Enter the name <code>offrecord</code>, choose STDIO and paste this into Command to
+                launch, then click Save:
+                <CodeBlock code={path} />
+              </>,
+              "Restart the ChatGPT app. Codex in Terminal and in your editor gets it too.",
+            ],
+            <>
+              Or run this in Terminal:
+              <CodeBlock code={`codex mcp add offrecord -- "${path}"`} />
+            </>,
+          ]
+        : [
+            [
+              <div key="link" className="flex flex-wrap items-center gap-2">
+                <Button size="sm" onClick={onOpenInstaller}>
+                  <ExternalLink className="h-3.5 w-3.5" /> Add in Cursor
+                </Button>
+                <span>Cursor shows the server and asks to install it.</span>
+              </div>,
+            ],
+            <>
+              Or add this inside <code>"mcpServers"</code> in <code>~/.cursor/mcp.json</code> and
+              restart Cursor:
+              <CodeBlock code={entry} />
+            </>,
+          ];
+  return <Steps steps={steps} other={other} />;
+}
+
+/** Numbered steps and, under a line, another way to do the same. */
+function Steps({ steps, other }: { steps: ReactNode[]; other: ReactNode }) {
+  return (
+    <div className="mt-3 rounded-lg border border-border bg-subtle p-3 text-[12px] text-fg-muted">
+      <ol className="flex flex-col gap-3">
+        {steps.map((step, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list of steps
+          <li key={i} className="flex gap-2.5">
+            {steps.length > 1 ? (
+              <span className="tabular flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-[11px] font-medium text-fg">
+                {i + 1}
+              </span>
+            ) : null}
+            <div className="min-w-0 flex-1 pt-0.5">{step}</div>
+          </li>
+        ))}
+      </ol>
+      {other ? <div className="mt-3 border-t border-border pt-3">{other}</div> : null}
+    </div>
+  );
+}
+
+const CONNECT_FAILED = "Couldn't connect automatically.";
+
+function AgentRow({
+  client,
+  path,
+  installed,
+  onChange,
+  onRefresh,
+}: {
+  client: AgentClient;
+  path: string;
+  installed: boolean;
+  onChange: (clients: AgentClient[]) => void;
+  onRefresh: () => unknown;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [manual, setManual] = useState(false);
+  // The app's install window is open; the user confirms there.
+  const [waiting, setWaiting] = useState(false);
+  // Apps read their settings at start, so a removed entry works until then.
+  const [removed, setRemoved] = useState(false);
+  /** Runs an action, shows its failure and says whether it worked. */
+  const run = async (failure: string, action: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    setRemoved(false);
+    try {
+      await action();
+      return true;
+    } catch (e) {
+      setWaiting(false);
+      setError(`${failure} ${errorText(e)}`);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const connected = client.connection === "connected";
+  const outdated = client.connection === "outdated";
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(onRefresh, 2000);
+    return () => clearInterval(timer);
+  }, [waiting, onRefresh]);
+  // Connected by whatever way: an earlier failure and the steps are history.
+  useEffect(() => {
+    if (!connected) return;
+    setWaiting(false);
+    setManual(false);
+    setError(null);
+  }, [connected]);
+  const addToConfig = async () => onChange(await api.connectAgent(client.id));
+  // An entry in Claude's settings file is updated there: the extension next
+  // to it would list Offrecord twice.
+  const opensInstaller = client.installer && (client.extension || !client.in_config);
+  const connect = async () => {
+    const done = await run(CONNECT_FAILED, async () => {
+      if (opensInstaller) {
+        await api.openAgentInstaller(client.id);
+        setWaiting(true);
+      } else {
+        await addToConfig();
+      }
+    });
+    // Show the way by hand at once.
+    if (!done) setManual(true);
+  };
+  const disconnect = () =>
+    run("Couldn't remove it.", async () => {
+      onChange(await api.disconnectAgent(client.id));
+      setRemoved(true);
+    });
+  const reveal = (path: () => Promise<string>) =>
+    void run("Couldn't show the file.", async () => api.revealPath(await path()));
+  const command = claudeCodeCommand(path, outdated);
+  // An installer doesn't need the config file, readable or not.
+  const unreadable = client.installer ? null : client.error;
+  const problem = error ?? (unreadable ? `${CONNECT_FAILED} ${unreadable}` : null);
+  const notFound = client.can_connect && !client.found;
+  const twice = connected && client.extension && client.in_config;
+  const off = connected && client.off;
+  const showManual = client.can_connect && (manual || unreadable != null);
+  // Proof the app loads Offrecord; until then, say what restart it needs.
+  const seen =
+    client.last_seen_ms != null ? `Last loaded ${formatAgo(client.last_seen_ms)}.` : null;
+  const hint = problem ? (
+    <span className="text-danger">{problem}</span>
+  ) : notFound ? (
+    "Not found on this computer."
+  ) : waiting ? (
+    "Click Install in the Claude window."
+  ) : removed ? (
+    client.id === "claude_desktop" ? (
+      `${client.extension ? "Old entry removed" : "Removed"}. Quit Claude completely and open it again to finish.`
+    ) : (
+      "Removed. Restart the app if it's open."
+    )
+  ) : off ? (
+    client.extension ? (
+      "Turned off in Claude. Turn it on in Settings → Desktop app → Extensions."
+    ) : (
+      "Turned off in the app's MCP settings."
+    )
+  ) : twice ? (
+    "Claude lists Offrecord twice: the extension and an older entry in its settings file."
+  ) : outdated ? (
+    client.can_connect ? (
+      "Set up for another copy of Offrecord. Update to use this one."
+    ) : (
+      "Set up for another copy of Offrecord. Run the copied commands in Terminal."
+    )
+  ) : connected ? (
+    (seen ?? (client.extension ? "Ready to use in Claude." : AGENT_HINTS[client.id].connected))
+  ) : client.installer ? (
+    "Opens Claude, which asks to install the Offrecord extension."
+  ) : (
+    AGENT_HINTS[client.id].idle
+  );
+  return (
+    <div className="border-b border-border py-4 last:border-b-0">
+      <div className="flex items-start justify-between gap-8">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium">{client.name}</div>
+          <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div>
+          {seen && !connected ? (
+            <div className="mt-0.5 text-[12px] text-fg-subtle">{seen}</div>
+          ) : null}
+          {!client.can_connect && !connected ? (
+            <code className="selectable mt-1 block truncate font-mono text-[11px] text-fg-subtle">
+              {command.split("\n").at(-1)}
+            </code>
+          ) : null}
+          {client.can_connect && unreadable == null ? (
+            <button
+              type="button"
+              className="mt-1 inline-flex items-center gap-1 text-[12px] text-fg-subtle hover:text-fg"
+              aria-expanded={manual}
+              onClick={() => setManual(!manual)}
+            >
+              {connected
+                ? "Not showing up? Set it up by hand"
+                : waiting
+                  ? "Nothing opened? Set it up by hand"
+                  : "Set it up by hand"}
+              <ChevronDown className={clsx("h-3.5 w-3.5", manual && "rotate-180")} />
+            </button>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {connected ? (
+            <>
+              {off ? (
+                <span className="text-[12px] text-fg-muted">Turned off</span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[12px] text-success">
+                  <Check className="h-3.5 w-3.5" /> Connected
+                </span>
+              )}
+              {off && !client.extension ? (
+                <Button size="sm" loading={busy} onClick={() => void connect()}>
+                  Turn on
+                </Button>
+              ) : null}
+              {twice ? (
+                <Button size="sm" loading={busy} onClick={() => void disconnect()}>
+                  Remove old entry
+                </Button>
+              ) : client.can_connect && client.in_config ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`Remove Offrecord from ${client.name}`}
+                  title="Remove"
+                  loading={busy}
+                  onClick={() => void disconnect()}
+                >
+                  {busy ? null : <Trash2 className="h-3.5 w-3.5" />}
+                </Button>
+              ) : null}
+            </>
+          ) : unreadable ? (
+            <Button size="sm" onClick={() => reveal(async () => client.config_path)}>
+              <FolderOpen className="h-3.5 w-3.5" /> Show file
+            </Button>
+          ) : notFound ? null : client.can_connect ? (
+            <Button size="sm" disabled={!installed} loading={busy} onClick={() => void connect()}>
+              {error ? "Try again" : waiting ? "Open again" : outdated ? "Update" : "Connect"}
+            </Button>
+          ) : (
+            <CopyButton text={command} label="Copy command" />
+          )}
+        </div>
+      </div>
+      {showManual ? (
+        <ManualSteps
+          client={client}
+          path={path}
+          onShowExtension={() => reveal(api.agentExtensionFile)}
+          onAddToConfig={() => void run(CONNECT_FAILED, addToConfig)}
+          onOpenInstaller={() => void run(CONNECT_FAILED, () => api.openAgentInstaller(client.id))}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function Agents({ info }: { info: AppInfo }) {
   const path = info.mcp_path ?? "~/Library/Application Support/Offrecord/bin/offrecord-mcp";
+  const queryClient = useQueryClient();
+  const clients = useQuery({ queryKey: keys.agents, queryFn: api.agentClients });
+  const { refetch } = clients;
+  // Shows a command run in Terminal as connected once the user is back.
+  useEffect(() => {
+    const onFocus = () => void refetch();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refetch]);
   return (
     <Section
       title="Agents (MCP)"
-      description="Let Claude, Cursor, Codex and other AI agents search, read and tag your meetings through the Model Context Protocol. The server runs on this computer, even when the app is closed, and changes nothing but tags."
+      description="Let Claude, ChatGPT, Codex, Cursor and other AI apps search, read and tag your meetings. The server runs on this computer, works while Offrecord is closed, and changes nothing but tags."
     >
       {!info.mcp_path ? (
         <Notice className="mb-4">
           The MCP server is installed the first time the app runs from a full build.
         </Notice>
       ) : null}
-      <Snippet title="Claude Code" code={`claude mcp add offrecord -- "${path}"`} />
+      {clients.error ? (
+        <Notice tone="danger" className="mb-4">
+          {errorText(clients.error)}
+        </Notice>
+      ) : null}
+      <div className="mb-6 flex flex-col">
+        {clients.data?.map((c) => (
+          <AgentRow
+            key={c.id}
+            client={c}
+            path={path}
+            installed={info.mcp_path != null}
+            onChange={(list) => queryClient.setQueryData(keys.agents, list)}
+            onRefresh={refetch}
+          />
+        ))}
+      </div>
       <Snippet
-        title="Claude Desktop and Cursor"
+        title="Other apps"
+        hint="Most apps take this in their MCP settings. Restart the app after adding it."
         code={JSON.stringify({ mcpServers: { offrecord: { command: path } } }, null, 2)}
-      />
-      <Snippet
-        title="Codex (~/.codex/config.toml)"
-        code={`[mcp_servers.offrecord]\ncommand = "${path}"`}
       />
       <p className="text-[13px] text-fg-muted">
         Tools: list_recordings, list_tags, search_transcripts, get_recording, get_transcript,

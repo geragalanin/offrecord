@@ -97,6 +97,12 @@ export interface AgentClient {
   error: string | null;
   /** When the app last started the server at the current path. */
   last_seen_ms: number | null;
+  /** Connect opens the app's own install window (Claude Desktop's extension). */
+  installer: boolean;
+  /** The extension in Claude Desktop, if installed, and its switch there. */
+  extension: "on" | "off" | null;
+  /** The app's config file lists Offrecord. */
+  in_config: boolean;
 }
 
 /** A recording still in progress, or stopped and being saved to the library. */
@@ -337,8 +343,10 @@ export const api = {
   agentClients: () => invoke<AgentClient[]>("agent_clients"),
   connectAgent: (id: AgentClientId) => invoke<AgentClient[]>("connect_agent", { id }),
   disconnectAgent: (id: AgentClientId) => invoke<AgentClient[]>("disconnect_agent", { id }),
-  /** Opens the app's own install link (Cursor). */
-  openAgentInstallLink: (id: AgentClientId) => invoke<void>("open_agent_install_link", { id }),
+  /** Opens the app's own install window (Claude's extension, Cursor's link). */
+  openAgentInstaller: (id: AgentClientId) => invoke<void>("open_agent_installer", { id }),
+  /** Writes Claude's extension file and returns its path. */
+  agentExtensionFile: () => invoke<string>("agent_extension_file"),
   audioOnlyEstimate: (id: string) => invoke<AudioOnlyEstimate>("audio_only_estimate", { id }),
   keepAudioOnly: (id: string) => invoke<KeptAudio>("keep_audio_only", { id }),
   storageSummary: (olderThanDays: number) =>

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agents;
+use crate::claude_extension;
 use crate::jobs::{self, Changed, Job};
 use crate::state::AppState;
 
@@ -135,27 +136,46 @@ pub fn agent_clients() -> Vec<agents::AgentClient> {
     agents::clients(&mcp_binary().display().to_string())
 }
 
+/// The path agents start the server with, once it is installed.
+fn installed_mcp() -> CmdResult<String> {
+    let mcp = mcp_binary();
+    if mcp.is_file() {
+        Ok(mcp.display().to_string())
+    } else {
+        Err("The MCP server isn't installed yet. Open a full build of Offrecord once.".into())
+    }
+}
+
+/// Adds Offrecord to the app's config file.
 #[tauri::command(async)]
 pub fn connect_agent(id: agents::ClientId) -> CmdResult<Vec<agents::AgentClient>> {
-    let mcp = mcp_binary();
-    if !mcp.is_file() {
-        return Err(
-            "The MCP server isn't installed yet. Open a full build of Offrecord once.".into(),
-        );
-    }
-    let command = mcp.display().to_string();
+    let command = installed_mcp()?;
     agents::connect(id, &command)?;
     Ok(agents::clients(&command))
 }
 
-/// Opens the app's own "add this MCP server" link (Cursor has one).
+/// Opens the app's own window for adding the server, where the user confirms
+/// it: Claude's extension or Cursor's install link.
 #[tauri::command(async)]
-pub fn open_agent_install_link(id: agents::ClientId) -> CmdResult<()> {
-    if id != agents::ClientId::Cursor {
-        return Err("This app has no install link.".into());
+pub fn open_agent_installer(id: agents::ClientId) -> CmdResult<()> {
+    let command = installed_mcp()?;
+    match id {
+        agents::ClientId::ClaudeDesktop => {
+            claude_extension::open(&claude_extension::write(&command)?)
+        }
+        agents::ClientId::Cursor => {
+            let link = agents::cursor_install_link(&command);
+            tauri_plugin_opener::open_url(link, None::<&str>).map_err(err)
+        }
+        _ => Err("This app has no installer.".into()),
     }
-    let link = agents::cursor_install_link(&mcp_binary().display().to_string());
-    tauri_plugin_opener::open_url(link, None::<&str>).map_err(err)
+}
+
+/// Writes Claude's extension file, for dragging it into Claude by hand.
+#[tauri::command(async)]
+pub fn agent_extension_file() -> CmdResult<String> {
+    let file = claude_extension::write(&installed_mcp()?)?;
+    Ok(file.display().to_string())
 }
 
 #[tauri::command(async)]

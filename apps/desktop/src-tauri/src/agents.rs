@@ -1,14 +1,15 @@
 //! Connects AI apps to the Offrecord MCP server.
 //!
-//! Claude Desktop, ChatGPT and Codex (one shared config) and Cursor read
-//! their MCP servers from a config file
-//! at startup and offer no link or command that adds one, so Offrecord adds
-//! itself to that file when the user clicks Connect. These files also hold
-//! the apps' own settings: the edit changes only the `offrecord` entry, keeps
-//! every other key in its place and byte for byte, and refuses to touch a
-//! file it can't parse. Claude Code rewrites `~/.claude.json` all the time,
-//! so for it the app only reads the file and gives the `claude mcp add`
-//! command, which goes through Claude Code's own locking.
+//! Claude Desktop installs an extension (`claude_extension.rs`). ChatGPT and
+//! Codex (one shared config) and Cursor read their MCP servers from a config
+//! file at startup, so Offrecord adds itself to that file when the user
+//! clicks Connect; for Claude Desktop its config file is the fallback. These
+//! files also hold the apps' own settings: the edit changes only the
+//! `offrecord` entry, keeps every other key in its place and byte for byte,
+//! and refuses to touch a file it can't parse. Claude Code rewrites
+//! `~/.claude.json` all the time, so for it the app only reads the file and
+//! gives the `claude mcp add` command, which goes through Claude Code's own
+//! locking.
 
 use std::fs;
 use std::io;
@@ -19,6 +20,8 @@ use offrecord_core::{fsutil, mcp_clients};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use toml_edit::{DocumentMut, Item, Table};
+
+use crate::claude_extension;
 
 /// The name agents list the server under.
 pub const SERVER_NAME: &str = "offrecord";
@@ -61,6 +64,20 @@ pub struct AgentClient {
     error: Option<String>,
     /// When the app last started this server (`offrecord_core::mcp_clients`).
     last_seen_ms: Option<i64>,
+    /// Connect opens the app's own install window instead of editing the
+    /// config (Claude Desktop's extension).
+    installer: bool,
+    /// The extension in Claude Desktop, if installed, and its switch there.
+    extension: Option<Switch>,
+    /// The config file lists Offrecord, with any command.
+    in_config: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    On,
+    Off,
 }
 
 const CLIENTS: [ClientId; 4] = [
@@ -157,22 +174,39 @@ pub fn clients(command: &str) -> Vec<AgentClient> {
         .iter()
         .map(|&id| {
             let path = id.config_path();
-            let (connection, error) = match read_command(&path, id.format()) {
-                Ok(found) => (connection(found.as_deref(), command), None),
-                Err(e) => (Connection::NotConnected, Some(e)),
-            };
-            AgentClient {
-                id,
-                name: id.name(),
-                config_path: path.display().to_string(),
-                can_connect: id.can_connect(),
-                found: id.found(&path),
-                connection,
-                error,
-                last_seen_ms: last_seen(&seen, id, command),
-            }
+            let last_seen_ms = last_seen(&seen, id, command);
+            client_at(id, &path, command, last_seen_ms)
         })
         .collect()
+}
+
+fn client_at(id: ClientId, path: &Path, command: &str, last_seen_ms: Option<i64>) -> AgentClient {
+    let entry = read_command(path, id.format());
+    let in_config = matches!(entry, Ok(Some(_)));
+    let extension = match id {
+        ClientId::ClaudeDesktop => path.parent().and_then(claude_extension::installed),
+        _ => None,
+    };
+    let (connection, error) = match (&extension, entry) {
+        // The config file no longer matters, readable or not.
+        (Some(e), _) => (connection(Some(&e.command), command), None),
+        (None, Ok(found)) => (connection(found.as_deref(), command), None),
+        (None, Err(e)) => (Connection::NotConnected, Some(e)),
+    };
+    AgentClient {
+        id,
+        name: id.name(),
+        config_path: path.display().to_string(),
+        can_connect: id.can_connect(),
+        found: id.found(path),
+        connection,
+        error,
+        last_seen_ms,
+        // Claude opens .mcpb files on macOS and Windows.
+        installer: id == ClientId::ClaudeDesktop && cfg!(any(target_os = "macos", windows)),
+        extension: extension.map(|e| if e.enabled { Switch::On } else { Switch::Off }),
+        in_config,
+    }
 }
 
 /// Adds Offrecord to the app's config, or points the entry at `command`.
@@ -632,6 +666,42 @@ args = ["-y", "files-mcp"]
         assert_eq!(last_seen(&all, ClientId::ClaudeDesktop, CMD), Some(9));
         assert_eq!(last_seen(&all, ClientId::Cursor, CMD), Some(7));
         assert_eq!(last_seen(&all, ClientId::Codex, CMD), None);
+    }
+
+    #[test]
+    fn claude_is_connected_by_the_extension_or_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("claude_desktop_config.json");
+        let row = || client_at(ClientId::ClaudeDesktop, &config, CMD, None);
+        assert_eq!(row().connection, Connection::NotConnected);
+
+        connect_at(&config, Format::Json, CMD).unwrap();
+        assert_eq!(row().connection, Connection::Connected);
+        assert_eq!((row().extension, row().in_config), (None, true));
+
+        // Both: the app can offer to remove the config entry.
+        let ext = dir
+            .path()
+            .join("Claude Extensions/local.mcpb.offrecord.offrecord");
+        fs::create_dir_all(&ext).unwrap();
+        let manifest = |command: &str| {
+            let json = serde_json::json!({ "server": { "mcp_config": { "command": command } } });
+            fs::write(ext.join("manifest.json"), json.to_string()).unwrap();
+        };
+        manifest(CMD);
+        assert_eq!((row().extension, row().in_config), (Some(Switch::On), true));
+
+        disconnect_at(&config, Format::Json).unwrap();
+        assert_eq!(row().connection, Connection::Connected);
+        assert!(!row().in_config);
+        manifest("/old/offrecord-mcp");
+        assert_eq!(row().connection, Connection::Outdated);
+
+        // An unreadable config doesn't matter next to the extension.
+        fs::write(&config, "{oops").unwrap();
+        assert_eq!(row().error, None);
+        fs::remove_dir_all(&ext).unwrap();
+        assert!(row().error.is_some());
     }
 
     #[test]

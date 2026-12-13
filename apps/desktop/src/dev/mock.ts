@@ -421,6 +421,9 @@ const agentClients: AgentClient[] = [
     connection: "not_connected",
     error: null,
     last_seen_ms: null,
+    installer: true,
+    extension: null,
+    in_config: false,
   },
   {
     id: "claude_code",
@@ -431,6 +434,9 @@ const agentClients: AgentClient[] = [
     connection: "connected",
     error: null,
     last_seen_ms: now - 2 * H,
+    installer: false,
+    extension: null,
+    in_config: true,
   },
   {
     id: "codex",
@@ -441,6 +447,9 @@ const agentClients: AgentClient[] = [
     connection: "outdated",
     error: null,
     last_seen_ms: null,
+    installer: false,
+    extension: null,
+    in_config: true,
   },
   {
     id: "cursor",
@@ -451,12 +460,17 @@ const agentClients: AgentClient[] = [
     connection: "not_connected",
     error: "mcp.json isn't a JSON object: expected value at line 3 column 1",
     last_seen_ms: null,
+    installer: false,
+    extension: null,
+    in_config: false,
   },
 ];
 
 function setAgent(id: unknown, connection: AgentClient["connection"]) {
   const client = agentClients.find((c) => c.id === id);
-  if (client) Object.assign(client, { connection, error: null });
+  if (client) {
+    Object.assign(client, { connection, error: null, in_config: connection === "connected" });
+  }
   return agentClients.map((c) => ({ ...c }));
 }
 
@@ -684,8 +698,15 @@ export function install() {
         return setAgent(a.id, "connected");
       case "disconnect_agent":
         return setAgent(a.id, "not_connected");
-      case "open_agent_install_link":
+      case "open_agent_installer":
+        // As if the user clicked Install in Claude a moment later.
+        setTimeout(() => {
+          const client = agentClients.find((c) => c.id === a.id);
+          if (client) Object.assign(client, { connection: "connected", extension: "on" });
+        }, 4000);
         return null;
+      case "agent_extension_file":
+        return "/Users/you/Library/Application Support/Offrecord/Offrecord.mcpb";
       case "audio_only_estimate":
         return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000 };
       case "keep_audio_only":

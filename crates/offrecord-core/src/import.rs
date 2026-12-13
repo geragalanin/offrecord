@@ -50,6 +50,44 @@ fn move_or_copy(src: &Path, dst: &Path, mode: ImportMode) -> std::io::Result<()>
     Ok(())
 }
 
+/// Browser recordings in WebM (MediaRecorder, which Bluedot and similar
+/// tools export) stamp audio packets a few milliseconds off: many overlap
+/// the previous packet or leave a gap after it. A player that follows the
+/// stamps closely can crackle, and the app's webview (WebKit on macOS) plays
+/// these files worse than Chrome. Re-encoding puts the audio back to back;
+/// real pauses (over 0.1 s) become silence, so it stays in sync with the
+/// video, which is copied as is. Without an Opus encoder the file stays as
+/// it was.
+fn repair_audio_timestamps(ff: &Ffmpeg, file: &Path) -> Result<(), ImportError> {
+    let is_webm = file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("webm"));
+    if !is_webm || !ff.has_encoder("libopus") {
+        return Ok(());
+    }
+    let tmp = file.with_extension("repairing.webm");
+    let result = ff
+        .run([
+            "-i".to_string(),
+            file.display().to_string(),
+            "-c:v".into(),
+            "copy".into(),
+            "-af".into(),
+            "aresample=async=1:min_hard_comp=0.1".into(),
+            "-c:a".into(),
+            "libopus".into(),
+            "-b:a".into(),
+            "128k".into(),
+            tmp.display().to_string(),
+        ])
+        .map_err(ImportError::from)
+        .and_then(|()| Ok(fs::rename(&tmp, file)?));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Imports one media file and returns the new meeting folder.
 pub fn import_file(
     ff: &Ffmpeg,
@@ -82,6 +120,9 @@ pub fn import_file(
         .unwrap_or_else(|| "recording".into());
     let result = (|| -> Result<PathBuf, ImportError> {
         move_or_copy(src, &work.join(&file_name), mode)?;
+        if let Err(e) = repair_audio_timestamps(ff, &work.join(&file_name)) {
+            tracing::warn!(file = %file_name, "audio kept as imported: {e}");
+        }
         let kind = if probe.video.is_some() {
             MediaKind::Video
         } else {
@@ -175,5 +216,72 @@ mod tests {
                 .to_string_lossy()
                 .ends_with("Customer call")
         );
+    }
+
+    /// Audio packets of `file` that do not start where the previous one ends.
+    fn misplaced_packets(ff: &Ffmpeg, file: &Path) -> usize {
+        let out = Command::new(&ff.ffprobe)
+            .args(["-v", "error", "-select_streams", "a", "-of", "csv=p=0"])
+            .args(["-show_entries", "packet=pts_time,duration_time"])
+            .arg(file)
+            .output()
+            .unwrap();
+        let packets: Vec<(f64, f64)> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let mut v = l.split(',').map(|n| n.trim().parse::<f64>());
+                Some((v.next()?.ok()?, v.next()?.ok()?))
+            })
+            .collect();
+        assert!(packets.len() > 50, "{} packets", packets.len());
+        packets
+            .windows(2)
+            .filter(|w| (w[1].0 - w[0].0 - w[0].1).abs() > 0.002)
+            .count()
+    }
+
+    #[test]
+    fn evens_out_audio_timestamps_of_browser_recordings() {
+        let Ok(ff) = Ffmpeg::locate() else {
+            return;
+        };
+        if !ff.has_encoder("libopus") || !ff.has_encoder("libvpx") {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("Browser call.webm");
+        let ok = Command::new(&ff.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error"])
+            .args(["-f", "lavfi", "-i", "sine=frequency=300:duration=3"])
+            .args(["-f", "lavfi", "-i", "color=c=gray:s=64x64:r=10:d=5"])
+            .args([
+                "-af",
+                "asetpts=N/SR/TB+0.004*mod(floor(N/1024)\\,3)/TB+gte(N\\,72000)*2/TB",
+            ])
+            .args(["-c:a", "libopus", "-c:v", "libvpx", "-b:v", "50k"])
+            .arg(&src)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        // 3 s of sound with jittery stamps and a 2 s pause in the middle.
+        assert!(misplaced_packets(&ff, &src) > 50);
+        let original = fs::read(&src).unwrap();
+
+        let lib = tmp.path().join("lib");
+        let dir = import_file(&ff, &lib, &src, ImportMode::Copy, None).unwrap();
+        let imported = dir.join("Browser call.webm");
+        assert_eq!(misplaced_packets(&ff, &imported), 0);
+        let audio = tmp.path().join("audio.wav");
+        ff.run([Path::new("-i"), &imported, Path::new("-vn"), &audio])
+            .unwrap();
+        let ms = ff.probe(&audio).unwrap().duration_ms.unwrap();
+        assert!((4900..5200).contains(&ms), "the pause is kept: {ms} ms");
+        assert_eq!(fs::read(&src).unwrap(), original, "the original is kept");
+        let m = Meeting::load(&dir).unwrap();
+        assert_eq!(m.media.as_ref().unwrap().kind, MediaKind::Video);
+        let files = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(files, 3, "media, thumbnail and meeting.json only");
     }
 }

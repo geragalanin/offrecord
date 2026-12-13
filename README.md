@@ -83,7 +83,7 @@ Prefer to build it yourself? No certificate is needed: see
 - **Out of the way.** Offrecord lives in the menu bar (the tray on Windows and
   Linux); closing the window keeps it ready for the next call.
 - **Agent-ready.** A built-in MCP server lets Claude, Cursor, Codex and other
-  agents list, search and read your meetings.
+  agents list, search, read and tag your meetings.
 
 ## How it works
 

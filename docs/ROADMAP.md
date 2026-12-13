@@ -17,7 +17,8 @@
   or WebVTT.
 - Full-text search across titles, notes and transcripts.
 - Tags: add and remove them on a meeting, browse and search a tag from the
-  sidebar, rename, merge and delete tags; agents can filter by tag.
+  sidebar, rename, merge and delete tags; agents can filter by tag and add
+  or remove tags.
 - MCP server for AI agents.
 - Usage and costs: spending per request, service, meeting and period, with an
   optional monthly budget that pauses automatic processing.
@@ -79,5 +80,5 @@
 - Chat across the whole library (local embeddings).
 - Clips and highlights, speaker insights, follow-up emails.
 - Export to Notion, Obsidian, Slack.
-- MCP write tools and HTTP transport.
+- More MCP write tools (tags are writable already) and HTTP transport.
 - Homebrew cask, winget and Flathub listings.

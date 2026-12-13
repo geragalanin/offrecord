@@ -88,6 +88,25 @@ pub fn canonical<'a>(existing: impl IntoIterator<Item = &'a str>, tag: &str) -> 
         .unwrap_or_else(|| tag.to_string())
 }
 
+/// Adds and removes tags (already normalized, in the library's spelling) in
+/// one meeting folder, rewriting `meeting.json` only if they change. Returns
+/// the meeting as it is now and whether it changed.
+pub fn edit(dir: &Path, add: &[String], remove: &[String]) -> std::io::Result<(Meeting, bool)> {
+    let mut m = Meeting::load(dir)?;
+    let before = m.tags.clone();
+    for tag in remove {
+        self::remove(&mut m.tags, tag);
+    }
+    for tag in add {
+        self::add(&mut m.tags, tag);
+    }
+    let changed = m.tags != before;
+    if changed {
+        m.save(dir)?;
+    }
+    Ok((m, changed))
+}
+
 /// Renames a tag (`to` = `Some`) or removes it (`None`) in each meeting
 /// folder, rewriting `meeting.json` where it changes. Returns the folders
 /// that changed, for the caller to re-index. A folder that is gone (deleted
@@ -182,6 +201,35 @@ mod tests {
         let existing = ["Продажи", "Acme"];
         assert_eq!(canonical(existing, "продажи"), "Продажи");
         assert_eq!(canonical(existing, "New"), "New");
+    }
+
+    #[test]
+    fn edits_one_meeting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = Meeting::new("M", Source::Recorded, Utc::now());
+        m.tags = list(&["Acme"]);
+        m.save(tmp.path()).unwrap();
+        let written = || {
+            std::fs::metadata(tmp.path().join(MEETING_FILE))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+
+        let (m, changed) = edit(tmp.path(), &list(&["Q4", "acme"]), &[]).unwrap();
+        assert!(changed);
+        assert_eq!(m.tags, list(&["Acme", "Q4"]));
+        assert_eq!(Meeting::load(tmp.path()).unwrap().tags, m.tags);
+
+        // Nothing to change: the file is left alone.
+        let before = written();
+        let (_, changed) = edit(tmp.path(), &list(&["q4"]), &list(&["Missing"])).unwrap();
+        assert!(!changed);
+        assert_eq!(written(), before);
+
+        let (m, changed) = edit(tmp.path(), &[], &list(&["ACME", "q4"])).unwrap();
+        assert!(changed);
+        assert!(m.tags.is_empty());
     }
 
     #[test]

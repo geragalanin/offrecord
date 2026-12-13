@@ -778,7 +778,7 @@ function Agents({ info }: { info: AppInfo }) {
   return (
     <Section
       title="Agents (MCP)"
-      description="Let Claude, Cursor, Codex and other AI agents search and read your meetings through the Model Context Protocol. The server runs on this computer, read-only, even when the app is closed."
+      description="Let Claude, Cursor, Codex and other AI agents search, read and tag your meetings through the Model Context Protocol. The server runs on this computer, even when the app is closed, and changes nothing but tags."
     >
       {!info.mcp_path ? (
         <Notice className="mb-4">
@@ -796,7 +796,7 @@ function Agents({ info }: { info: AppInfo }) {
       />
       <p className="text-[13px] text-fg-muted">
         Tools: list_recordings, list_tags, search_transcripts, get_recording, get_transcript,
-        get_recording_files.
+        get_recording_files, add_tags, remove_tags.
       </p>
     </Section>
   );

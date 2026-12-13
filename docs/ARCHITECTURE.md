@@ -661,6 +661,18 @@ one job per platform and a last one that puts them together:
 works while the app is closed. Tools: `list_recordings`, `get_recording`,
 `get_transcript`, `search_transcripts`, `get_recording_files`.
 
+**Long transcripts come in parts** (`parts.rs`). Apps limit a tool's answer:
+Codex and ChatGPT cut it at about 10,000 tokens by default, Claude Code moves
+more than 50,000 characters to a file. A 90-minute call in Russian is over
+that, and to the agent a cut answer looks like the whole meeting. So an answer
+has at most 32,000 bytes (Codex counts a token per 4 bytes), and says before
+and after the text that it is a part and how to get the next one. Parts
+continue by line number (`from_line`), not by time, because several lines can
+share a second. Search takes one meeting and the lines around a hit, so a
+question about a detail doesn't need the transcript at all; its answer has the
+same limit and says when there is more. These are parameters rather than new
+tools: the more tools, the more often an agent picks the wrong one.
+
 The server writes one thing, once per start: `mcp-clients/<name>.json` in the
 app data folder (`offrecord_core::mcp_clients`) with the name and version the
 app sends, the server's path and the time. They come with `initialize`, or

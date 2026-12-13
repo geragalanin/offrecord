@@ -1,5 +1,5 @@
-#[cfg(target_os = "macos")]
 mod agents;
+#[cfg(target_os = "macos")]
 mod applications;
 mod calls;
 mod commands;

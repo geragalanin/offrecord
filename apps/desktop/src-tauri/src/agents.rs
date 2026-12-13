@@ -146,12 +146,13 @@ impl ClientId {
 /// The row for the name an app sends when it starts the server. Matched by
 /// part of the name: apps rename their clients (`claude-ai`, `claude-code`,
 /// `codex-mcp-client`, `cursor-vscode`), and the ChatGPT app runs Codex's.
+/// Claude Desktop also starts the server as `local-agent-mode-<server>`.
 pub fn client_for(name: &str) -> Option<ClientId> {
     let name = name.to_lowercase();
     let has = |part: &str| name.contains(part);
     if has("claude-code") || has("claude code") {
         Some(ClientId::ClaudeCode)
-    } else if has("claude") {
+    } else if has("claude") || has("local-agent-mode") {
         Some(ClientId::ClaudeDesktop)
     } else if has("codex") || has("chatgpt") || has("openai") {
         Some(ClientId::Codex)
@@ -737,6 +738,10 @@ args = ["-y", "files-mcp"]
     #[test]
     fn client_names_map_to_rows() {
         assert_eq!(client_for("claude-ai"), Some(ClientId::ClaudeDesktop));
+        assert_eq!(
+            client_for("local-agent-mode-Offrecord"),
+            Some(ClientId::ClaudeDesktop)
+        );
         assert_eq!(client_for("claude-code"), Some(ClientId::ClaudeCode));
         assert_eq!(client_for("Claude Code"), Some(ClientId::ClaudeCode));
         assert_eq!(client_for("codex-mcp-client"), Some(ClientId::Codex));

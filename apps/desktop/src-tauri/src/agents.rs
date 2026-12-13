@@ -11,10 +11,13 @@
 //! gives the `claude mcp add` command, which goes through Claude Code's own
 //! locking.
 
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use chrono::Utc;
 use indexmap::IndexMap;
 use offrecord_core::{fsutil, mcp_clients};
 use serde::{Deserialize, Serialize};
@@ -147,6 +150,7 @@ impl ClientId {
 /// part of the name: apps rename their clients (`claude-ai`, `claude-code`,
 /// `codex-mcp-client`, `cursor-vscode`), and the ChatGPT app runs Codex's.
 /// Claude Desktop also starts the server as `local-agent-mode-<server>`.
+/// Names other apps send: <https://github.com/apify/mcp-client-capabilities>.
 pub fn client_for(name: &str) -> Option<ClientId> {
     let name = name.to_lowercase();
     let has = |part: &str| name.contains(part);
@@ -170,6 +174,64 @@ fn last_seen(seen: &[mcp_clients::ClientSeen], id: ClientId, command: &str) -> O
         .filter(|s| client_for(&s.name) == Some(id) && s.server == command)
         .map(|s| s.last_seen_ms)
         .max()
+}
+
+/// An app without a row of its own that loads Offrecord. Set up by hand or by
+/// the app's agent, so its start of the server is all we know about it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct OtherAgent {
+    name: String,
+    last_seen_ms: i64,
+}
+
+/// How long such an app stays listed: nothing tells us that Offrecord was
+/// removed from it, only that it stopped loading it.
+const OTHERS_FOR_MS: i64 = 30 * 24 * 3_600_000;
+
+/// Apps without a row that started the server at `command`, the latest first.
+pub fn others(command: &str) -> Vec<OtherAgent> {
+    let seen = mcp_clients::list(&mcp_clients::dir());
+    others_among(seen, command, Utc::now().timestamp_millis())
+}
+
+fn others_among(
+    mut seen: Vec<mcp_clients::ClientSeen>,
+    command: &str,
+    now_ms: i64,
+) -> Vec<OtherAgent> {
+    seen.retain(|s| {
+        client_for(&s.name).is_none()
+            && s.server == command
+            && now_ms - s.last_seen_ms < OTHERS_FOR_MS
+    });
+    seen.sort_by_key(|s| Reverse(s.last_seen_ms));
+    // An app can send several names (`Windsurf`, `windsurf-client`).
+    let mut listed = HashSet::new();
+    seen.iter()
+        .map(|s| OtherAgent {
+            name: name_for_people(s),
+            last_seen_ms: s.last_seen_ms,
+        })
+        .filter(|app| !app.name.is_empty() && listed.insert(app.name.to_lowercase()))
+        .collect()
+}
+
+/// The title the app sends, or its name without the technical ending that
+/// many have (`gemini-cli-mcp-client`).
+fn name_for_people(seen: &mcp_clients::ClientSeen) -> String {
+    let title = seen.title.as_deref().unwrap_or_default().trim();
+    if !title.is_empty() {
+        return title.to_string();
+    }
+    let name = seen.name.trim();
+    // ASCII only, so the lengths stay the same.
+    let lower = name.to_ascii_lowercase();
+    ["-mcp-client", "-client"]
+        .iter()
+        .find_map(|ending| lower.strip_suffix(ending))
+        .filter(|rest| !rest.is_empty())
+        .map_or(name, |rest| &name[..rest.len()])
+        .to_string()
 }
 
 /// Every supported app with whether it lists `command` as the Offrecord server.
@@ -748,17 +810,69 @@ args = ["-y", "files-mcp"]
         assert_eq!(client_for("codex_app"), Some(ClientId::Codex));
         assert_eq!(client_for("ChatGPT"), Some(ClientId::Codex));
         assert_eq!(client_for("cursor-vscode"), Some(ClientId::Cursor));
-        assert_eq!(client_for("windsurf"), None);
+        for other in ["Visual Studio Code", "gemini-cli-mcp-client", "Windsurf"] {
+            assert_eq!(client_for(other), None, "{other}");
+        }
+    }
+
+    fn seen(name: &str, server: &str, at: i64) -> mcp_clients::ClientSeen {
+        mcp_clients::ClientSeen {
+            name: name.into(),
+            title: None,
+            version: "1".into(),
+            server: server.into(),
+            last_seen_ms: at,
+        }
+    }
+
+    #[test]
+    fn others_are_the_apps_without_a_row_that_load_this_server() {
+        let day = 24 * 3_600_000;
+        let now = 100 * day;
+        let all = vec![
+            seen("claude-ai", CMD, now),
+            seen("codex-mcp-client", CMD, now),
+            seen("Windsurf", CMD, now - 3 * day),
+            seen("Visual Studio Code", CMD, now - 29 * day),
+            seen("windsurf-client", CMD, now - day),
+            seen("goose", CMD, now - 31 * day),
+            seen(" ", CMD, now),
+            seen("zed", "/old/offrecord-mcp", now),
+        ];
+        let listed: Vec<_> = others_among(all, CMD, now)
+            .into_iter()
+            .map(|app| (app.name, (now - app.last_seen_ms) / day))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("windsurf".to_string(), 1),
+                ("Visual Studio Code".to_string(), 29)
+            ]
+        );
+    }
+
+    #[test]
+    fn apps_are_called_what_people_call_them() {
+        let name = |name: &str, title: Option<&str>| {
+            name_for_people(&mcp_clients::ClientSeen {
+                title: title.map(String::from),
+                ..seen(name, CMD, 0)
+            })
+        };
+        assert_eq!(name("gemini-cli-mcp-client", None), "gemini-cli");
+        assert_eq!(name("Postman-Client", None), "Postman");
+        assert_eq!(name("Zed", None), "Zed");
+        assert_eq!(
+            name("gemini-cli-mcp-client", Some("Gemini CLI")),
+            "Gemini CLI"
+        );
+        assert_eq!(name("Zed", Some(" ")), "Zed");
+        assert_eq!(name("-client", None), "-client");
     }
 
     #[test]
     fn last_seen_counts_only_the_current_server() {
-        let seen = |name: &str, server: &str, at| mcp_clients::ClientSeen {
-            name: name.into(),
-            version: "1".into(),
-            server: server.into(),
-            last_seen_ms: at,
-        };
         let all = [
             seen("claude-ai", CMD, 5),
             seen("claude-ai-beta", CMD, 9),

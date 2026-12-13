@@ -4,7 +4,7 @@
  * Never loaded inside the app.
  */
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AgentClient, AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
+import type { AgentClient, AppInfo, MeetingCard, MeetingDetail, OtherAgent } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
 import type { UpdateStatus } from "../lib/updates";
@@ -470,6 +470,11 @@ const agentClients: AgentClient[] = [
   },
 ];
 
+const otherAgents: OtherAgent[] = [
+  { name: "Visual Studio Code", last_seen_ms: now - 5 * 60_000 },
+  { name: "gemini-cli", last_seen_ms: now - 30 * H },
+];
+
 function setAgent(id: unknown, connection: AgentClient["connection"]) {
   const client = agentClients.find((c) => c.id === id);
   if (client) {
@@ -698,6 +703,8 @@ export function install() {
       }
       case "agent_clients":
         return agentClients.map((c) => ({ ...c }));
+      case "other_agents":
+        return otherAgents;
       case "connect_agent":
         return setAgent(a.id, "connected");
       case "disconnect_agent":

@@ -20,6 +20,9 @@ use crate::{fsutil, paths};
 pub struct ClientSeen {
     /// The client name the app sends, such as `claude-ai`.
     pub name: String,
+    /// The name for people, if the app sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub version: String,
     /// The server binary that was started, to tell an old install from the
     /// one the app's config points at now.
@@ -74,6 +77,7 @@ mod tests {
     fn seen(name: &str, at: i64) -> ClientSeen {
         ClientSeen {
             name: name.into(),
+            title: None,
             version: "1.0".into(),
             server: "/bin/offrecord-mcp".into(),
             last_seen_ms: at,

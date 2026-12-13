@@ -225,6 +225,7 @@ pub fn run() {
             commands::set_budget,
             commands::waveform,
             commands::agent_clients,
+            commands::other_agents,
             commands::connect_agent,
             commands::disconnect_agent,
             commands::open_agent_installer,

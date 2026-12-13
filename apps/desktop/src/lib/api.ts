@@ -99,10 +99,12 @@ export interface AgentClient {
   last_seen_ms: number | null;
   /** Connect opens the app's own install window (Claude Desktop's extension). */
   installer: boolean;
-  /** The extension in Claude Desktop, if installed, and its switch there. */
-  extension: "on" | "off" | null;
+  /** Claude Desktop has the extension. */
+  extension: boolean;
   /** The app's config file lists Offrecord. */
   in_config: boolean;
+  /** Listed, but switched off in the app. */
+  off: boolean;
 }
 
 /** A recording still in progress, or stopped and being saved to the library. */

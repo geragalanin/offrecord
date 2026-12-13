@@ -1,6 +1,8 @@
 //! MCP tools over the user's Offrecord library (read-only).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use offrecord_core::config::Config;
@@ -11,7 +13,8 @@ use offrecord_core::{mcp_clients, paths};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    Implementation, InitializeRequestParams, InitializeResult, ServerCapabilities, ServerConfig,
+    CacheScope, Implementation, InitializeRequestParams, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{
@@ -32,6 +35,8 @@ pub struct OffrecordServer {
     index_path: Option<PathBuf>,
     library: Option<PathBuf>,
     tool_router: ToolRouter<Self>,
+    /// The app that started this process is recorded (stdio: one app each).
+    client_recorded: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -212,6 +217,27 @@ impl OffrecordServer {
             index_path,
             library,
             tool_router: Self::tool_router(),
+            client_recorded: Arc::default(),
+        }
+    }
+
+    /// Settings → Agents shows which apps load Offrecord (mcp_clients). Only
+    /// the app's name and version: never what it asks.
+    fn record_client(&self, client: Option<Implementation>) {
+        let Some(client) = client else { return };
+        if self.client_recorded.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let seen = mcp_clients::ClientSeen {
+            name: client.name,
+            version: client.version,
+            server: std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            last_seen_ms: Utc::now().timestamp_millis(),
+        };
+        if let Err(e) = mcp_clients::record(&mcp_clients::dir(), &seen) {
+            tracing::warn!("couldn't record the MCP client: {e}");
         }
     }
 
@@ -491,21 +517,27 @@ impl ServerHandler for OffrecordServer {
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, McpError> {
-        // Settings → Agents shows which apps load Offrecord (mcp_clients).
-        // Only the app's name and version: never what it asks.
-        let seen = mcp_clients::ClientSeen {
-            name: request.client_info.name.clone(),
-            version: request.client_info.version.clone(),
-            server: std::env::current_exe()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            last_seen_ms: Utc::now().timestamp_millis(),
-        };
-        if let Err(e) = mcp_clients::record(&mcp_clients::dir(), &seen) {
-            tracing::warn!("couldn't record the MCP client: {e}");
-        }
+        self.record_client(Some(request.client_info.clone()));
         context.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
+    }
+
+    /// Protocol 2026-07-28 has no `initialize`: every request names the
+    /// client, and an app asks for the tools before it can use them.
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        self.record_client(context.client_info());
+        // The rest is what `tool_handler` generates.
+        let cache_hints = context
+            .protocol_version()
+            .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28);
+        let mut result = ListToolsResult::with_all_items(self.tool_router.list_all());
+        result.ttl_ms = cache_hints.then_some(0);
+        result.cache_scope = cache_hints.then_some(CacheScope::Public);
+        Ok(result)
     }
 }
 

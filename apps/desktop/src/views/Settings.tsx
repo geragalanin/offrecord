@@ -836,11 +836,13 @@ function ManualSteps({
   path,
   onShowExtension,
   onAddToConfig,
+  onOpenInstaller,
 }: {
   client: AgentClient;
   path: string;
   onShowExtension: () => void;
   onAddToConfig: () => void;
+  onOpenInstaller: () => void;
 }) {
   const { id } = client;
   const entry = `"offrecord": {\n  "command": ${JSON.stringify(path)}\n}`;
@@ -918,7 +920,7 @@ function ManualSteps({
         : [
             [
               <div key="link" className="flex flex-wrap items-center gap-2">
-                <Button size="sm" onClick={() => void api.openAgentInstaller("cursor")}>
+                <Button size="sm" onClick={onOpenInstaller}>
                   <ExternalLink className="h-3.5 w-3.5" /> Add in Cursor
                 </Button>
                 <span>Cursor shows the server and asks to install it.</span>
@@ -955,6 +957,8 @@ function Steps({ steps, other }: { steps: ReactNode[]; other: ReactNode }) {
   );
 }
 
+const CONNECT_FAILED = "Couldn't connect automatically.";
+
 function AgentRow({
   client,
   path,
@@ -973,14 +977,20 @@ function AgentRow({
   const [manual, setManual] = useState(false);
   // The app's install window is open; the user confirms there.
   const [waiting, setWaiting] = useState(false);
-  const run = async (action: () => Promise<void>) => {
+  // Apps read their settings at start, so a removed entry works until then.
+  const [removed, setRemoved] = useState(false);
+  /** Runs an action, shows its failure and says whether it worked. */
+  const run = async (failure: string, action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
+    setRemoved(false);
     try {
       await action();
+      return true;
     } catch (e) {
       setWaiting(false);
-      setError(errorText(e));
+      setError(`${failure} ${errorText(e)}`);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -989,43 +999,68 @@ function AgentRow({
   const outdated = client.connection === "outdated";
   useEffect(() => {
     if (!waiting) return;
-    if (connected) {
-      setWaiting(false);
-      setManual(false);
-      return;
-    }
     const timer = setInterval(onRefresh, 2000);
     return () => clearInterval(timer);
-  }, [waiting, connected, onRefresh]);
-  const connect = () =>
-    run(async () => {
-      if (client.installer) {
+  }, [waiting, onRefresh]);
+  // Connected by whatever way: an earlier failure and the steps are history.
+  useEffect(() => {
+    if (!connected) return;
+    setWaiting(false);
+    setManual(false);
+    setError(null);
+  }, [connected]);
+  const addToConfig = async () => onChange(await api.connectAgent(client.id));
+  // An entry in Claude's settings file is updated there: the extension next
+  // to it would list Offrecord twice.
+  const opensInstaller = client.installer && (client.extension || !client.in_config);
+  const connect = async () => {
+    const done = await run(CONNECT_FAILED, async () => {
+      if (opensInstaller) {
         await api.openAgentInstaller(client.id);
         setWaiting(true);
       } else {
-        onChange(await api.connectAgent(client.id));
+        await addToConfig();
       }
     });
-  const disconnect = () => run(async () => onChange(await api.disconnectAgent(client.id)));
+    // Show the way by hand at once.
+    if (!done) setManual(true);
+  };
+  const disconnect = () =>
+    run("Couldn't remove it.", async () => {
+      onChange(await api.disconnectAgent(client.id));
+      setRemoved(true);
+    });
+  const reveal = (path: () => Promise<string>) =>
+    void run("Couldn't show the file.", async () => api.revealPath(await path()));
   const command = claudeCodeCommand(path, outdated);
   // An installer doesn't need the config file, readable or not.
-  const problem = error ?? (client.installer ? null : client.error);
+  const unreadable = client.installer ? null : client.error;
+  const problem = error ?? (unreadable ? `${CONNECT_FAILED} ${unreadable}` : null);
   const notFound = client.can_connect && !client.found;
-  const twice = connected && client.extension != null && client.in_config;
-  const off = connected && client.extension === "off";
-  // Something went wrong: show the way by hand at once.
-  const showManual = client.can_connect && (manual || problem != null);
+  const twice = connected && client.extension && client.in_config;
+  const off = connected && client.off;
+  const showManual = client.can_connect && (manual || unreadable != null);
   // Proof the app loads Offrecord; until then, say what restart it needs.
   const seen =
     client.last_seen_ms != null ? `Last loaded ${formatAgo(client.last_seen_ms)}.` : null;
   const hint = problem ? (
-    <span className="text-danger">Couldn't connect automatically. {problem}</span>
+    <span className="text-danger">{problem}</span>
   ) : notFound ? (
     "Not found on this computer."
   ) : waiting ? (
     "Click Install in the Claude window."
+  ) : removed ? (
+    client.id === "claude_desktop" ? (
+      `${client.extension ? "Old entry removed" : "Removed"}. Quit Claude completely and open it again to finish.`
+    ) : (
+      "Removed. Restart the app if it's open."
+    )
   ) : off ? (
-    "Turned off in Claude. Turn it on in Settings → Desktop app → Extensions."
+    client.extension ? (
+      "Turned off in Claude. Turn it on in Settings → Desktop app → Extensions."
+    ) : (
+      "Turned off in the app's MCP settings."
+    )
   ) : twice ? (
     "Claude lists Offrecord twice: the extension and an older entry in its settings file."
   ) : outdated ? (
@@ -1055,7 +1090,7 @@ function AgentRow({
               {command.split("\n").at(-1)}
             </code>
           ) : null}
-          {client.can_connect && problem == null ? (
+          {client.can_connect && unreadable == null ? (
             <button
               type="button"
               className="mt-1 inline-flex items-center gap-1 text-[12px] text-fg-subtle hover:text-fg"
@@ -1081,6 +1116,11 @@ function AgentRow({
                   <Check className="h-3.5 w-3.5" /> Connected
                 </span>
               )}
+              {off && !client.extension ? (
+                <Button size="sm" loading={busy} onClick={() => void connect()}>
+                  Turn on
+                </Button>
+              ) : null}
               {twice ? (
                 <Button size="sm" loading={busy} onClick={() => void disconnect()}>
                   Remove old entry
@@ -1098,8 +1138,8 @@ function AgentRow({
                 </Button>
               ) : null}
             </>
-          ) : client.error && !client.installer ? (
-            <Button size="sm" onClick={() => void api.revealPath(client.config_path)}>
+          ) : unreadable ? (
+            <Button size="sm" onClick={() => reveal(async () => client.config_path)}>
               <FolderOpen className="h-3.5 w-3.5" /> Show file
             </Button>
           ) : notFound ? null : client.can_connect ? (
@@ -1115,15 +1155,9 @@ function AgentRow({
         <ManualSteps
           client={client}
           path={path}
-          onShowExtension={() =>
-            void run(async () => api.revealPath(await api.agentExtensionFile()))
-          }
-          onAddToConfig={() =>
-            void run(async () => {
-              onChange(await api.connectAgent(client.id));
-              setManual(false);
-            })
-          }
+          onShowExtension={() => reveal(api.agentExtensionFile)}
+          onAddToConfig={() => void run(CONNECT_FAILED, addToConfig)}
+          onOpenInstaller={() => void run(CONNECT_FAILED, () => api.openAgentInstaller(client.id))}
         />
       ) : null}
     </div>

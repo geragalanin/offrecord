@@ -647,9 +647,11 @@ one job per platform and a last one that puts them together:
 works while the app is closed. Tools: `list_recordings`, `get_recording`,
 `get_transcript`, `search_transcripts`, `get_recording_files`.
 
-The server writes one thing: on `initialize`, `mcp-clients/<name>.json` in the
+The server writes one thing, once per start: `mcp-clients/<name>.json` in the
 app data folder (`offrecord_core::mcp_clients`) with the name and version the
-app sends, the server's path and the time. An app update that moves or
+app sends, the server's path and the time. They come with `initialize`, or
+with the request for the tools in protocol 2026-07-28, which has no
+`initialize`. An app update that moves or
 reformats its config leaves Offrecord's entry in a file nothing reads, and
 only the app starting the server proves the connection works, so Settings →
 Agents shows "Last loaded 2 hours ago" for a connected app (and the restart
@@ -657,7 +659,8 @@ it needs until then). One file per name, so apps starting the server at once
 don't overwrite each other. Names are matched to rows by part (`claude-code`,
 `claude`, `codex`/`chatgpt`/`openai`, `cursor`; Claude Desktop sends
 `claude-ai`), and only starts of the current server path count, so an old
-install doesn't vouch for a new entry.
+install doesn't vouch for a new entry. Connect and Remove forget the app's
+record for the same reason.
 
 Stdio rather than a local HTTP server: the agent starts the binary itself, so
 there is no port, no access token to keep secret and nothing to switch on, and
@@ -692,9 +695,14 @@ the app needs. The same file holds each app's own settings, so the edit:
 - changes only the `offrecord` entry: JSON values are kept as raw text in key
   order (`IndexMap` of `RawValue`), TOML through `toml_edit`;
 - refuses a file it can't parse and shows the error with Show file;
+- checks that the new text parses and lists the server before replacing the
+  file, and reads the file back afterwards;
 - writes through a symlink (dotfiles setups) and keeps the file's permissions
-  (`fsutil::write_atomic`);
-- reads the file back and reports a failure unless it lists the server.
+  (`fsutil::write_atomic_keeping_mode`; the library's `write_atomic` doesn't,
+  because a shared or mounted drive may refuse that).
+
+ChatGPT's MCPs page switches a server off with `enabled = false` in the entry;
+the row then says so and offers to turn it on.
 
 Connect also refuses when the app's config folder doesn't exist: the app isn't
 installed, or a newer version keeps its settings elsewhere, and a new file

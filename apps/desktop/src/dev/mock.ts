@@ -422,8 +422,9 @@ const agentClients: AgentClient[] = [
     error: null,
     last_seen_ms: null,
     installer: true,
-    extension: null,
+    extension: false,
     in_config: false,
+    off: false,
   },
   {
     id: "claude_code",
@@ -435,8 +436,9 @@ const agentClients: AgentClient[] = [
     error: null,
     last_seen_ms: now - 2 * H,
     installer: false,
-    extension: null,
+    extension: false,
     in_config: true,
+    off: false,
   },
   {
     id: "codex",
@@ -448,8 +450,9 @@ const agentClients: AgentClient[] = [
     error: null,
     last_seen_ms: null,
     installer: false,
-    extension: null,
+    extension: false,
     in_config: true,
+    off: false,
   },
   {
     id: "cursor",
@@ -461,8 +464,9 @@ const agentClients: AgentClient[] = [
     error: "mcp.json isn't a JSON object: expected value at line 3 column 1",
     last_seen_ms: null,
     installer: false,
-    extension: null,
+    extension: false,
     in_config: false,
+    off: false,
   },
 ];
 
@@ -702,7 +706,7 @@ export function install() {
         // As if the user clicked Install in Claude a moment later.
         setTimeout(() => {
           const client = agentClients.find((c) => c.id === a.id);
-          if (client) Object.assign(client, { connection: "connected", extension: "on" });
+          if (client) Object.assign(client, { connection: "connected", extension: true });
         }, 4000);
         return null;
       case "agent_extension_file":

@@ -2,7 +2,7 @@
 //!
 //! An app can lose its connection without saying so: an update may move or
 //! reformat its config, and Offrecord's entry stays in a file nothing reads.
-//! So `offrecord-mcp` records the name each app sends in `initialize`, and
+//! So `offrecord-mcp` records the name each app sends when it starts, and
 //! Settings → Agents shows when the app last loaded Offrecord. One small file
 //! per app name, so apps starting the server at once don't overwrite each
 //! other. Local only: a name, a version, the server's path and a time, never
@@ -18,7 +18,7 @@ use crate::{fsutil, paths};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientSeen {
-    /// `clientInfo.name` from `initialize`, such as `claude-ai`.
+    /// The client name the app sends, such as `claude-ai`.
     pub name: String,
     pub version: String,
     /// The server binary that was started, to tell an old install from the
@@ -42,6 +42,20 @@ pub fn record(dir: &Path, seen: &ClientSeen) -> io::Result<()> {
 
 /// Every app that started the server; unreadable files are skipped.
 pub fn list(dir: &Path) -> Vec<ClientSeen> {
+    files(dir).into_iter().map(|(_, seen)| seen).collect()
+}
+
+/// Forgets the apps whose name matches, because their connection changed and
+/// an earlier start says nothing about the new one.
+pub fn forget(dir: &Path, matches: impl Fn(&str) -> bool) {
+    for (file, seen) in files(dir) {
+        if matches(&seen.name) {
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
+fn files(dir: &Path) -> Vec<(PathBuf, ClientSeen)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -49,7 +63,7 @@ pub fn list(dir: &Path) -> Vec<ClientSeen> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .filter_map(|p| fsutil::read_json::<ClientSeen>(&p).ok())
+        .filter_map(|p| Some((p.clone(), fsutil::read_json(&p).ok()?)))
         .collect()
 }
 
@@ -76,6 +90,15 @@ mod tests {
         let mut all = list(&dir);
         all.sort_by_key(|s| s.last_seen_ms);
         assert_eq!(all, vec![seen("codex-mcp-client", 2), seen("claude-ai", 3)]);
+    }
+
+    #[test]
+    fn forget_removes_only_the_matching_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        record(tmp.path(), &seen("claude-ai", 1)).unwrap();
+        record(tmp.path(), &seen("cursor-vscode", 2)).unwrap();
+        forget(tmp.path(), |name| name.contains("cursor"));
+        assert_eq!(list(tmp.path()), vec![seen("claude-ai", 1)]);
     }
 
     #[test]

@@ -67,17 +67,21 @@ pub struct AgentClient {
     /// Connect opens the app's own install window instead of editing the
     /// config (Claude Desktop's extension).
     installer: bool,
-    /// The extension in Claude Desktop, if installed, and its switch there.
-    extension: Option<Switch>,
+    /// Claude Desktop has the extension.
+    extension: bool,
     /// The config file lists Offrecord, with any command.
     in_config: bool,
+    /// Switched off in the app: Claude's extension page or the MCPs page of
+    /// ChatGPT, which keep the entry.
+    off: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Switch {
-    On,
-    Off,
+/// Offrecord as an app's config lists it.
+#[derive(Debug, PartialEq, Eq)]
+struct Entry {
+    /// Empty when the entry has none.
+    command: String,
+    enabled: bool,
 }
 
 const CLIENTS: [ClientId; 4] = [
@@ -181,17 +185,24 @@ pub fn clients(command: &str) -> Vec<AgentClient> {
 }
 
 fn client_at(id: ClientId, path: &Path, command: &str, last_seen_ms: Option<i64>) -> AgentClient {
-    let entry = read_command(path, id.format());
-    let in_config = matches!(entry, Ok(Some(_)));
-    let extension = match id {
+    let listed = read_entry(path, id.format());
+    let in_config = matches!(listed, Ok(Some(_)));
+    let installed = match id {
         ClientId::ClaudeDesktop => path.parent().and_then(claude_extension::installed),
         _ => None,
     };
-    let (connection, error) = match (&extension, entry) {
+    let extension = installed.is_some();
+    let (entry, error) = match (installed, listed) {
         // The config file no longer matters, readable or not.
-        (Some(e), _) => (connection(Some(&e.command), command), None),
-        (None, Ok(found)) => (connection(found.as_deref(), command), None),
-        (None, Err(e)) => (Connection::NotConnected, Some(e)),
+        (Some(e), _) => {
+            let entry = Entry {
+                command: e.command,
+                enabled: e.enabled,
+            };
+            (Some(entry), None)
+        }
+        (None, Ok(entry)) => (entry, None),
+        (None, Err(e)) => (None, Some(e)),
     };
     AgentClient {
         id,
@@ -199,13 +210,14 @@ fn client_at(id: ClientId, path: &Path, command: &str, last_seen_ms: Option<i64>
         config_path: path.display().to_string(),
         can_connect: id.can_connect(),
         found: id.found(path),
-        connection,
+        connection: connection(entry.as_ref(), command),
         error,
         last_seen_ms,
         // Claude opens .mcpb files on macOS and Windows.
         installer: id == ClientId::ClaudeDesktop && cfg!(any(target_os = "macos", windows)),
-        extension: extension.map(|e| if e.enabled { Switch::On } else { Switch::Off }),
+        extension,
         in_config,
+        off: entry.is_some_and(|e| !e.enabled),
     }
 }
 
@@ -218,19 +230,21 @@ pub fn connect(id: ClientId, command: &str) -> Result<(), String> {
     if !id.found(&path) {
         return Err(format!("Can't find {} on this computer.", id.name()));
     }
-    connect_at(&path, id.format(), command)
+    connect_at(&path, id.format(), command)?;
+    // The app has to load the new entry before "Last loaded" means anything.
+    mcp_clients::forget(&mcp_clients::dir(), |name| client_for(name) == Some(id));
+    Ok(())
 }
 
 fn connect_at(path: &Path, format: Format, command: &str) -> Result<(), String> {
-    edit(path, |text| match format {
+    let wanted = Some(Entry {
+        command: command.to_string(),
+        enabled: true,
+    });
+    edit(path, format, &wanted, |text| match format {
         Format::Json => json_connect(text, command).map(Some),
         Format::Toml => toml_connect(text, command).map(Some),
-    })?;
-    // Read it back: what counts is what the app will read.
-    match read_command(path, format)? {
-        Some(c) if c == command => Ok(()),
-        _ => Err(format!("{} didn't keep the change.", file_name(path))),
-    }
+    })
 }
 
 /// Removes Offrecord from the app's config; other servers stay.
@@ -238,18 +252,16 @@ pub fn disconnect(id: ClientId) -> Result<(), String> {
     if !id.can_connect() {
         return Err(format!("{} is changed with a command.", id.name()));
     }
-    disconnect_at(&id.config_path(), id.format())
+    disconnect_at(&id.config_path(), id.format())?;
+    mcp_clients::forget(&mcp_clients::dir(), |name| client_for(name) == Some(id));
+    Ok(())
 }
 
 fn disconnect_at(path: &Path, format: Format) -> Result<(), String> {
-    edit(path, |text| match format {
+    edit(path, format, &None, |text| match format {
         Format::Json => json_disconnect(text),
         Format::Toml => toml_disconnect(text),
-    })?;
-    match read_command(path, format)? {
-        None => Ok(()),
-        Some(_) => Err(format!("{} didn't keep the change.", file_name(path))),
-    }
+    })
 }
 
 /// Cursor's own install link: Cursor shows the server and asks to add it,
@@ -270,10 +282,10 @@ pub fn cursor_install_link(command: &str) -> String {
     format!("cursor://anysphere.cursor-deeplink/mcp/install?name={SERVER_NAME}&config={encoded}")
 }
 
-fn connection(found: Option<&str>, command: &str) -> Connection {
-    match found {
+fn connection(entry: Option<&Entry>, command: &str) -> Connection {
+    match entry {
         None => Connection::NotConnected,
-        Some(c) if c == command => Connection::Connected,
+        Some(e) if e.command == command => Connection::Connected,
         Some(_) => Connection::Outdated,
     }
 }
@@ -293,20 +305,27 @@ fn read_text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn read_command(path: &Path, format: Format) -> Result<Option<String>, String> {
-    let Some(text) = read_text(path)? else {
-        return Ok(None);
-    };
-    let found = match format {
-        Format::Json => json_command(&text),
-        Format::Toml => toml_command(&text),
-    };
-    found.map_err(|e| format!("{} {e}", file_name(path)))
+fn parse_entry(text: &str, format: Format) -> Result<Option<Entry>, String> {
+    match format {
+        Format::Json => json_entry(text),
+        Format::Toml => toml_entry(text),
+    }
+}
+
+fn read_entry(path: &Path, format: Format) -> Result<Option<Entry>, String> {
+    match read_text(path)? {
+        Some(text) => parse_entry(&text, format).map_err(|e| format!("{} {e}", file_name(path))),
+        None => Ok(None),
+    }
 }
 
 /// Rewrites the config through `change`, which returns `None` for no change.
+/// Checks that it lists `wanted` twice: before replacing the user's file, and
+/// on disk afterwards, because that is what the app will read.
 fn edit(
     path: &Path,
+    format: Format,
+    wanted: &Option<Entry>,
     change: impl FnOnce(&str) -> Result<Option<String>, String>,
 ) -> Result<(), String> {
     // Write through a symlink (dotfiles setups link these files) so the link stays.
@@ -315,8 +334,15 @@ fn edit(
     let Some(new) = change(&text).map_err(|e| format!("{} {e}", file_name(path)))? else {
         return Ok(());
     };
-    fsutil::write_atomic(&target, new.as_bytes())
-        .map_err(|e| format!("Can't write {}: {e}", file_name(path)))
+    if parse_entry(&new, format).as_ref() != Ok(wanted) {
+        return Err(format!("Can't change {} safely.", file_name(path)));
+    }
+    fsutil::write_atomic_keeping_mode(&target, new.as_bytes())
+        .map_err(|e| format!("Can't write {}: {e}", file_name(path)))?;
+    if read_entry(path, format).as_ref() != Ok(wanted) {
+        return Err(format!("{} didn't keep the change.", file_name(path)));
+    }
+    Ok(())
 }
 
 // ---------- JSON: `{"mcpServers": {"offrecord": {"command": ...}}}` ----------
@@ -373,8 +399,7 @@ fn raw_servers(servers: RawObject) -> IndexMap<String, Node> {
         .collect()
 }
 
-/// The command the config lists for Offrecord (empty when it has none).
-fn json_command(text: &str) -> Result<Option<String>, String> {
+fn json_entry(text: &str) -> Result<Option<Entry>, String> {
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -383,12 +408,13 @@ fn json_command(text: &str) -> Result<Option<String>, String> {
     Ok(value
         .get(JSON_KEY)
         .and_then(|s| s.get(SERVER_NAME))
-        .map(|entry| {
-            entry
+        .map(|entry| Entry {
+            command: entry
                 .get("command")
                 .and_then(|c| c.as_str())
                 .unwrap_or_default()
-                .to_string()
+                .to_string(),
+            enabled: true,
         }))
 }
 
@@ -420,17 +446,21 @@ fn toml_doc(text: &str) -> Result<DocumentMut, String> {
         .map_err(|e: toml_edit::TomlError| format!("isn't valid TOML: {}", e.message()))
 }
 
-fn toml_command(text: &str) -> Result<Option<String>, String> {
+fn toml_entry(text: &str) -> Result<Option<Entry>, String> {
     let doc = toml_doc(text)?;
     Ok(doc
         .get(TOML_KEY)
         .and_then(|s| s.get(SERVER_NAME))
-        .map(|entry| {
-            entry
+        .map(|entry| Entry {
+            command: entry
                 .get("command")
                 .and_then(|c| c.as_str())
                 .unwrap_or_default()
-                .to_string()
+                .to_string(),
+            enabled: entry
+                .get("enabled")
+                .and_then(|e| e.as_bool())
+                .unwrap_or(true),
         }))
 }
 
@@ -446,7 +476,8 @@ fn toml_connect(text: &str, command: &str) -> Result<String, String> {
         .as_table_like_mut()
         .ok_or_else(|| format!("has a \"{TOML_KEY}\" that isn't a table"))?;
     match servers.get_mut(SERVER_NAME) {
-        // Keep the entry where it is; drop the args and env of another command.
+        // Keep the entry where it is; drop the args and env of another command,
+        // and a switch that is off.
         Some(Item::Table(entry)) => {
             entry.clear();
             entry.insert("command", toml_edit::value(command));
@@ -472,6 +503,18 @@ fn toml_disconnect(text: &str) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn json_command(text: &str) -> Result<Option<String>, String> {
+        Ok(json_entry(text)?.map(|e| e.command))
+    }
+
+    fn toml_command(text: &str) -> Result<Option<String>, String> {
+        Ok(toml_entry(text)?.map(|e| e.command))
+    }
+
+    fn read_command(path: &Path, format: Format) -> Result<Option<String>, String> {
+        Ok(read_entry(path, format)?.map(|e| e.command))
+    }
 
     const CMD: &str = "/Users/me/Library/Application Support/Offrecord/bin/offrecord-mcp";
 
@@ -638,6 +681,60 @@ args = ["-y", "files-mcp"]
     }
 
     #[test]
+    fn a_server_switched_off_in_codex_is_off_until_connected_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let off = format!("[mcp_servers.offrecord]\ncommand = \"{CMD}\"\nenabled = false\n");
+        fs::write(&path, off).unwrap();
+        let row = || client_at(ClientId::Codex, &path, CMD, None);
+        assert_eq!((row().connection, row().off), (Connection::Connected, true));
+        connect_at(&path, Format::Toml, CMD).unwrap();
+        assert_eq!(
+            (row().connection, row().off),
+            (Connection::Connected, false)
+        );
+    }
+
+    #[test]
+    fn toml_connect_keeps_other_servers_in_unusual_files() {
+        for text in [
+            "mcp_servers = { files = { command = \"npx\" } }\nmodel = \"x\"\n",
+            "[mcp_servers]\nfiles = { command = \"npx\" }\noffrecord = { command = \"/old\" }\n\n[a]\nb = 1\n",
+            "mcp_servers.files.command = \"npx\"\nmcp_servers.offrecord.command = \"/old\"\nmodel = \"x\"\n\n[a]\nb = 1\n",
+            "mcp_servers.files.command = \"npx\"\nmodel = \"x\"\n\n[a]\nb = 1\n",
+            "[a]\r\nb = 1\r\n\r\n[mcp_servers.files]\r\ncommand = \"npx\"\r\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            fs::write(&path, text).unwrap();
+            let others = |text: &str| {
+                let mut doc = toml_doc(text).unwrap();
+                if let Some(s) = doc.get_mut(TOML_KEY).and_then(|s| s.as_table_like_mut()) {
+                    s.remove(SERVER_NAME);
+                }
+                let files = doc[TOML_KEY]["files"]["command"].as_str().map(String::from);
+                let rest = |k: &str| doc.get(k).map(|i| i.to_string().trim().to_string());
+                (files, rest("model"), rest("a"))
+            };
+            connect_at(&path, Format::Toml, CMD).unwrap();
+            let new = fs::read_to_string(&path).unwrap();
+            assert_eq!(toml_command(&new).unwrap().as_deref(), Some(CMD), "{new}");
+            assert_eq!(others(&new), others(text), "{new}");
+            disconnect_at(&path, Format::Toml).unwrap();
+        }
+    }
+
+    #[test]
+    fn edit_checks_the_new_text_before_replacing_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, CODEX).unwrap();
+        let err = edit(&path, Format::Toml, &None, |_| Ok(Some("[oops".into()))).unwrap_err();
+        assert_eq!(err, "Can't change config.toml safely.");
+        assert_eq!(fs::read_to_string(&path).unwrap(), CODEX);
+    }
+
+    #[test]
     fn client_names_map_to_rows() {
         assert_eq!(client_for("claude-ai"), Some(ClientId::ClaudeDesktop));
         assert_eq!(client_for("claude-code"), Some(ClientId::ClaudeCode));
@@ -677,7 +774,7 @@ args = ["-y", "files-mcp"]
 
         connect_at(&config, Format::Json, CMD).unwrap();
         assert_eq!(row().connection, Connection::Connected);
-        assert_eq!((row().extension, row().in_config), (None, true));
+        assert_eq!((row().extension, row().in_config), (false, true));
 
         // Both: the app can offer to remove the config entry.
         let ext = dir
@@ -689,7 +786,7 @@ args = ["-y", "files-mcp"]
             fs::write(ext.join("manifest.json"), json.to_string()).unwrap();
         };
         manifest(CMD);
-        assert_eq!((row().extension, row().in_config), (Some(Switch::On), true));
+        assert_eq!((row().extension, row().in_config), (true, true));
 
         disconnect_at(&config, Format::Json).unwrap();
         assert_eq!(row().connection, Connection::Connected);
@@ -706,9 +803,13 @@ args = ["-y", "files-mcp"]
 
     #[test]
     fn connection_compares_the_command() {
+        let entry = |command: &str| Entry {
+            command: command.into(),
+            enabled: true,
+        };
         assert_eq!(connection(None, CMD), Connection::NotConnected);
-        assert_eq!(connection(Some(CMD), CMD), Connection::Connected);
-        assert_eq!(connection(Some("/old"), CMD), Connection::Outdated);
+        assert_eq!(connection(Some(&entry(CMD)), CMD), Connection::Connected);
+        assert_eq!(connection(Some(&entry("/old")), CMD), Connection::Outdated);
     }
 
     #[test]
@@ -721,7 +822,7 @@ args = ["-y", "files-mcp"]
         std::os::unix::fs::symlink(&real, &link).unwrap();
         #[cfg(not(unix))]
         fs::copy(&real, &link).unwrap();
-        edit(&link, |t| json_connect(t, CMD).map(Some)).unwrap();
+        connect_at(&link, Format::Json, CMD).unwrap();
         assert_eq!(
             json_command(&fs::read_to_string(&link).unwrap())
                 .unwrap()
@@ -745,7 +846,7 @@ args = ["-y", "files-mcp"]
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("claude_desktop_config.json");
         fs::write(&path, "{ broken").unwrap();
-        let err = edit(&path, |t| json_connect(t, CMD).map(Some)).unwrap_err();
+        let err = connect_at(&path, Format::Json, CMD).unwrap_err();
         assert!(
             err.starts_with("claude_desktop_config.json isn't a JSON object"),
             "{err}"

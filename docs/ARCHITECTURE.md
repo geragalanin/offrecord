@@ -14,7 +14,7 @@ model provider, using the user's own API keys.
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
 | Capture (`crates/offrecord-capture`) | Rust, Core Audio and ScreenCaptureKit (macOS) | Notices calls in desktop apps (Teams, Zoom, Webex, Slack) and records them into the same staging format |
 | Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, staging (`SessionWriter`), finalization, library scan/import, SQLite index, tags, ffmpeg, extension protocol, native host registration, keychain, providers, attribution, templates, usage, storage |
-| MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Read-only stdio MCP server over the index and library files |
+| MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Stdio MCP server over the index and library files: reads meetings, changes nothing but tags |
 | CLI (`crates/offrecord-cli`) | Rust | Developer entry point to run the pipeline without the UI |
 | Protocol (`packages/protocol`) | TypeScript | Versioned extension ↔ host messages (mirrored by Rust types in core) |
 
@@ -109,7 +109,9 @@ Rules:
 - Recorders (the host, the app's call recorder) write only `session.json`,
   `progress.json` and data files in `staging/<id>/`, under the session lock.
   `meeting.json` is created when the recording is finalized and from then on is
-  written only by the app (or the CLI), always via write-to-temp + rename.
+  written only by the app (or the CLI), and by the MCP server for tags, always
+  via write-to-temp + rename (a temp file per write, so two threads saving one
+  file never share one).
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
 - Importing copies (or moves) the file as it is, except for WebM: browser
   recordings stamp audio packets a few milliseconds off, which the app's
@@ -690,11 +692,32 @@ one job per platform and a last one that puts them together:
 
 `offrecord-mcp` is a stdio server that opens the index read-only per call, so it
 works while the app is closed. Tools: `list_recordings`, `list_tags`,
-`get_recording`, `get_transcript`, `search_transcripts`, `get_recording_files`.
-`list_recordings` and `search_transcripts` take a `tag`, so an agent can work
-with one client's or one project's meetings. A new index schema (tags came
-with schema 2) is built by the app at its next launch; until then the server
-says to open the app.
+`get_recording`, `get_transcript`, `search_transcripts`, `get_recording_files`,
+`add_tags` and `remove_tags`. `list_recordings` and `search_transcripts` take
+a `tag`, so an agent can work with one client's or one project's meetings. A
+new index schema (tags came with schema 2) is built by the app at its next
+launch; until then the server says to open the app.
+
+Tags are the one thing the server changes: an agent asked to "tag every Acme
+call" should not need the user to click through them. Everything else stays
+read-only, and the tools say so in their MCP annotations (`readOnlyHint` on
+the readers; `add_tags` additive, `remove_tags` destructive, both idempotent),
+so clients that ask before a change ask only for these two.
+
+- `add_tags` and `remove_tags` take up to 500 meeting ids and 20 tags, with
+  the app's rules (`offrecord_core::tags`): cleaned-up names, any case, the
+  library's spelling for a tag it has. Each meeting's `meeting.json` is
+  rewritten only if its tags change; the result lists each meeting's tags
+  after the change and ids that match no meeting.
+- The server then re-indexes those meetings through `index::open_for_update`,
+  which opens an index of the current schema for writing and never creates
+  or migrates one, so `list_recordings` with that tag finds them at once.
+  Without such an index the result says the app catches up at its next
+  launch. The app's library watcher notices the changed files within 5
+  seconds either way and refreshes the library.
+- Tool calls run concurrently (agents send several at once), so tag edits
+  take turns within the server. Against the app, the window is the one its
+  own commands have: jobs re-read `meeting.json` before they save.
 
 ## UI
 

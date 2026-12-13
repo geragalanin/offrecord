@@ -1,6 +1,8 @@
-//! MCP tools over the user's Offrecord library (read-only).
+//! MCP tools over the user's Offrecord library. They read it, except
+//! `add_tags` and `remove_tags`, which change meetings' tags.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use offrecord_core::config::Config;
@@ -20,14 +22,23 @@ computer. Use `search_transcripts` to find where something was discussed, `list_
 browse by date, `get_recording` for a meeting's details and AI notes, and `get_transcript` (with \
 `start`/`end` to read around a search hit) for what was actually said. The user groups meetings \
 with tags (a client, a project, a kind of call): `list_tags` lists them, and `tag` narrows \
-`list_recordings` and `search_transcripts` to one. Speaker names come from the meeting; 'Me' or \
-the user's own name is the user. Timestamps are positions in the recording.";
+`list_recordings` and `search_transcripts` to one. `add_tags` and `remove_tags` change a \
+meeting's tags, the only thing this server changes: use them when the user asks you to tag \
+meetings. Speaker names come from the meeting; 'Me' or the user's own name is the user. \
+Timestamps are positions in the recording.";
+
+/// Most meetings and tags one `add_tags` or `remove_tags` call takes.
+const MAX_TAG_EDIT_IDS: usize = 500;
+const MAX_TAG_EDIT_TAGS: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct OffrecordServer {
     /// Overrides for tests; `None` uses the app's real locations.
     index_path: Option<PathBuf>,
     library: Option<PathBuf>,
+    /// Tool calls run concurrently (agents send several at once): tag edits
+    /// take turns, so two edits of one `meeting.json` can't undo each other.
+    edit_lock: Arc<Mutex<()>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -159,6 +170,33 @@ pub struct TagList {
     pub tags: Vec<TagInfo>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TagEditParams {
+    /// Meeting ids from `list_recordings` or `search_transcripts`.
+    pub ids: Vec<String>,
+    /// Tag names (any case; a tag the library has keeps its spelling).
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RecordingTags {
+    pub id: String,
+    pub title: String,
+    /// The meeting's tags after the change.
+    pub tags: Vec<String>,
+    /// False when the meeting already had (or lacked) those tags.
+    pub changed: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TagEditResult {
+    pub recordings: Vec<RecordingTags>,
+    /// Ids that match no meeting.
+    pub not_found: Vec<String>,
+    /// Set when the search index could not be updated yet.
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RecordingFiles {
     pub folder: String,
@@ -228,6 +266,7 @@ impl OffrecordServer {
         Self {
             index_path,
             library,
+            edit_lock: Arc::new(Mutex::new(())),
             tool_router: Self::tool_router(),
         }
     }
@@ -268,6 +307,124 @@ impl OffrecordServer {
             .ok_or_else(|| format!("No recording with id `{id}`."))
     }
 
+    /// Every tag with its number of meetings: from the index, or from the
+    /// folders when there is no index yet.
+    fn tag_counts(&self) -> Result<Vec<index::TagCount>, String> {
+        if let Ok(conn) = self.open_index() {
+            return index::list_tags(&conn).map_err(|e| e.to_string());
+        }
+        let library = self
+            .library()
+            .ok_or("No library folder is configured in Offrecord.")?;
+        let mut by_key: std::collections::BTreeMap<String, index::TagCount> =
+            std::collections::BTreeMap::new();
+        for dir in index::scan_library(&library) {
+            let Ok(m) = Meeting::load(&dir) else { continue };
+            let mut seen = Vec::new();
+            for t in m.tags.iter().filter_map(|t| tags::normalize(t)) {
+                let key = tags::key(&t);
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key.clone());
+                by_key
+                    .entry(key)
+                    .or_insert(index::TagCount {
+                        name: t,
+                        meetings: 0,
+                    })
+                    .meetings += 1;
+            }
+        }
+        Ok(by_key.into_values().collect())
+    }
+
+    /// Adds or removes tags in each meeting, then re-indexes the changed
+    /// ones so `list_recordings` and `search_transcripts` see them at once.
+    /// The app notices the changed `meeting.json` files within seconds.
+    fn edit_tags(&self, p: TagEditParams, adding: bool) -> Result<TagEditResult, String> {
+        if p.ids.is_empty() {
+            return Err("Give at least one meeting id.".into());
+        }
+        if p.ids.len() > MAX_TAG_EDIT_IDS || p.tags.len() > MAX_TAG_EDIT_TAGS {
+            return Err(format!(
+                "At most {MAX_TAG_EDIT_IDS} meetings and {MAX_TAG_EDIT_TAGS} tags per call."
+            ));
+        }
+        let mut names = Vec::new();
+        for t in &p.tags {
+            let name = tags::normalize(t).ok_or_else(|| format!("`{t}` is not a tag name."))?;
+            if !names
+                .iter()
+                .any(|n: &String| tags::key(n) == tags::key(&name))
+            {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return Err("Give at least one tag.".into());
+        }
+        let _turn = self.edit_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if adding {
+            let existing = self.tag_counts().unwrap_or_default();
+            for name in &mut names {
+                *name = tags::canonical(existing.iter().map(|t| t.name.as_str()), name);
+            }
+        }
+
+        let mut result = TagEditResult {
+            recordings: Vec::new(),
+            not_found: Vec::new(),
+            note: None,
+        };
+        let mut changed_dirs = Vec::new();
+        for id in &p.ids {
+            if result.recordings.iter().any(|r| &r.id == id) {
+                continue;
+            }
+            let Ok(dir) = self.meeting_dir(id) else {
+                result.not_found.push(id.clone());
+                continue;
+            };
+            let (add, remove) = if adding {
+                (names.as_slice(), &[][..])
+            } else {
+                (&[][..], names.as_slice())
+            };
+            let (m, changed) = tags::edit(&dir, add, remove)
+                .map_err(|e| format!("Could not update `{id}`: {e}"))?;
+            if changed {
+                changed_dirs.push(dir);
+            }
+            result.recordings.push(RecordingTags {
+                id: m.id,
+                title: m.title,
+                tags: m.tags,
+                changed,
+            });
+        }
+
+        if !changed_dirs.is_empty() {
+            let path = self.index_path.clone().unwrap_or_else(paths::index_db);
+            let reindexed = index::open_for_update(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|mut conn| {
+                    changed_dirs
+                        .iter()
+                        .try_for_each(|d| index::index_meeting(&mut conn, d).map(|_| ()))
+                        .map_err(|e| e.to_string())
+                });
+            if reindexed.is_err() {
+                result.note = Some(
+                    "Saved. The search index catches up when the Offrecord app next runs, so \
+                     filtering by these tags may miss them until then."
+                        .into(),
+                );
+            }
+        }
+        Ok(result)
+    }
+
     fn summary_of(m: &Meeting, dir: &Path) -> RecordingSummary {
         RecordingSummary {
             id: m.id.clone(),
@@ -297,7 +454,10 @@ mod rusqlite_conn {
 #[tool_router(router = tool_router)]
 impl OffrecordServer {
     /// List meetings, newest first, optionally filtered by words, dates, source or tag.
-    #[tool(name = "list_recordings")]
+    #[tool(
+        name = "list_recordings",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn list_recordings(
         &self,
         Parameters(p): Parameters<ListParams>,
@@ -380,7 +540,10 @@ impl OffrecordServer {
     }
 
     /// Details of one meeting: participants, speakers, processing status and AI notes.
-    #[tool(name = "get_recording")]
+    #[tool(
+        name = "get_recording",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn get_recording(
         &self,
         Parameters(p): Parameters<IdParams>,
@@ -415,7 +578,10 @@ impl OffrecordServer {
 
     /// What was said in a meeting, as `[time] Speaker: text` lines. Use
     /// `start`/`end` to read part of a long meeting.
-    #[tool(name = "get_transcript")]
+    #[tool(
+        name = "get_transcript",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn get_transcript(
         &self,
         Parameters(p): Parameters<TranscriptParams>,
@@ -452,7 +618,10 @@ impl OffrecordServer {
     }
 
     /// Full-text search across all meeting transcripts, titles and notes.
-    #[tool(name = "search_transcripts")]
+    #[tool(
+        name = "search_transcripts",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn search_transcripts(
         &self,
         Parameters(p): Parameters<SearchParams>,
@@ -480,38 +649,12 @@ impl OffrecordServer {
     }
 
     /// The user's tags with how many meetings have each, by name.
-    #[tool(name = "list_tags")]
+    #[tool(
+        name = "list_tags",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn list_tags(&self) -> Result<Json<TagList>, String> {
-        let counts = match self.open_index() {
-            Ok(conn) => index::list_tags(&conn).map_err(|e| e.to_string())?,
-            Err(_) => {
-                // No index yet: count the folders' tags directly.
-                let library = self
-                    .library()
-                    .ok_or("No library folder is configured in Offrecord.")?;
-                let mut by_key: std::collections::BTreeMap<String, index::TagCount> =
-                    std::collections::BTreeMap::new();
-                for dir in index::scan_library(&library) {
-                    let Ok(m) = Meeting::load(&dir) else { continue };
-                    let mut seen = Vec::new();
-                    for t in m.tags.iter().filter_map(|t| tags::normalize(t)) {
-                        let key = tags::key(&t);
-                        if seen.contains(&key) {
-                            continue;
-                        }
-                        seen.push(key.clone());
-                        by_key
-                            .entry(key)
-                            .or_insert(index::TagCount {
-                                name: t,
-                                meetings: 0,
-                            })
-                            .meetings += 1;
-                    }
-                }
-                by_key.into_values().collect()
-            }
-        };
+        let counts = self.tag_counts()?;
         Ok(Json(TagList {
             tags: counts
                 .into_iter()
@@ -523,9 +666,47 @@ impl OffrecordServer {
         }))
     }
 
+    /// Adds tags to meetings. A tag the library already has keeps its
+    /// spelling; meetings that have the tag stay as they are.
+    #[tool(
+        name = "add_tags",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn add_tags(
+        &self,
+        Parameters(p): Parameters<TagEditParams>,
+    ) -> Result<Json<TagEditResult>, String> {
+        self.edit_tags(p, true).map(Json)
+    }
+
+    /// Removes tags from meetings (any case). The meetings themselves stay.
+    #[tool(
+        name = "remove_tags",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn remove_tags(
+        &self,
+        Parameters(p): Parameters<TagEditParams>,
+    ) -> Result<Json<TagEditResult>, String> {
+        self.edit_tags(p, false).map(Json)
+    }
+
     /// Absolute paths of a meeting's files (video/audio, separate tracks,
     /// transcript, notes), for tools that read files directly.
-    #[tool(name = "get_recording_files")]
+    #[tool(
+        name = "get_recording_files",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn get_recording_files(
         &self,
         Parameters(p): Parameters<IdParams>,
@@ -725,6 +906,120 @@ mod tests {
             panic!("expected an error");
         };
         assert!(err.contains("No recording"));
+    }
+
+    #[tokio::test]
+    async fn adds_and_removes_tags() {
+        let (_tmp, server, id) = fixture();
+        let edit = |ids: &[&str], tags: &[&str]| TagEditParams {
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+        };
+
+        // "acme" joins the library's "Acme"; "#Q4  planning" is cleaned up.
+        let Json(added) = server
+            .add_tags(Parameters(edit(
+                &[&id, "missing"],
+                &["acme", "#Q4  planning"],
+            )))
+            .await
+            .unwrap();
+        assert_eq!(added.not_found, ["missing"]);
+        assert_eq!(added.recordings.len(), 1);
+        assert!(added.recordings[0].changed);
+        assert_eq!(added.recordings[0].tags, ["Acme", "Q4 planning"]);
+        assert!(added.note.is_none(), "the index was updated");
+        let dir = server.meeting_dir(&id).unwrap();
+        assert_eq!(Meeting::load(&dir).unwrap().tags, ["Acme", "Q4 planning"]);
+
+        // The index sees it at once.
+        let Json(tagged) = server
+            .list_recordings(Parameters(ListParams {
+                query: None,
+                from: None,
+                to: None,
+                source: None,
+                tag: Some("q4 planning".into()),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(tagged.recordings.len(), 1);
+        let Json(tags) = server.list_tags().await.unwrap();
+        assert_eq!(tags.tags.len(), 2);
+
+        // Again: nothing changes.
+        let Json(again) = server
+            .add_tags(Parameters(edit(&[&id], &["Q4 PLANNING"])))
+            .await
+            .unwrap();
+        assert!(!again.recordings[0].changed);
+
+        let Json(removed) = server
+            .remove_tags(Parameters(edit(&[&id], &["q4 planning", "never had"])))
+            .await
+            .unwrap();
+        assert!(removed.recordings[0].changed);
+        assert_eq!(removed.recordings[0].tags, ["Acme"]);
+        let Json(tags) = server.list_tags().await.unwrap();
+        assert_eq!(tags.tags.len(), 1);
+
+        for bad in [
+            edit(&[&id], &["  # "]),
+            edit(&[&id], &[]),
+            edit(&[], &["x"]),
+        ] {
+            assert!(server.add_tags(Parameters(bad)).await.is_err());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_edits_of_one_meeting_all_land() {
+        let (_tmp, server, id) = fixture();
+        let calls = (0..32).map(|i| {
+            let (server, id) = (server.clone(), id.clone());
+            tokio::spawn(async move {
+                server
+                    .add_tags(Parameters(TagEditParams {
+                        ids: vec![id],
+                        tags: vec![format!("T{i}")],
+                    }))
+                    .await
+                    .unwrap();
+            })
+        });
+        for call in calls.collect::<Vec<_>>() {
+            call.await.unwrap();
+        }
+        let dir = server.meeting_dir(&id).unwrap();
+        assert_eq!(
+            Meeting::load(&dir).unwrap().tags.len(),
+            33,
+            "Acme and T0..T31"
+        );
+    }
+
+    #[tokio::test]
+    async fn tags_without_an_index() {
+        let (tmp, _server, id) = fixture();
+        let server = OffrecordServer::with_locations(
+            Some(tmp.path().join("missing.db")),
+            Some(tmp.path().join("lib")),
+        );
+        let Json(added) = server
+            .add_tags(Parameters(TagEditParams {
+                ids: vec![id.clone()],
+                tags: vec!["ACME".into(), "Hiring".into()],
+            }))
+            .await
+            .unwrap();
+        // The spelling still comes from the folders.
+        assert_eq!(added.recordings[0].tags, ["Acme", "Hiring"]);
+        assert!(added.note.is_some());
+        assert!(
+            !tmp.path().join("missing.db").exists(),
+            "no index is created"
+        );
     }
 
     #[tokio::test]

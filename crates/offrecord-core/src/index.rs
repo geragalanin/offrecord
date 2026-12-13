@@ -2,8 +2,9 @@
 //! transcript segments, titles and notes. It is a cache: everything can be
 //! rebuilt from the meeting folders.
 //!
-//! Only the desktop app (or CLI) writes and migrates the index; the MCP server
-//! opens it read-only.
+//! Only the desktop app (or CLI) creates and migrates the index. The MCP
+//! server reads it, and re-indexes the meetings whose tags it changed through
+//! [`open_for_update`], which never migrates.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -131,6 +132,26 @@ pub fn open_read_only(path: &Path) -> Result<Connection> {
     )?;
     configure(&conn)?;
     conn.pragma_update(None, "query_only", "ON")?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version != SCHEMA_VERSION {
+        return Err(IndexError::Schema {
+            found: version,
+            expected: SCHEMA_VERSION,
+        });
+    }
+    Ok(conn)
+}
+
+/// Opens an existing index of this schema for writing, without creating or
+/// migrating it (the MCP server, after it changed a meeting's tags). Fails
+/// when there is no index or it has another schema: the app builds it at its
+/// next launch.
+pub fn open_for_update(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    configure(&conn)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version != SCHEMA_VERSION {
         return Err(IndexError::Schema {
@@ -763,6 +784,32 @@ mod tests {
         assert_eq!(list_tags(&conn).unwrap()[2].meetings, 1);
         remove_meeting(&conn, &Meeting::load(&a).unwrap().id).unwrap();
         assert!(tagged_dirs(&conn, "Acme").unwrap().is_empty());
+    }
+
+    #[test]
+    fn updates_only_an_index_of_this_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.db");
+        assert!(open_for_update(&path).is_err(), "never creates an index");
+        assert!(!path.exists());
+
+        let lib = tmp.path().join("lib");
+        let dir = make_meeting(&lib, "A", &["one"]);
+        drop(open(&path).unwrap());
+        let mut conn = open_for_update(&path).unwrap();
+        index_meeting(&mut conn, &dir).unwrap();
+        assert_eq!(
+            list_meetings(&conn, &ListFilter::default()).unwrap().len(),
+            1
+        );
+
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION - 1)
+            .unwrap();
+        drop(conn);
+        assert!(matches!(
+            open_for_update(&path),
+            Err(IndexError::Schema { .. })
+        ));
     }
 
     #[test]

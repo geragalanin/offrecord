@@ -237,6 +237,17 @@ impl Ffmpeg {
                 program: "ffmpeg".into(),
                 source,
             })?;
+        // Read stderr meanwhile: ffmpeg stops once the pipe is full (a
+        // damaged stream prints an error per block it can't decode).
+        let reader = child.stderr.take().map(|mut e| {
+            std::thread::spawn(move || {
+                use std::io::Read as _;
+                let mut text = String::new();
+                let _ = e.read_to_string(&mut text);
+                text
+            })
+        });
+        let stderr = move || reader.and_then(|r| r.join().ok()).unwrap_or_default();
         let started = std::time::Instant::now();
         let status = loop {
             let polled = child.try_wait().map_err(|source| FfmpegError::Spawn {
@@ -249,6 +260,7 @@ impl Ffmpeg {
             if started.elapsed() > limit {
                 let _ = child.kill();
                 let _ = child.wait();
+                drop(stderr());
                 return Err(FfmpegError::TimedOut {
                     program: "ffmpeg".into(),
                     secs: limit.as_secs(),
@@ -256,12 +268,8 @@ impl Ffmpeg {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
+        let stderr = stderr();
         if !status.success() {
-            let mut stderr = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                use std::io::Read as _;
-                let _ = e.read_to_string(&mut stderr);
-            }
             return Err(FfmpegError::Failed {
                 program: "ffmpeg".into(),
                 stderr: tail(&stderr, 2000),
@@ -421,6 +429,38 @@ fn parse_probe(json: &str) -> Result<ProbeInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_with_a_lot_of_error_output_does_not_stall() {
+        let Ok(ff) = Ffmpeg::locate() else {
+            return;
+        };
+        // `showinfo` logs every frame: about 180 KB, far more than a pipe holds.
+        let r = ff.run_within(
+            [
+                "-v",
+                "info",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=20:rate=25",
+                "-vf",
+                "showinfo",
+                "-f",
+                "null",
+                "-",
+            ],
+            std::time::Duration::from_secs(20),
+        );
+        assert!(r.is_ok(), "{r:?}");
+        let r = ff.run_within(
+            ["-i", "/nonexistent.mp4"],
+            std::time::Duration::from_secs(20),
+        );
+        assert!(
+            matches!(r, Err(FfmpegError::Failed { ref stderr, .. }) if stderr.contains("nonexistent"))
+        );
+    }
 
     #[test]
     fn parses_encoder_list() {

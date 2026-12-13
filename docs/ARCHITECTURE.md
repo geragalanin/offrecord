@@ -406,7 +406,9 @@ it, and so does its name. Keeping the original id on the line instead of
 the list of moved lines in `meeting.json` keeps the transcript readable on
 its own, and a merge chain (s3 into s2, then s2 into s1) undoes in either
 order. Lines without a speaker merged into someone are not recorded and
-can't be separated.
+can't be separated. A separated pair is remembered (`kept_apart`), so
+reading names from the video again doesn't merge it back; merging the two
+by hand forgets it.
 
 Transcribing again replaces the transcript and clears the merges. Names the
 user typed for s1, s2… stay and go to whoever gets those ids in the new one
@@ -446,7 +448,9 @@ on by default; **Name from video** in the Speakers block runs it again).
    never told which voice a frame belongs to: per frame it reports the
    name marked as talking (empty when unsure, never guessed from a face or
    read from a shared screen), whether that is the person recording ("You"),
-   and every name it can read.
+   and every name it can read. A name marked as talking that is not among
+   the names read in the same frame counts as a guess and is dropped: a
+   model that can't see images, but doesn't refuse them, may answer anyway.
 4. **Tally**, in code: a speaker's name needs a majority of the frames that
    named anyone, and two agreeing frames when two or more were taken, so
    one misread frame doesn't name anyone. Telling the model which frames
@@ -480,8 +484,11 @@ each, none where nothing changed). A meeting named from its page instead
 gets no new notes on its own: the notes tab says the names are newer than
 the notes, with a link to write them again. Names typed in those older
 meetings carry no `named_by` mark, so a name without one counts as typed
-unless it is an automatic one ("Speaker 2", "Room 2", "Others", "Me", or a
-participant's name from the call page), and stays.
+unless it is an automatic one ("Speaker 2", "Room 2", "Others", "Me", the
+user's name from the call page, or the other participant's when the page
+listed only one), and stays: a participant picked from the rename dialog's
+list counts as typed. A name the video reads that a speaker already has is
+not a change, so it doesn't rewrite the notes.
 
 The answers are kept in `raw/names-video.json`, the request is counted in
 usage (`speaker_names`, with notes in the totals). Naming that fails leaves

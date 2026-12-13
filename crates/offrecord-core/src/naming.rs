@@ -379,10 +379,13 @@ pub fn plan(
         let keeper = ids[0];
         let mut kept = vec![keeper];
         for id in &ids[1..] {
-            if kept
-                .iter()
-                .any(|k| shared_ms(transcript, k, id) >= MAX_SHARED_MS)
-            {
+            if kept.iter().any(|k| {
+                shared_ms(transcript, k, id) >= MAX_SHARED_MS
+                    || meeting
+                        .kept_apart
+                        .iter()
+                        .any(|pair| speakers::is_pair(pair, k, id))
+            }) {
                 continue;
             }
             out.merges.push((id.to_string(), keeper.to_string()));
@@ -451,6 +454,10 @@ pub fn apply(meeting: &mut Meeting, transcript: &mut Transcript, plan: &Plan) ->
             .speakers
             .entry(id.clone())
             .or_insert_with(|| crate::meeting::Speaker::new(id.clone(), false));
+        if name_key(&s.name) == name_key(name) {
+            // Already so (the one participant the call page listed).
+            continue;
+        }
         s.name = name.clone();
         s.named_by = Some(ChosenBy::Video);
         named += 1;
@@ -504,7 +511,8 @@ screen.\n\
 their own tile, labeled \"You\" or the same in another language. Put their name in `speaker` \
 only if the tile shows it.\n\
 - `names`: every participant name you can read on tiles or in a participant list, exactly as \
-shown and without additions; not \"You\". Empty when there are none.\n\
+shown and without additions (the `speaker` name too); not \"You\". Empty when there are \
+none.\n\
 Answer for every frame, in order."
         .to_string()
 }
@@ -586,7 +594,15 @@ fn sightings_from(value: serde_json::Value, frames: usize) -> Result<Vec<Sightin
             .ok()
             .and_then(|i| out.get_mut(i))
         {
-            *slot = a.sighting;
+            let mut seen = a.sighting;
+            // A name marked as talking can be read in the frame. One that
+            // is not among the frame's names was guessed: a model that
+            // can't see the image may answer anyway.
+            let key = name_key(&seen.speaker);
+            if !key.is_empty() && !seen.names.iter().any(|n| name_key(n) == key) {
+                seen.speaker.clear();
+            }
+            *slot = seen;
         }
     }
     Ok(out)
@@ -641,6 +657,18 @@ pub fn video_path(dir: &Path, meeting: &Meeting) -> Option<PathBuf> {
         .filter(|p| p.is_file())
 }
 
+/// Participant names attribution gives speakers by itself: the user's, and
+/// the other person's when the call page listed only one.
+fn attributed_names(participants: &[Participant]) -> impl Iterator<Item = &str> {
+    let others: Vec<&Participant> = participants.iter().filter(|p| !p.is_self).collect();
+    let only_other = (others.len() == 1).then(|| others[0].name.trim());
+    participants
+        .iter()
+        .filter(|p| p.is_self)
+        .map(|p| p.name.trim())
+        .chain(only_other)
+}
+
 /// A transcribed video meeting whose speakers were never named from the
 /// video (older meetings, or naming that failed or was off).
 pub fn wants_names(dir: &Path, meeting: &Meeting) -> bool {
@@ -655,7 +683,9 @@ pub fn wants_names(dir: &Path, meeting: &Meeting) -> bool {
 /// Whether the user typed a speaker's name: such a name is never replaced
 /// by one read from the video. Names typed before Offrecord marked them
 /// carry no mark; one that is not an automatic name ("Speaker 2", "Room 2",
-/// "Others", "Me", or a participant's name from the call page) was typed.
+/// "Others", "Me", the user's name from the call page, or the other
+/// participant's when the page listed only one) was typed: picking a
+/// participant's name for a speaker counts as typing it.
 pub fn typed_by_user(speaker: &Speaker, participants: &[Participant]) -> bool {
     match speaker.named_by {
         Some(ChosenBy::User) => true,
@@ -670,7 +700,7 @@ pub fn typed_by_user(speaker: &Speaker, participants: &[Participant]) -> bool {
                 || matches!(name, "Me" | "Others")
                 || numbered("Speaker ")
                 || numbered("Room ")
-                || participants.iter().any(|p| p.name.trim() == name))
+                || attributed_names(participants).any(|n| n == name))
         }
     }
 }
@@ -1111,6 +1141,35 @@ mod tests {
     }
 
     #[test]
+    fn speakers_the_user_separated_stay_apart() {
+        let mut m = meeting(&[]);
+        m.kept_apart = vec![["s3".into(), "s1".into()]];
+        let t = transcript(vec![seg(0.0, 30.0, "s1"), seg(400.0, 410.0, "s3")]);
+        let verdicts = BTreeMap::from([
+            ("s1".to_string(), verdict("Anna")),
+            ("s3".to_string(), verdict("Anna")),
+        ]);
+        let p = plan(&m, &t, &verdicts);
+        assert!(p.merges.is_empty());
+        assert_eq!(p.names, [("s1".to_string(), "Anna".to_string())]);
+    }
+
+    #[test]
+    fn a_name_already_given_does_not_count_as_a_change() {
+        let mut m = meeting(&[("s1", "Anna Petrova"), ("s2", "Speaker 2")]);
+        let mut t = transcript(vec![seg(0.0, 10.0, "s1"), seg(10.0, 20.0, "s2")]);
+        let p = Plan {
+            names: vec![
+                ("s1".into(), "anna petrova".into()),
+                ("s2".into(), "Boris".into()),
+            ],
+            ..Plan::default()
+        };
+        assert_eq!(apply(&mut m, &mut t, &p), (1, 0));
+        assert_eq!(m.speakers["s1"].named_by, None);
+    }
+
+    #[test]
     fn people_talking_at_once_are_not_merged() {
         let m = meeting(&[]);
         let t = transcript(vec![seg(0.0, 30.0, "s1"), seg(10.0, 20.0, "s2")]);
@@ -1171,6 +1230,16 @@ mod tests {
         for by_hand in ["Boris", "Speaker", "Speaker two", "Room 2b"] {
             assert!(typed(by_hand), "{by_hand}");
         }
+        // With several others listed, a participant's name was picked by hand.
+        let several = [
+            participants[0].clone(),
+            crate::meeting::Participant {
+                name: "Boris".into(),
+                id: None,
+                is_self: false,
+            },
+        ];
+        assert!(typed_by_user(&Speaker::new("Boris", false), &several));
         let mut read = Speaker::new("Boris", false);
         read.named_by = Some(ChosenBy::Video);
         assert!(!typed_by_user(&read, &participants));
@@ -1224,14 +1293,17 @@ mod tests {
     #[test]
     fn answers_are_matched_to_frames_by_number() {
         let value = json!({"frames": [
-            {"frame": 2, "speaker": "Anna", "is_self": false, "names": ["Anna", "Boris"]},
+            {"frame": 2, "speaker": "Anna", "is_self": false, "names": ["anna", "Boris"]},
+            {"frame": 3, "speaker": "John Smith", "is_self": false, "names": ["Boris"]},
             {"frame": 9, "speaker": "Nobody", "is_self": false, "names": []},
             {"frame": 0, "speaker": "Zero", "is_self": false, "names": []}
         ]});
         let s = sightings_from(value, 3).unwrap();
         assert_eq!(s[0], Sighting::default());
         assert_eq!(s[1].speaker, "Anna");
-        assert_eq!(s[2], Sighting::default());
+        // Not readable in its own frame: a guess.
+        assert_eq!(s[2].speaker, "");
+        assert_eq!(s[2].names, ["Boris"]);
         assert!(sightings_from(json!({"nope": 1}), 1).is_err());
     }
 

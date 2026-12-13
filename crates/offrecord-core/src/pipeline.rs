@@ -443,6 +443,7 @@ async fn run_transcription(
         .speakers
         .retain(|_, s| s.named_by != Some(ChosenBy::Video));
     latest.merges.clear();
+    latest.kept_apart.clear();
     latest.stages.speakers = Stage::default();
     latest.naming = None;
     for (id, speaker) in speakers {

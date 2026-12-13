@@ -320,6 +320,9 @@ function NameFromVideo({
       </span>
     );
   }
+  if (detail.naming_queued) {
+    return <span className="text-[12px] text-fg-muted">Waiting to read names from the video</span>;
+  }
   return (
     <button
       type="button"
@@ -509,12 +512,10 @@ function NotesPanel({
     meeting.summary?.template ?? info.config.summary.template,
   );
   const [error, setError] = useState<string | null>(null);
-  // Busy after transcription: notes are next, once names are read from the video.
+  // Busy after transcription with no names to read: notes are queued.
   const running =
     stage.status === "running" ||
-    (detail.busy &&
-      meeting.stages.transcribe.status === "done" &&
-      meeting.stages.speakers?.status !== "running");
+    (detail.busy && meeting.stages.transcribe.status === "done" && !detail.naming_queued);
   const hasTranscript = !!detail.transcript;
   // The notes still use the automatic names ("Speaker 2").
   const namesNewer =

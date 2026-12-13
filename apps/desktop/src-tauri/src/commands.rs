@@ -504,6 +504,8 @@ pub struct MeetingDetail {
     notes: Option<Notes>,
     summary_markdown: Option<String>,
     busy: bool,
+    /// The job queued or running is reading names from the video.
+    naming_queued: bool,
     estimated_cost_usd: Option<f64>,
     stt_provider: Option<String>,
 }
@@ -534,6 +536,7 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         notes: fsutil::read_json(&dir.join(NOTES_JSON)).ok(),
         summary_markdown: std::fs::read_to_string(dir.join(SUMMARY_MD)).ok(),
         busy: state.busy.lock().expect("lock").contains(&id),
+        naming_queued: state.naming_queued.lock().expect("lock").contains(&id),
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
             (Some(s), Some(d)) => pipeline::estimate_stt_cost(s.provider.id, d, strategy),
             _ => None,
@@ -659,8 +662,9 @@ pub struct NamingBacklog {
     with_notes: usize,
 }
 
-/// Transcribed video meetings to name, with whether each has notes.
-fn meetings_to_name(state: &AppState) -> CmdResult<Vec<(String, PathBuf, bool)>> {
+/// Transcribed video meetings to name, from the index alone (asked on every
+/// library change while Settings is open), with whether each has notes.
+fn meetings_to_name(state: &AppState) -> CmdResult<Vec<index::MeetingRow>> {
     let rows = {
         let conn = state.index.lock().expect("index lock");
         index::list_meetings(&conn, &ListFilter::default()).map_err(err)?
@@ -674,20 +678,15 @@ fn meetings_to_name(state: &AppState) -> CmdResult<Vec<(String, PathBuf, bool)>>
                 && matches!(r.speakers.as_str(), "pending" | "failed")
                 && !busy.contains(&r.id)
         })
-        .filter_map(|r| {
-            let dir = PathBuf::from(&r.dir);
-            let m = Meeting::load(&dir).ok()?;
-            naming::wants_names(&dir, &m).then_some((r.id, dir, r.has_summary))
-        })
         .collect())
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 pub fn naming_backlog(state: State<'_, AppState>) -> CmdResult<NamingBacklog> {
     let list = meetings_to_name(&state)?;
     Ok(NamingBacklog {
         meetings: list.len(),
-        with_notes: list.iter().filter(|(_, _, notes)| *notes).count(),
+        with_notes: list.iter().filter(|r| r.has_summary).count(),
     })
 }
 
@@ -698,7 +697,13 @@ pub fn naming_backlog(state: State<'_, AppState>) -> CmdResult<NamingBacklog> {
 pub fn name_speakers_in_library(app: AppHandle, rewrite_notes: bool) -> CmdResult<usize> {
     let state = app.state::<AppState>();
     let mut queued = 0;
-    for (id, dir, has_notes) in meetings_to_name(&state)? {
+    for r in meetings_to_name(&state)? {
+        // The files decide: the video may be gone (Keep audio only).
+        let dir = PathBuf::from(&r.dir);
+        if !Meeting::load(&dir).is_ok_and(|m| naming::wants_names(&dir, &m)) {
+            continue;
+        }
+        let (id, has_notes) = (r.id, r.has_summary);
         let notes = if rewrite_notes && has_notes {
             NotesAfter::IfNamesChanged
         } else {

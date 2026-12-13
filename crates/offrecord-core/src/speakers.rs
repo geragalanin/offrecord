@@ -30,6 +30,8 @@ pub fn merge(
     let Some(from) = from.filter(|_| moved > 0) else {
         return moved;
     };
+    // The user changed their mind about a pair they separated.
+    meeting.kept_apart.retain(|pair| !is_pair(pair, from, into));
     let gone = meeting.speakers.remove(from);
     if let Some(gone) = &gone {
         let kept = meeting
@@ -56,6 +58,15 @@ pub fn separate(meeting: &mut Meeting, transcript: &mut Transcript, from: &str) 
         return false;
     };
     let undone = meeting.merges.remove(i);
+    if !meeting
+        .kept_apart
+        .iter()
+        .any(|pair| is_pair(pair, from, &undone.into))
+    {
+        meeting
+            .kept_apart
+            .push([from.to_string(), undone.into.clone()]);
+    }
     // `from` with everyone merged into it, directly or not.
     let mut ids: BTreeSet<&str> = BTreeSet::from([from]);
     loop {
@@ -84,6 +95,11 @@ pub fn separate(meeting: &mut Meeting, transcript: &mut Transcript, from: &str) 
         meeting.speakers.insert(from.to_string(), speaker);
     }
     true
+}
+
+/// Whether `pair` is `a` and `b`, in either order.
+pub fn is_pair(pair: &[String; 2], a: &str, b: &str) -> bool {
+    (pair[0] == a && pair[1] == b) || (pair[0] == b && pair[1] == a)
 }
 
 /// The speaker whose lines `id`'s are now: `id`, or whoever it was merged
@@ -158,8 +174,14 @@ mod tests {
         assert_eq!(who(&t), ["s1", "s2", "s3", "s1", "s3"]);
         assert_eq!(m.speakers["s3"].name, "Speaker 3");
         assert!(m.merges.is_empty());
+        assert_eq!(m.kept_apart, [["s3".to_string(), "s1".to_string()]]);
+        // Merging them again by hand: the user changed their mind.
+        merge(&mut m, &mut t, Some("s1"), "s3", ChosenBy::User);
+        assert!(m.kept_apart.is_empty());
+        assert!(separate(&mut m, &mut t, "s1"));
         assert!(t.segments.iter().all(|s| s.original_speaker.is_none()));
         assert!(!separate(&mut m, &mut t, "s3"));
+        assert!(!separate(&mut m, &mut t, "s1"));
     }
 
     #[test]

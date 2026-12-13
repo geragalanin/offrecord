@@ -294,6 +294,8 @@ export interface MeetingDetail {
   notes: Notes | null;
   summary_markdown: string | null;
   busy: boolean;
+  /** The job queued or running is reading names from the video. */
+  naming_queued: boolean;
   estimated_cost_usd: number | null;
   stt_provider: string | null;
 }

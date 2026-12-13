@@ -90,6 +90,9 @@ pub fn enqueue(state: &AppState, job: Job) -> bool {
         if !busy.insert(id.clone()) {
             return false;
         }
+        if matches!(job, Job::NameSpeakers { .. }) {
+            state.naming_queued.lock().expect("lock").insert(id.clone());
+        }
     }
     state.jobs.send(job).is_ok()
 }
@@ -211,6 +214,7 @@ async fn run(app: &AppHandle, job: Job) {
             if let Err(e) = result {
                 tracing::warn!(meeting = %id, "naming speakers from the video failed: {e}");
             }
+            state.naming_queued.lock().expect("lock").remove(&id);
             state.busy.lock().expect("lock").remove(&id);
             state.reindex(&dir);
             notify(app, Some(id.clone()));

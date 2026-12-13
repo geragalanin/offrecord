@@ -258,6 +258,10 @@ pub struct Meeting {
     /// clears them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merges: Vec<SpeakerMerge>,
+    /// Speaker pairs the user separated: the video never merges them again.
+    /// A new transcript clears them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_apart: Vec<[String; 2]>,
     #[serde(default)]
     pub stages: Stages,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,6 +302,7 @@ impl Meeting {
             participants: Vec::new(),
             speakers: BTreeMap::new(),
             merges: Vec::new(),
+            kept_apart: Vec::new(),
             stages: Stages::default(),
             recording: None,
             import: None,

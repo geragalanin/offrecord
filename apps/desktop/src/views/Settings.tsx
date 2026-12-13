@@ -27,6 +27,7 @@ import {
   Switch,
   Textarea,
 } from "../components/ui";
+import { mcpConfig, setupPrompt } from "../lib/agents";
 import {
   type AgentClient,
   type AgentClientId,
@@ -770,23 +771,6 @@ function Extension({ info }: { info: AppInfo }) {
 
 // ---------- agents ----------
 
-function Snippet({ title, hint, code }: { title: string; hint?: string; code: string }) {
-  return (
-    <div className="mb-4">
-      <div className="mb-1.5 flex items-center justify-between gap-4">
-        <div>
-          <div className="text-[13px] font-medium">{title}</div>
-          {hint ? <div className="mt-0.5 text-[12px] text-fg-muted">{hint}</div> : null}
-        </div>
-        <CopyButton text={code} />
-      </div>
-      <pre className="selectable overflow-x-auto rounded-lg border border-border bg-subtle p-3 font-mono text-[12px] leading-relaxed">
-        {code}
-      </pre>
-    </div>
-  );
-}
-
 /** What to do next in each app: before connecting, and once connected. */
 const AGENT_HINTS: Record<AgentClientId, { idle: string; connected: string }> = {
   // Without the extension, through Claude's settings file.
@@ -957,6 +941,29 @@ function Steps({ steps, other }: { steps: ReactNode[]; other: ReactNode }) {
   );
 }
 
+/** Opens and closes the steps under a row. */
+function StepsToggle({
+  open,
+  onToggle,
+  children,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="mt-1 inline-flex items-center gap-1 text-[12px] text-fg-subtle hover:text-fg"
+      aria-expanded={open}
+      onClick={onToggle}
+    >
+      {children}
+      <ChevronDown className={clsx("h-3.5 w-3.5", open && "rotate-180")} />
+    </button>
+  );
+}
+
 const CONNECT_FAILED = "Couldn't connect automatically.";
 
 function AgentRow({
@@ -1091,19 +1098,13 @@ function AgentRow({
             </code>
           ) : null}
           {client.can_connect && unreadable == null ? (
-            <button
-              type="button"
-              className="mt-1 inline-flex items-center gap-1 text-[12px] text-fg-subtle hover:text-fg"
-              aria-expanded={manual}
-              onClick={() => setManual(!manual)}
-            >
+            <StepsToggle open={manual} onToggle={() => setManual(!manual)}>
               {connected
                 ? "Not showing up? Set it up by hand"
                 : waiting
                   ? "Nothing opened? Set it up by hand"
                   : "Set it up by hand"}
-              <ChevronDown className={clsx("h-3.5 w-3.5", manual && "rotate-180")} />
-            </button>
+            </StepsToggle>
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -1164,6 +1165,49 @@ function AgentRow({
   );
 }
 
+/**
+ * Any app without a row of its own. We don't know where it keeps MCP servers,
+ * but its agent does, so the main way is a prompt that asks it to.
+ */
+function OtherApps({ path }: { path: string }) {
+  const [manual, setManual] = useState(false);
+  return (
+    <div className="border-b border-border py-4 last:border-b-0">
+      <div className="flex items-start justify-between gap-8">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium">Other apps</div>
+          <div className="mt-0.5 text-[12px] text-fg-muted">
+            Paste the copied prompt into the app's chat. Its agent sets up Offrecord for you.
+          </div>
+          <StepsToggle open={manual} onToggle={() => setManual(!manual)}>
+            Set it up by hand
+          </StepsToggle>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <CopyButton text={setupPrompt(path)} label="Copy prompt" />
+        </div>
+      </div>
+      {manual ? (
+        <Steps
+          steps={[
+            <>
+              Add this to the app's MCP settings, then restart the app:
+              <CodeBlock code={mcpConfig(path, 2)} />
+            </>,
+          ]}
+          other={
+            <>
+              If the app has a form instead, enter the name <code>offrecord</code>, choose STDIO and
+              paste this as the command:
+              <CodeBlock code={path} />
+            </>
+          }
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function Agents({ info }: { info: AppInfo }) {
   const path = info.mcp_path ?? "~/Library/Application Support/Offrecord/bin/offrecord-mcp";
   const queryClient = useQueryClient();
@@ -1201,12 +1245,8 @@ function Agents({ info }: { info: AppInfo }) {
             onRefresh={refetch}
           />
         ))}
+        <OtherApps path={path} />
       </div>
-      <Snippet
-        title="Other apps"
-        hint="Most apps take this in their MCP settings. Restart the app after adding it."
-        code={JSON.stringify({ mcpServers: { offrecord: { command: path } } }, null, 2)}
-      />
       <p className="text-[13px] text-fg-muted">
         Tools: list_recordings, search_transcripts, get_recording, get_transcript,
         get_recording_files.

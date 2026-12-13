@@ -736,6 +736,15 @@ app's Code tab. Every row shows whether the app lists the server with the
 current path ("Update" when it points at another copy), re-read when the
 window gets focus so a command run in Terminal shows up.
 
+**Any other app** gets a prompt (`setupPrompt` in `src/lib/agents.ts`): the
+server's data and the task to add it. Each app keeps MCP servers in its own
+place and format, and they change; its agent knows them or can look them up,
+while a list of ours would go stale. The prompt says that the server is
+already installed, so the agent doesn't look for a package with this name and
+run someone else's code, and to add it for all projects, because many command
+line tools add it to the current folder only. The settings to paste by hand
+are under "Set it up by hand", closed like in the other rows.
+
 ## UI
 
 - Flat: no shadows, gradients or 3D; 1px borders and surface colors separate areas.

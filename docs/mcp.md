@@ -27,6 +27,7 @@ Open **Agents (MCP)** in the app's sidebar:
 | Claude Code | Click **Copy command** and run it in Terminal. It works in every project and in the Claude app's Code tab. |
 | ChatGPT and Codex | Click **Connect**; restart the ChatGPT app or Codex if it's open. The ChatGPT desktop app, the Codex CLI and the IDE extension share one config. |
 | Cursor | Click **Connect**; restart Cursor if it's open. |
+| Other apps | Click **Copy prompt** and paste it into the app's chat. Its agent finds where the app keeps MCP servers, adds Offrecord there and tells you how to check it. |
 
 For Claude Desktop, **Connect** opens an extension that starts the server
 installed with Offrecord, so it stays up to date. Remove it or switch it off
@@ -47,7 +48,8 @@ If Offrecord can't connect an app (the app isn't found, or its config file
 can't be read or changed), the row says why and shows the steps to do it by
 hand; Offrecord leaves the file alone, and **Show file** opens it. **Set it up
 by hand** shows the same steps at any time, for example when a connected app
-doesn't show Offrecord.
+doesn't show Offrecord. Under **Other apps** it has the settings to paste
+yourself, for an app whose agent can't change them.
 
 The desktop app installs the server to
 `~/Library/Application Support/Offrecord/bin/offrecord-mcp` (macOS),

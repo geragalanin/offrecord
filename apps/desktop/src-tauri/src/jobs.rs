@@ -1,5 +1,6 @@
-//! Background work: finalize recordings, transcribe, write notes. Jobs run
-//! one at a time; every finished step notifies the UI.
+//! Background work: finalize recordings, transcribe, name speakers from the
+//! video, write notes. Jobs run one at a time; every finished step notifies
+//! the UI.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,11 +9,12 @@ use offrecord_core::config::Config;
 use offrecord_core::finalize::finalize_session;
 use offrecord_core::index;
 use offrecord_core::meeting::{Meeting, Stage, StageStatus};
+use offrecord_core::naming::{self, name_speakers};
 use offrecord_core::notes::summarize_meeting;
-use offrecord_core::paths;
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::staging::{SessionState, StagedSession, list_sessions};
 use offrecord_core::usage;
+use offrecord_core::{paths, providers, secrets};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
@@ -24,6 +26,13 @@ pub enum Job {
     Transcribe {
         id: String,
         dir: PathBuf,
+    },
+    /// Names speakers from the video; notes follow when `then_summarize`
+    /// (they use the names).
+    NameSpeakers {
+        id: String,
+        dir: PathBuf,
+        then_summarize: bool,
     },
     Summarize {
         id: String,
@@ -64,7 +73,9 @@ fn mark_running(
 
 /// Queues a job unless the meeting already has one.
 pub fn enqueue(state: &AppState, job: Job) -> bool {
-    if let Job::Transcribe { id, .. } | Job::Summarize { id, .. } = &job {
+    if let Job::Transcribe { id, .. } | Job::NameSpeakers { id, .. } | Job::Summarize { id, .. } =
+        &job
+    {
         let mut busy = state.busy.lock().expect("busy lock");
         if !busy.insert(id.clone()) {
             return false;
@@ -138,18 +149,71 @@ async fn run(app: &AppHandle, job: Job) {
                 }
             });
             match result {
-                Ok(()) if config.auto_summarize && within_budget(&config) => {
-                    enqueue(
-                        &state,
-                        Job::Summarize {
-                            id,
-                            dir,
-                            template: None,
-                        },
-                    );
+                Ok(()) => {
+                    let notes = config.auto_summarize && within_budget(&config);
+                    if names_from_video(&config, &dir) {
+                        enqueue(
+                            &state,
+                            Job::NameSpeakers {
+                                id,
+                                dir,
+                                then_summarize: notes,
+                            },
+                        );
+                    } else if notes {
+                        enqueue(
+                            &state,
+                            Job::Summarize {
+                                id,
+                                dir,
+                                template: None,
+                            },
+                        );
+                    }
                 }
-                Ok(()) => {}
                 Err(e) => tracing::warn!(meeting = %id, "transcription failed: {e}"),
+            }
+        }
+        Job::NameSpeakers {
+            id,
+            dir,
+            then_summarize,
+        } => {
+            mark_running(app, &state, &id, &dir, |m| &mut m.stages.speakers);
+            let config = state.config();
+            let (result, records) = match state.ffmpeg() {
+                Ok(ff) => {
+                    let (r, records) = name_speakers(&dir, &config, ff).await;
+                    (r.map_err(|e| e.to_string()), records)
+                }
+                Err(e) => {
+                    if let Ok(mut m) = Meeting::load(&dir) {
+                        m.stages.speakers.set(StageStatus::Failed, Some(e.clone()));
+                        let _ = m.save(&dir);
+                    }
+                    (Err(e), Vec::new())
+                }
+            };
+            if let Err(e) = usage::append(&records) {
+                tracing::warn!("usage log: {e}");
+            }
+            if let Err(e) = result {
+                tracing::warn!(meeting = %id, "naming speakers from the video failed: {e}");
+            }
+            state.busy.lock().expect("lock").remove(&id);
+            state.reindex(&dir);
+            notify(app, Some(id.clone()));
+            // Notes follow either way: without names from the video they
+            // use the automatic ones.
+            if then_summarize {
+                enqueue(
+                    &state,
+                    Job::Summarize {
+                        id,
+                        dir,
+                        template: None,
+                    },
+                );
             }
         }
         Job::Summarize { id, dir, template } => {
@@ -281,6 +345,17 @@ pub fn resume_interrupted(state: &AppState) {
                     dir,
                 },
             );
+        } else if m.stages.speakers.status == StageStatus::Running {
+            let then_summarize =
+                m.stages.summarize.status == StageStatus::Pending && state.config().auto_summarize;
+            enqueue(
+                state,
+                Job::NameSpeakers {
+                    id: m.id.clone(),
+                    dir,
+                    then_summarize,
+                },
+            );
         } else if m.stages.summarize.status == StageStatus::Running {
             enqueue(
                 state,
@@ -292,6 +367,16 @@ pub fn resume_interrupted(state: &AppState) {
             );
         }
     }
+}
+
+/// Whether a newly transcribed meeting gets its speakers named from the
+/// video: it has one, the user wants it, a notes provider is set up, and
+/// the budget allows.
+fn names_from_video(config: &Config, dir: &Path) -> bool {
+    config.name_speakers_from_video
+        && Meeting::load(dir).is_ok_and(|m| naming::video_path(dir, &m).is_some())
+        && providers::llm_candidates(config, &secrets::has_api_key).is_ok()
+        && within_budget(config)
 }
 
 /// Automatic processing pauses once this month's spend reaches the budget

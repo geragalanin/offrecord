@@ -29,6 +29,8 @@ pub enum FfmpegError {
     Failed { program: String, stderr: String },
     #[error("could not parse ffprobe output: {0}")]
     Parse(String),
+    #[error("{program} took longer than {secs} s")]
+    TimedOut { program: String, secs: u64 },
 }
 
 pub type Result<T> = std::result::Result<T, FfmpegError>;
@@ -211,6 +213,58 @@ impl Ffmpeg {
             return Err(FfmpegError::Failed {
                 program: "ffmpeg".into(),
                 stderr: tail(&String::from_utf8_lossy(&output.stderr), 2000),
+            });
+        }
+        Ok(())
+    }
+
+    /// Like [`Ffmpeg::run`], but stops ffmpeg after `limit`: reading one
+    /// frame should take a moment, but a video with few keyframes makes
+    /// ffmpeg decode from far before the point it seeks to.
+    pub fn run_within<I, S>(&self, args: I, limit: std::time::Duration) -> Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut child = command(&self.ffmpeg)
+            .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|source| FfmpegError::Spawn {
+                program: "ffmpeg".into(),
+                source,
+            })?;
+        let started = std::time::Instant::now();
+        let status = loop {
+            let polled = child.try_wait().map_err(|source| FfmpegError::Spawn {
+                program: "ffmpeg".into(),
+                source,
+            })?;
+            if let Some(status) = polled {
+                break status;
+            }
+            if started.elapsed() > limit {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(FfmpegError::TimedOut {
+                    program: "ffmpeg".into(),
+                    secs: limit.as_secs(),
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        if !status.success() {
+            let mut stderr = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                use std::io::Read as _;
+                let _ = e.read_to_string(&mut stderr);
+            }
+            return Err(FfmpegError::Failed {
+                program: "ffmpeg".into(),
+                stderr: tail(&stderr, 2000),
             });
         }
         Ok(())

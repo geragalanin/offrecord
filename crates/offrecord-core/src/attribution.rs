@@ -146,7 +146,7 @@ pub fn attribute(
             // Several voices on the user's microphone: people in the same room.
             (format!("Room {}", i + 1), false)
         };
-        out.insert(id.clone(), Speaker { name, is_me });
+        out.insert(id.clone(), Speaker::new(name, is_me));
     }
 
     let remote_ids: Vec<&String> = order.iter().filter(|id| !me_ids.contains(id)).collect();
@@ -158,7 +158,7 @@ pub fn attribute(
             None if id.as_str() == REMOTE => "Others".to_string(),
             None => format!("Speaker {}", n + 1),
         };
-        out.insert((*id).clone(), Speaker { name, is_me: false });
+        out.insert((*id).clone(), Speaker::new(name, false));
     }
     out
 }
@@ -173,6 +173,7 @@ mod tests {
             start_ms: start,
             end_ms: end,
             speaker: Some(speaker.into()),
+            original_speaker: None,
             text: "x".into(),
             words: vec![],
         }

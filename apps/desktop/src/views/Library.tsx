@@ -62,6 +62,7 @@ export async function pickAndImport(onError: (msg: string) => void) {
 /** What Offrecord is doing with a meeting right now, shown over its picture. */
 function working(m: MeetingCard): string | null {
   if (m.transcribe === "running") return "Transcribing…";
+  if (m.speakers === "running") return "Naming speakers…";
   if (m.summarize === "running") return "Writing notes…";
   return null;
 }

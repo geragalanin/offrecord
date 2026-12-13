@@ -1,0 +1,1200 @@
+//! Names speakers from the video of a meeting.
+//!
+//! Call apps mark who is talking: a colored outline around their tile, a
+//! speaking indicator next to their name, or the main tile of a layout that
+//! follows whoever talks. A frame taken while one voice talks alone shows
+//! that voice's name. A few such frames per speaker go, in one request, to
+//! the notes provider (a model that sees images), which reads in each frame
+//! the name marked as talking. It is never told which voice a frame belongs
+//! to: the answers are tallied per speaker here, so a voice is named only
+//! when its frames agree, and a frame the model misread is outvoted.
+//!
+//! Two speakers whose frames show the same person are one person the
+//! transcript split in two (a long recording is transcribed in parts, and
+//! someone silent where two parts meet gets a new id; diarizers split
+//! voices too). They are merged, marked as merged from the video, and can
+//! be separated again ([`crate::speakers`]).
+//!
+//! Left alone: the user's own voice (found by the microphone, see
+//! [`crate::attribution`]), names the user typed, and the mixed "everyone
+//! else" track of an undiarized transcript.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::attribution::REMOTE;
+use crate::config::Config;
+use crate::ffmpeg::{Ffmpeg, FfmpegError};
+use crate::llm::{Image, JsonRequest, LlmClient, LlmError};
+use crate::meeting::{ChosenBy, FailedAttempt, MediaKind, Meeting, ProviderInfo, StageStatus};
+use crate::pricing::{self, TokenUsage};
+use crate::providers::{ResolveError, llm_candidates};
+use crate::transcript::{self, Segment, Transcript, format_timestamp};
+use crate::usage::{UsageKind, UsageRecord};
+use crate::{fsutil, secrets, speakers};
+
+/// The model's answers, with the moments they were asked about.
+pub const RAW_FILE: &str = "raw/names-video.json";
+
+/// A voice must talk alone this long for a frame to be taken.
+const MIN_SOLO_MS: u64 = 2_500;
+/// Apps mark a speaker after a moment of speech, and keep the mark a moment
+/// after; frames are taken at least this far into a stretch.
+const LEAD_MS: u64 = 1_500;
+/// Nobody else may talk this close to a stretch.
+const GUARD_MS: u64 = 1_000;
+/// Frames per speaker, and in all (a frame costs about 1,200 tokens).
+const PER_SPEAKER: usize = 3;
+const MAX_FRAMES: usize = 24;
+/// Frames of one speaker are taken this far apart when the talk allows, so
+/// they show different moments (and layouts).
+const SPREAD_MS: u64 = 60_000;
+/// Wide enough to read names on small tiles.
+const FRAME_WIDTH: u32 = 1280;
+/// Reading one frame takes a moment; a video with few keyframes makes
+/// ffmpeg decode from far before each point, and then the rest are skipped.
+const FRAME_TIME_LIMIT: Duration = Duration::from_secs(30);
+/// Two speakers who talk at the same moments this long are two people,
+/// whatever the frames say.
+const MAX_SHARED_MS: u64 = 1_500;
+
+#[derive(Debug, thiserror::Error)]
+pub enum NamingError {
+    #[error(transparent)]
+    Provider(#[from] ResolveError),
+    #[error(transparent)]
+    Llm(#[from] LlmError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("could not read frames from the video: {0}")]
+    Ffmpeg(#[from] FfmpegError),
+    #[error("the meeting has no video")]
+    NoVideo,
+    #[error("the meeting has no transcript yet")]
+    NoTranscript,
+    #[error("credential store: {0}")]
+    Secrets(String),
+    #[error("the model's answer did not have the expected shape: {0}")]
+    Shape(String),
+    #[error("every provider failed to read the video: {0}")]
+    AllFailed(String),
+}
+
+impl NamingError {
+    /// Whether another provider might succeed where this one failed. A
+    /// model that can't see images answers with an error of its own (often
+    /// 400), so any answer that is an error hands over.
+    pub fn should_failover(&self) -> bool {
+        match self {
+            Self::Llm(LlmError::Api { .. }) => true,
+            Self::Llm(e) => e.should_failover(),
+            Self::Shape(_) | Self::Secrets(_) => true,
+            _ => false,
+        }
+    }
+}
+
+/// A moment to look at: `speaker` talks alone around `at_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moment {
+    pub speaker: String,
+    pub at_ms: u64,
+}
+
+/// What the model read in one frame.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sighting {
+    /// The name shown for whoever is marked as talking; empty when nobody
+    /// clearly is.
+    #[serde(default)]
+    pub speaker: String,
+    /// The one marked as talking is the person who recorded the call.
+    #[serde(default)]
+    pub is_self: bool,
+    /// Every participant name readable in the frame.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// What a speaker's frames agree on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    pub name: Option<String>,
+    pub is_self: bool,
+}
+
+/// What naming changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Outcome {
+    pub frames: usize,
+    pub named: usize,
+    pub merged: usize,
+}
+
+/// Speakers to name, and when each talks alone: up to [`PER_SPEAKER`]
+/// moments each (fewer when there are many speakers, those who talk most
+/// first), in time order. `skip` leaves speakers out.
+pub fn pick_moments(segments: &[Segment], skip: &dyn Fn(&str) -> bool) -> Vec<Moment> {
+    // Every stretch where one voice talks alone: (length, sample time).
+    let mut stretches: BTreeMap<&str, Vec<(u64, u64)>> = BTreeMap::new();
+    let mut talk: HashMap<&str, u64> = HashMap::new();
+    for s in segments {
+        let Some(id) = s.speaker.as_deref() else {
+            continue;
+        };
+        if skip(id) {
+            continue;
+        }
+        *talk.entry(id).or_insert(0) += s.end_ms.saturating_sub(s.start_ms);
+        let mut free = vec![(s.start_ms, s.end_ms)];
+        for o in segments {
+            if o.speaker.as_deref() == Some(id)
+                || o.end_ms + GUARD_MS <= s.start_ms
+                || o.start_ms >= s.end_ms + GUARD_MS
+            {
+                continue;
+            }
+            free = subtract(
+                &free,
+                o.start_ms.saturating_sub(GUARD_MS),
+                o.end_ms + GUARD_MS,
+            );
+        }
+        for (a, b) in free {
+            if b.saturating_sub(a) >= MIN_SOLO_MS {
+                stretches
+                    .entry(id)
+                    .or_default()
+                    .push((b - a, sample_time(s, a, b)));
+            }
+        }
+    }
+
+    let mut ids: Vec<&str> = stretches.keys().copied().collect();
+    ids.sort_by_key(|id| std::cmp::Reverse(talk.get(id).copied().unwrap_or(0)));
+    let per = (MAX_FRAMES / ids.len().max(1)).clamp(1, PER_SPEAKER);
+    let mut out: Vec<Moment> = Vec::new();
+    for id in ids {
+        if out.len() >= MAX_FRAMES {
+            break;
+        }
+        let mut all = stretches.remove(id).unwrap_or_default();
+        // Longest first: the surest moments.
+        all.sort_by_key(|(len, at)| (std::cmp::Reverse(*len), *at));
+        let mut chosen: Vec<u64> = Vec::new();
+        // Far apart first; then any other moment, as long as it is a
+        // different frame.
+        for min_gap in [SPREAD_MS, 5_000] {
+            for (_, at) in &all {
+                if chosen.len() >= per {
+                    break;
+                }
+                if chosen.iter().all(|c| c.abs_diff(*at) >= min_gap) {
+                    chosen.push(*at);
+                }
+            }
+        }
+        chosen.truncate(MAX_FRAMES - out.len());
+        out.extend(chosen.into_iter().map(|at_ms| Moment {
+            speaker: id.to_string(),
+            at_ms,
+        }));
+    }
+    out.sort_by_key(|m| m.at_ms);
+    out
+}
+
+/// `ranges` without `[a, b)`.
+fn subtract(ranges: &[(u64, u64)], a: u64, b: u64) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for &(s, e) in ranges {
+        if b <= s || a >= e {
+            out.push((s, e));
+            continue;
+        }
+        if s < a {
+            out.push((s, a));
+        }
+        if b < e {
+            out.push((b, e));
+        }
+    }
+    out
+}
+
+/// When to look in a stretch `[a, b)` of segment `s`: its middle, but past
+/// the lead-in, and inside a word when word times are known (a pause in a
+/// long sentence can take the mark away).
+fn sample_time(s: &Segment, a: u64, b: u64) -> u64 {
+    let at = a + ((b - a) / 2).max(LEAD_MS);
+    s.words
+        .iter()
+        .map(|w| (w.start_ms + w.end_ms) / 2)
+        .filter(|m| *m >= a + LEAD_MS && *m < b)
+        .min_by_key(|m| m.abs_diff(at))
+        .unwrap_or(at)
+}
+
+/// How names are compared: case and spacing aside.
+fn name_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// What each speaker's frames agree on. A name needs a majority of the
+/// frames that named anyone, and two frames when two or more were taken;
+/// the same goes for "the person who recorded".
+pub fn tally(moments: &[Moment], sightings: &[Sighting]) -> BTreeMap<String, Verdict> {
+    struct Votes<'a> {
+        frames: usize,
+        selves: usize,
+        names: Vec<(String, &'a str, usize)>,
+        answered: usize,
+    }
+    let mut by_speaker: BTreeMap<&str, Votes<'_>> = BTreeMap::new();
+    for (m, s) in moments.iter().zip(sightings) {
+        let v = by_speaker.entry(&m.speaker).or_insert(Votes {
+            frames: 0,
+            selves: 0,
+            names: Vec::new(),
+            answered: 0,
+        });
+        v.frames += 1;
+        if s.is_self {
+            v.selves += 1;
+        }
+        let name = s.speaker.trim();
+        if !name.is_empty() {
+            v.answered += 1;
+            let key = name_key(name);
+            match v.names.iter_mut().find(|(k, _, _)| *k == key) {
+                Some(entry) => entry.2 += 1,
+                None => v.names.push((key, name, 1)),
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (id, v) in by_speaker {
+        let needed = v.frames.min(2);
+        let is_self = v.selves >= needed && v.selves * 2 > v.frames;
+        // The first spelling of the name most frames show (first seen wins a tie).
+        let top = v
+            .names
+            .iter()
+            .enumerate()
+            .max_by_key(|(i, (_, _, n))| (*n, std::cmp::Reverse(*i)))
+            .map(|(_, e)| e);
+        let name = top
+            .filter(|(_, _, n)| *n >= needed && n * 2 > v.answered)
+            .map(|(_, name, _)| name.to_string());
+        if name.is_some() || is_self {
+            out.insert(id.to_string(), Verdict { name, is_self });
+        }
+    }
+    out
+}
+
+/// What to change in a meeting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// (from, into), in order.
+    pub merges: Vec<(String, String)>,
+    /// Speaker id and the name read for them.
+    pub names: Vec<(String, String)>,
+    /// The speaker who recorded the call, when the meeting had none.
+    pub me: Option<String>,
+}
+
+/// Decides merges and names from the verdicts. Speakers the frames show as
+/// the same person become one (the one who talks most keeps their id),
+/// unless they talk at the same moments. Speakers the user named or who
+/// are the user are left alone.
+pub fn plan(
+    meeting: &Meeting,
+    transcript: &Transcript,
+    verdicts: &BTreeMap<String, Verdict>,
+) -> Plan {
+    let present = transcript.speaker_ids();
+    let talk = transcript.talk_time_ms();
+    let has_me = meeting.speakers.values().any(|s| s.is_me);
+    // The user's names. Someone in the same room talks into the user's
+    // microphone, so the call app marks the user's tile: the microphone,
+    // not the frames, says who the user is.
+    let user_names: Vec<String> = meeting
+        .speakers
+        .values()
+        .filter(|s| s.is_me)
+        .map(|s| name_key(&s.name))
+        .chain(
+            meeting
+                .participants
+                .iter()
+                .filter(|p| p.is_self)
+                .map(|p| name_key(&p.name)),
+        )
+        .collect();
+    let open = |id: &str| {
+        present.iter().any(|p| p == id)
+            && meeting
+                .speakers
+                .get(id)
+                .is_none_or(|s| !s.is_me && s.named_by != Some(ChosenBy::User))
+    };
+    // People, by name ("" for the person who recorded), with their ids.
+    let mut people: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (id, v) in verdicts {
+        if !open(id) {
+            continue;
+        }
+        let key = if v.is_self {
+            if has_me {
+                // The microphone already found the user: frames that say
+                // otherwise are not trusted.
+                continue;
+            }
+            String::new()
+        } else {
+            match &v.name {
+                Some(n) if has_me && user_names.contains(&name_key(n)) => continue,
+                Some(n) => name_key(n),
+                None => continue,
+            }
+        };
+        people.entry(key).or_default().push(id);
+    }
+
+    let mut out = Plan::default();
+    for (key, mut ids) in people {
+        ids.sort_by_key(|id| (std::cmp::Reverse(talk.get(*id).copied().unwrap_or(0)), *id));
+        let keeper = ids[0];
+        let mut kept = vec![keeper];
+        for id in &ids[1..] {
+            if kept
+                .iter()
+                .any(|k| shared_ms(transcript, k, id) >= MAX_SHARED_MS)
+            {
+                continue;
+            }
+            out.merges.push((id.to_string(), keeper.to_string()));
+            kept.push(id);
+        }
+        if key.is_empty() {
+            out.me = Some(keeper.to_string());
+            if let Some(name) = verdicts[keeper].name.clone() {
+                out.names.push((keeper.to_string(), name));
+            }
+        } else if let Some(name) = verdicts[keeper].name.clone() {
+            out.names.push((keeper.to_string(), name));
+        }
+    }
+    out
+}
+
+/// How long two speakers talk at the same moments.
+fn shared_ms(t: &Transcript, a: &str, b: &str) -> u64 {
+    let of = |id: &str| -> Vec<(u64, u64)> {
+        t.segments
+            .iter()
+            .filter(|s| s.speaker.as_deref() == Some(id))
+            .map(|s| (s.start_ms, s.end_ms))
+            .collect()
+    };
+    let (xs, ys) = (of(a), of(b));
+    let mut total = 0;
+    for (a0, a1) in &xs {
+        for (b0, b1) in &ys {
+            total += (*a1).min(*b1).saturating_sub((*a0).max(*b0));
+        }
+    }
+    total
+}
+
+/// Applies a plan; returns how many speakers were named and merged.
+pub fn apply(meeting: &mut Meeting, transcript: &mut Transcript, plan: &Plan) -> (usize, usize) {
+    let mut merged = 0;
+    for (from, into) in &plan.merges {
+        if speakers::merge(meeting, transcript, Some(from), into, ChosenBy::Video) > 0 {
+            merged += 1;
+        }
+    }
+    if let Some(id) = &plan.me {
+        let self_name = meeting
+            .participants
+            .iter()
+            .find(|p| p.is_self)
+            .map(|p| p.name.clone());
+        let s = meeting
+            .speakers
+            .entry(id.clone())
+            .or_insert_with(|| crate::meeting::Speaker::new("Me", true));
+        s.is_me = true;
+        // The call page's name, else the one read below, else "Me".
+        s.name = self_name.unwrap_or_else(|| "Me".into());
+    }
+    let mut named = 0;
+    for (id, name) in &plan.names {
+        if plan.me.as_ref() == Some(id) && meeting.participants.iter().any(|p| p.is_self) {
+            // The call page's name for the user wins.
+            continue;
+        }
+        let s = meeting
+            .speakers
+            .entry(id.clone())
+            .or_insert_with(|| crate::meeting::Speaker::new(id.clone(), false));
+        s.name = name.clone();
+        s.named_by = Some(ChosenBy::Video);
+        named += 1;
+    }
+    (named, merged)
+}
+
+/// Participants seen in the frames, most often seen first, for meetings
+/// whose call page listed none (desktop calls, imports).
+fn participants_seen(sightings: &[Sighting]) -> Vec<crate::meeting::Participant> {
+    let mut seen: Vec<(String, String, usize)> = Vec::new();
+    for s in sightings {
+        let mut in_frame: Vec<String> = Vec::new();
+        for n in &s.names {
+            let (name, key) = (n.trim(), name_key(n));
+            if name.is_empty() || in_frame.contains(&key) {
+                continue;
+            }
+            in_frame.push(key.clone());
+            match seen.iter_mut().find(|(k, _, _)| *k == key) {
+                Some(e) => e.2 += 1,
+                None => seen.push((key, name.to_string(), 1)),
+            }
+        }
+    }
+    seen.sort_by_key(|(_, _, n)| std::cmp::Reverse(*n));
+    seen.into_iter()
+        .map(|(_, name, _)| crate::meeting::Participant {
+            name,
+            id: None,
+            is_self: false,
+        })
+        .collect()
+}
+
+const SYSTEM: &str = "You read frames of a recorded video call for Offrecord, a meeting \
+recorder. In each frame you find the participant the call app marks as talking at that \
+moment and read their name as the app shows it. You report only what the frame shows.";
+
+fn instruction() -> String {
+    "Each frame was taken while one person was talking. For every frame, answer:\n\
+- `frame`: the frame's number.\n\
+- `speaker`: the name of the participant the call app marks as talking: a colored outline \
+or glow around their tile, an animated sound or microphone indicator next to their name, or \
+the main tile of a layout that follows whoever talks. Copy the name exactly as the app shows \
+it, without additions such as \"(Host)\", \"(Guest)\", \"(External)\" or pronouns. Leave it \
+empty when nobody is clearly marked, when you cannot read the marked tile's name, or when you \
+are unsure. Never guess a name from a face, and never take one from the content of a shared \
+screen.\n\
+- `is_self`: true when the participant marked as talking is the person who recorded the call: \
+their own tile, labeled \"You\" or the same in another language. Put their name in `speaker` \
+only if the tile shows it.\n\
+- `names`: every participant name you can read on tiles or in a participant list, exactly as \
+shown and without additions; not \"You\". Empty when there are none.\n\
+Answer for every frame, in order."
+        .to_string()
+}
+
+fn schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "frames": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "frame": { "type": "integer" },
+                        "speaker": { "type": "string", "description": "Name marked as talking; empty if unclear" },
+                        "is_self": { "type": "boolean" },
+                        "names": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["frame", "speaker", "is_self", "names"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["frames"],
+        "additionalProperties": false
+    })
+}
+
+/// What the model is told about the call besides the frames.
+fn context(meeting: &Meeting) -> String {
+    let app = match meeting.platform.as_deref() {
+        Some("google-meet") => Some("Google Meet"),
+        Some("microsoft-teams") => Some("Microsoft Teams"),
+        Some("zoom") => Some("Zoom"),
+        Some("webex") => Some("Webex"),
+        Some("slack") => Some("Slack"),
+        _ => None,
+    };
+    let mut out = String::from("Frames of a recorded video call");
+    if let Some(app) = app {
+        let _ = write!(out, " in {app}");
+    }
+    out.push_str(", in time order; each caption gives the moment in the recording.");
+    if !meeting.participants.is_empty() {
+        let names: Vec<&str> = meeting
+            .participants
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        let _ = write!(
+            out,
+            "\nThe call page listed these participants (use their spelling when a name on \
+             screen is one of them): {}.",
+            names.join(", ")
+        );
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    frames: Vec<FrameAnswer>,
+}
+
+#[derive(Deserialize)]
+struct FrameAnswer {
+    frame: i64,
+    #[serde(flatten)]
+    sighting: Sighting,
+}
+
+/// The answers in frame order (a frame the model skipped saw nothing).
+fn sightings_from(value: serde_json::Value, frames: usize) -> Result<Vec<Sighting>, NamingError> {
+    let answer: Answer =
+        serde_json::from_value(value).map_err(|e| NamingError::Shape(e.to_string()))?;
+    let mut out = vec![Sighting::default(); frames];
+    for a in answer.frames {
+        if let Some(slot) = usize::try_from(a.frame - 1)
+            .ok()
+            .and_then(|i| out.get_mut(i))
+        {
+            *slot = a.sighting;
+        }
+    }
+    Ok(out)
+}
+
+/// Takes a frame at each moment. Frames that can't be read are left out;
+/// after one that takes too long the rest are too.
+fn grab_frames(ff: &Ffmpeg, video: &Path, moments: &[Moment], dir: &Path) -> Vec<(usize, PathBuf)> {
+    let mut out = Vec::new();
+    for (i, m) in moments.iter().enumerate() {
+        let path = dir.join(format!("frame-{i:02}.jpg"));
+        let result = ff.run_within(
+            [
+                "-ss".to_string(),
+                format!("{:.3}", m.at_ms as f64 / 1000.0),
+                "-i".into(),
+                video.display().to_string(),
+                "-frames:v".into(),
+                "1".into(),
+                "-vf".into(),
+                format!("scale=w='min({FRAME_WIDTH},iw)':h=-2"),
+                "-q:v".into(),
+                "4".into(),
+                path.display().to_string(),
+            ],
+            FRAME_TIME_LIMIT,
+        );
+        match result {
+            Ok(()) if path.is_file() => out.push((i, path)),
+            Ok(()) => tracing::warn!(at_ms = m.at_ms, "no frame at this moment"),
+            Err(e @ FfmpegError::TimedOut { .. }) => {
+                tracing::warn!("reading frames is too slow, using the ones read: {e}");
+                break;
+            }
+            Err(e) => tracing::warn!(at_ms = m.at_ms, "could not read a frame: {e}"),
+        }
+    }
+    out
+}
+
+fn has_key(provider: &str) -> bool {
+    secrets::has_api_key(provider)
+}
+
+/// The meeting's video file, if it has one.
+pub fn video_path(dir: &Path, meeting: &Meeting) -> Option<PathBuf> {
+    meeting
+        .media
+        .as_ref()
+        .filter(|m| m.kind == MediaKind::Video)
+        .map(|m| dir.join(&m.file))
+        .filter(|p| p.is_file())
+}
+
+/// Names a transcribed meeting's speakers from its video. Returns the
+/// outcome with every paid request, for the caller's usage log;
+/// `meeting.json` gets them too.
+pub async fn name_speakers(
+    dir: &Path,
+    cfg: &Config,
+    ff: &Ffmpeg,
+) -> (Result<Outcome, NamingError>, Vec<UsageRecord>) {
+    let mut usage = Vec::new();
+    let result = async {
+        let mut meeting = Meeting::load(dir)?;
+        meeting.stages.speakers.set(StageStatus::Running, None);
+        meeting.save(dir)?;
+        let work = dir.join(".work-names");
+        let result = run(dir, cfg, ff, &meeting, &work, &mut usage).await;
+        let _ = std::fs::remove_dir_all(&work);
+        let mut latest = Meeting::load(dir).unwrap_or(meeting);
+        latest.usage.extend(usage.iter().cloned());
+        match &result {
+            Ok((outcome, info)) => {
+                if let Some(info) = info {
+                    latest.naming = Some(info.clone());
+                }
+                latest.stages.speakers.set(StageStatus::Done, None);
+                tracing::info!(?outcome, "speakers named from the video");
+            }
+            Err(e) => latest
+                .stages
+                .speakers
+                .set(StageStatus::Failed, Some(e.to_string())),
+        }
+        latest.save(dir)?;
+        result.map(|(o, _)| o)
+    }
+    .await;
+    (result, usage)
+}
+
+async fn run(
+    dir: &Path,
+    cfg: &Config,
+    ff: &Ffmpeg,
+    meeting: &Meeting,
+    work: &Path,
+    usage: &mut Vec<UsageRecord>,
+) -> Result<(Outcome, Option<ProviderInfo>), NamingError> {
+    let video = video_path(dir, meeting).ok_or(NamingError::NoVideo)?;
+    let transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
+    let skip = |id: &str| {
+        id == REMOTE
+            || meeting
+                .speakers
+                .get(id)
+                .is_some_and(|s| s.is_me || s.named_by == Some(ChosenBy::User))
+    };
+    let moments = pick_moments(&transcript.segments, &skip);
+    if moments.is_empty() {
+        return Ok((Outcome::default(), None));
+    }
+    let candidates = llm_candidates(cfg, &has_key)?;
+
+    let _ = std::fs::remove_dir_all(work);
+    std::fs::create_dir_all(work)?;
+    let (ff2, video2, moments2, work2) = (
+        ff.clone(),
+        video.clone(),
+        moments.clone(),
+        work.to_path_buf(),
+    );
+    let frames = tokio::task::spawn_blocking(move || grab_frames(&ff2, &video2, &moments2, &work2))
+        .await
+        .map_err(|e| NamingError::Io(std::io::Error::other(e)))?;
+    if frames.is_empty() {
+        return Err(NamingError::Ffmpeg(FfmpegError::Failed {
+            program: "ffmpeg".into(),
+            stderr: "no frame could be read".into(),
+        }));
+    }
+    let mut images = Vec::with_capacity(frames.len());
+    for (n, (i, path)) in frames.iter().enumerate() {
+        images.push(Image {
+            caption: format!("Frame {} at {}", n + 1, format_timestamp(moments[*i].at_ms)),
+            jpeg: std::fs::read(path)?,
+        });
+    }
+    let asked: Vec<Moment> = frames.iter().map(|(i, _)| moments[*i].clone()).collect();
+    let req = JsonRequest {
+        system: SYSTEM.to_string(),
+        document: context(meeting),
+        images,
+        instruction: instruction(),
+        schema_name: "speakers_in_frames",
+        schema: schema(),
+        max_tokens: 8_000,
+    };
+
+    let mut failed: Vec<FailedAttempt> = Vec::new();
+    let last = candidates.len() - 1;
+    let mut outcome = None;
+    for (i, resolved) in candidates.into_iter().enumerate() {
+        let mut spent = TokenUsage::default();
+        let result = async {
+            let key = secrets::get_api_key(resolved.provider.id)
+                .map_err(|e| NamingError::Secrets(e.to_string()))?;
+            let client = LlmClient::new(&resolved, key)?;
+            let resp = client.complete_json(&req).await?;
+            spent = resp.usage;
+            let sightings = sightings_from(resp.value, asked.len())?;
+            Ok::<_, NamingError>((sightings, resp.model))
+        }
+        .await;
+        if spent != TokenUsage::default() {
+            usage.push(naming_usage(
+                resolved.provider.id,
+                &resolved.model,
+                meeting,
+                &spent,
+            ));
+        }
+        match result {
+            Ok(r) => {
+                outcome = Some((resolved, r));
+                break;
+            }
+            Err(e) if i < last && e.should_failover() => {
+                tracing::warn!(
+                    provider = resolved.provider.id,
+                    "reading the video failed, trying the next provider: {e}"
+                );
+                failed.push(FailedAttempt {
+                    provider: resolved.provider.id.to_string(),
+                    model: resolved.model.clone(),
+                    error: e.to_string(),
+                });
+            }
+            Err(e) => {
+                if failed.is_empty() {
+                    return Err(e);
+                }
+                let mut msg = String::new();
+                for f in &failed {
+                    msg.push_str(&format!("{}: {}; ", f.provider, f.error));
+                }
+                return Err(NamingError::AllFailed(format!(
+                    "{msg}{}: {e}",
+                    resolved.provider.id
+                )));
+            }
+        }
+    }
+    let (resolved, (sightings, served_by)) = outcome.expect("loop returns on the last candidate");
+    let verdicts = tally(&asked, &sightings);
+
+    fsutil::write_json_atomic(
+        &dir.join(RAW_FILE),
+        &json!({
+            "provider": resolved.provider.id,
+            "model": served_by,
+            "frames": asked.iter().zip(&sightings).map(|(m, s)| json!({
+                "speaker": m.speaker,
+                "at_ms": m.at_ms,
+                "seen": s,
+            })).collect::<Vec<_>>(),
+        }),
+    )?;
+
+    // Re-read both: the user may have renamed or merged meanwhile.
+    let mut latest = Meeting::load(dir)?;
+    let mut transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
+    let plan = plan(&latest, &transcript, &verdicts);
+    let (named, merged) = apply(&mut latest, &mut transcript, &plan);
+    if latest.participants.is_empty() {
+        latest.participants = participants_seen(&sightings);
+    }
+    if merged > 0 {
+        transcript.save(dir)?;
+    }
+    latest.save(dir)?;
+    transcript::write_markdown(dir, &latest, &transcript)?;
+    let info = ProviderInfo {
+        provider: resolved.provider.id.to_string(),
+        model: if served_by.is_empty() {
+            resolved.model
+        } else {
+            served_by
+        },
+        at: Utc::now(),
+        template: None,
+        failed,
+    };
+    Ok((
+        Outcome {
+            frames: asked.len(),
+            named,
+            merged,
+        },
+        Some(info),
+    ))
+}
+
+fn naming_usage(
+    provider: &str,
+    model: &str,
+    meeting: &Meeting,
+    tokens: &TokenUsage,
+) -> UsageRecord {
+    UsageRecord {
+        at: Utc::now(),
+        kind: UsageKind::SpeakerNames,
+        provider: provider.to_string(),
+        model: model.to_string(),
+        meeting_id: Some(meeting.id.clone()),
+        meeting_title: Some(meeting.title.clone()),
+        audio_ms: None,
+        input_tokens: Some(tokens.input),
+        output_tokens: Some(tokens.output),
+        cache_read_tokens: Some(tokens.cache_read),
+        cache_write_tokens: Some(tokens.cache_write),
+        cost_usd: pricing::llm_cost(provider, model, tokens),
+        cost_reported: tokens.reported_cost_usd.is_some(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meeting::{Source, Speaker};
+    use crate::transcript::{SCHEMA_VERSION, Word};
+
+    fn seg(start_s: f64, end_s: f64, speaker: &str) -> Segment {
+        Segment {
+            start_ms: (start_s * 1000.0) as u64,
+            end_ms: (end_s * 1000.0) as u64,
+            speaker: Some(speaker.into()),
+            original_speaker: None,
+            text: format!("{speaker} talks"),
+            words: vec![],
+        }
+    }
+
+    fn transcript(segments: Vec<Segment>) -> Transcript {
+        Transcript {
+            schema_version: SCHEMA_VERSION,
+            language: None,
+            provider: "test".into(),
+            model: "m".into(),
+            segments,
+        }
+    }
+
+    fn at(moments: &[Moment], speaker: &str) -> Vec<u64> {
+        moments
+            .iter()
+            .filter(|m| m.speaker == speaker)
+            .map(|m| m.at_ms)
+            .collect()
+    }
+
+    fn seen(name: &str) -> Sighting {
+        Sighting {
+            speaker: name.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn moments_are_where_a_voice_talks_alone() {
+        let segments = vec![
+            seg(0.0, 2.0, "s1"),  // too short
+            seg(2.0, 12.0, "s2"), // 10 s, but s1 just stopped and s3 interrupts at 8 s
+            seg(8.0, 9.0, "s3"),
+            seg(20.0, 26.0, "s1"),
+        ];
+        let m = pick_moments(&segments, &|_| false);
+        // s2 is alone from 3 s (1 s after s1) to 7 s (1 s before s3), and
+        // from 10 s to 12 s (too short).
+        assert_eq!(at(&m, "s2"), [5_000]);
+        // s1: the middle of 20-26 s.
+        assert_eq!(at(&m, "s1"), [23_000]);
+        assert!(at(&m, "s3").is_empty());
+        // In time order.
+        assert!(m.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
+    }
+
+    #[test]
+    fn moments_land_on_words_past_the_lead_in() {
+        let mut s = seg(10.0, 14.0, "s1");
+        s.words = vec![
+            Word {
+                start_ms: 10_000,
+                end_ms: 10_400,
+                text: "one".into(),
+            },
+            Word {
+                start_ms: 11_200,
+                end_ms: 11_600,
+                text: "two".into(),
+            },
+            Word {
+                start_ms: 13_400,
+                end_ms: 13_800,
+                text: "three".into(),
+            },
+        ];
+        // Middle is 12 s, in a pause; "two" (11.4 s) is before the lead-in
+        // ends (11.5 s), so "three" it is.
+        assert_eq!(at(&pick_moments(&[s], &|_| false), "s1"), [13_600]);
+    }
+
+    #[test]
+    fn moments_are_spread_and_capped() {
+        // s1 talks for 6 s every 30 s for 10 minutes.
+        let segments: Vec<Segment> = (0..20)
+            .map(|i| seg(i as f64 * 30.0, i as f64 * 30.0 + 6.0, "s1"))
+            .collect();
+        let m = at(&pick_moments(&segments, &|_| false), "s1");
+        assert_eq!(m.len(), PER_SPEAKER);
+        let mut sorted = m.clone();
+        sorted.sort();
+        assert!(sorted.windows(2).all(|w| w[1] - w[0] >= SPREAD_MS));
+
+        // Many speakers: fewer frames each, never more than the cap.
+        let segments: Vec<Segment> = (0..40)
+            .map(|i| seg(i as f64 * 10.0, i as f64 * 10.0 + 5.0, &format!("s{i}")))
+            .collect();
+        let m = pick_moments(&segments, &|_| false);
+        assert_eq!(m.len(), MAX_FRAMES);
+
+        let skipped = pick_moments(&[seg(0.0, 10.0, "me")], &|id| id == "me");
+        assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn a_name_needs_agreeing_frames() {
+        let m = |s: &str| Moment {
+            speaker: s.into(),
+            at_ms: 0,
+        };
+        let moments = [
+            m("s1"),
+            m("s1"),
+            m("s1"),
+            m("s2"),
+            m("s2"),
+            m("s3"),
+            m("s4"),
+            m("s4"),
+        ];
+        let sightings = [
+            seen("Anna Petrova"),
+            seen("anna  petrova"),
+            seen("Boris"),
+            seen("Boris"),
+            seen(""),
+            seen("Clara"),
+            Sighting {
+                is_self: true,
+                ..Default::default()
+            },
+            Sighting {
+                is_self: true,
+                ..Default::default()
+            },
+        ];
+        let v = tally(&moments, &sightings);
+        assert_eq!(v["s1"].name.as_deref(), Some("Anna Petrova"));
+        // One frame of two named him: not enough.
+        assert!(!v.contains_key("s2"));
+        // The only frame taken.
+        assert_eq!(v["s3"].name.as_deref(), Some("Clara"));
+        assert!(v["s4"].is_self && v["s4"].name.is_none());
+
+        // A tie is no majority.
+        let v = tally(
+            &[m("s1"), m("s1"), m("s1"), m("s1")],
+            &[seen("A"), seen("A"), seen("B"), seen("B")],
+        );
+        assert!(v.is_empty());
+    }
+
+    fn meeting(names: &[(&str, &str)]) -> Meeting {
+        let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+        for (id, name) in names {
+            m.speakers
+                .insert(id.to_string(), Speaker::new(*name, false));
+        }
+        m
+    }
+
+    fn verdict(name: &str) -> Verdict {
+        Verdict {
+            name: Some(name.into()),
+            is_self: false,
+        }
+    }
+
+    #[test]
+    fn the_same_person_under_two_ids_is_merged_and_named() {
+        let m = meeting(&[
+            ("s1", "Speaker 1"),
+            ("s2", "Speaker 2"),
+            ("s3", "Speaker 3"),
+        ]);
+        // Anna is s1 in the first part and s3 in the last; s3 talks less.
+        let t = transcript(vec![
+            seg(0.0, 30.0, "s1"),
+            seg(30.0, 40.0, "s2"),
+            seg(400.0, 410.0, "s3"),
+        ]);
+        let verdicts = BTreeMap::from([
+            ("s1".to_string(), verdict("Anna")),
+            ("s2".to_string(), verdict("Boris")),
+            ("s3".to_string(), verdict("anna")),
+        ]);
+        let p = plan(&m, &t, &verdicts);
+        assert_eq!(p.merges, [("s3".to_string(), "s1".to_string())]);
+        assert_eq!(
+            p.names,
+            [
+                ("s1".to_string(), "Anna".to_string()),
+                ("s2".to_string(), "Boris".to_string())
+            ]
+        );
+
+        let (mut m, mut t) = (m, t);
+        assert_eq!(apply(&mut m, &mut t, &p), (2, 1));
+        assert_eq!(t.speaker_ids(), ["s1", "s2"]);
+        assert_eq!(m.speakers["s1"].name, "Anna");
+        assert_eq!(m.speakers["s1"].named_by, Some(ChosenBy::Video));
+        assert_eq!(m.merges[0].by, ChosenBy::Video);
+        // Separating gives back the automatic name.
+        assert!(speakers::separate(&mut m, &mut t, "s3"));
+        assert_eq!(m.speakers["s3"].name, "Speaker 3");
+    }
+
+    #[test]
+    fn people_talking_at_once_are_not_merged() {
+        let m = meeting(&[]);
+        let t = transcript(vec![seg(0.0, 30.0, "s1"), seg(10.0, 20.0, "s2")]);
+        let verdicts = BTreeMap::from([
+            ("s1".to_string(), verdict("Anna")),
+            ("s2".to_string(), verdict("Anna")),
+        ]);
+        let p = plan(&m, &t, &verdicts);
+        assert!(p.merges.is_empty());
+        assert_eq!(p.names, [("s1".to_string(), "Anna".to_string())]);
+    }
+
+    #[test]
+    fn the_user_and_names_the_user_typed_are_left_alone() {
+        let mut m = meeting(&[]);
+        m.speakers.insert("s1".into(), Speaker::new("Georgy", true));
+        let mut typed = Speaker::new("Bob", false);
+        typed.named_by = Some(ChosenBy::User);
+        m.speakers.insert("s2".into(), typed);
+        let t = transcript(vec![
+            seg(0.0, 10.0, "s1"),
+            seg(10.0, 20.0, "s2"),
+            seg(20.0, 30.0, "s3"),
+        ]);
+        let verdicts = BTreeMap::from([
+            ("s1".to_string(), verdict("Anna")),
+            ("s2".to_string(), verdict("Anna")),
+            (
+                "s3".to_string(),
+                Verdict {
+                    name: None,
+                    is_self: true,
+                },
+            ),
+        ]);
+        // s3 "is the user" by the frames, but the microphone found them already.
+        assert_eq!(plan(&m, &t, &verdicts), Plan::default());
+    }
+
+    #[test]
+    fn a_voice_shown_as_the_user_is_someone_in_the_same_room() {
+        let mut m = meeting(&[("s2", "Room 2")]);
+        m.speakers.insert("s1".into(), Speaker::new("Georgy", true));
+        let t = transcript(vec![seg(0.0, 10.0, "s1"), seg(10.0, 20.0, "s2")]);
+        let verdicts = BTreeMap::from([("s2".to_string(), verdict("georgy"))]);
+        assert_eq!(plan(&m, &t, &verdicts), Plan::default());
+    }
+
+    #[test]
+    fn the_user_is_found_by_frames_when_nothing_else_tells() {
+        let mut m = meeting(&[("s1", "Speaker 1"), ("s2", "Speaker 2")]);
+        m.participants = vec![crate::meeting::Participant {
+            name: "Georgy".into(),
+            id: None,
+            is_self: true,
+        }];
+        let mut t = transcript(vec![seg(0.0, 10.0, "s1"), seg(10.0, 20.0, "s2")]);
+        let verdicts = BTreeMap::from([(
+            "s2".to_string(),
+            Verdict {
+                name: Some("Georgy G.".into()),
+                is_self: true,
+            },
+        )]);
+        let p = plan(&m, &t, &verdicts);
+        assert_eq!(p.me.as_deref(), Some("s2"));
+        apply(&mut m, &mut t, &p);
+        assert!(m.speakers["s2"].is_me);
+        assert_eq!(m.speakers["s2"].name, "Georgy");
+    }
+
+    #[test]
+    fn answers_are_matched_to_frames_by_number() {
+        let value = json!({"frames": [
+            {"frame": 2, "speaker": "Anna", "is_self": false, "names": ["Anna", "Boris"]},
+            {"frame": 9, "speaker": "Nobody", "is_self": false, "names": []},
+            {"frame": 0, "speaker": "Zero", "is_self": false, "names": []}
+        ]});
+        let s = sightings_from(value, 3).unwrap();
+        assert_eq!(s[0], Sighting::default());
+        assert_eq!(s[1].speaker, "Anna");
+        assert_eq!(s[2], Sighting::default());
+        assert!(sightings_from(json!({"nope": 1}), 1).is_err());
+    }
+
+    #[test]
+    fn participants_are_collected_from_the_frames() {
+        let frames = [
+            Sighting {
+                names: vec!["Anna".into(), "Boris".into(), "anna".into()],
+                ..Default::default()
+            },
+            Sighting {
+                names: vec!["Boris".into(), " ".into()],
+                ..Default::default()
+            },
+        ];
+        let p: Vec<String> = participants_seen(&frames)
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(p, ["Boris", "Anna"]);
+    }
+
+    #[test]
+    fn the_request_names_the_app_and_the_participants() {
+        let mut m = meeting(&[]);
+        m.platform = Some("zoom".into());
+        m.participants = vec![crate::meeting::Participant {
+            name: "Anna".into(),
+            id: None,
+            is_self: false,
+        }];
+        let c = context(&m);
+        assert!(c.contains("in Zoom"));
+        assert!(c.ends_with("one of them): Anna."));
+        assert_eq!(schema()["additionalProperties"], false);
+        assert_eq!(
+            schema()["properties"]["frames"]["items"]["additionalProperties"],
+            false
+        );
+    }
+}

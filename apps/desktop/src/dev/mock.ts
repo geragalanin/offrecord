@@ -24,6 +24,7 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "done",
+    speakers: "done",
     summarize: "done",
   },
   {
@@ -36,6 +37,7 @@ const cards: MeetingCard[] = [
     media_kind: "audio",
     thumbnail: null,
     transcribe: "done",
+    speakers: "pending",
     summarize: "running",
   },
   {
@@ -48,6 +50,7 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "running",
+    speakers: "pending",
     summarize: "pending",
   },
   {
@@ -60,6 +63,7 @@ const cards: MeetingCard[] = [
     media_kind: "audio",
     thumbnail: null,
     transcribe: "failed",
+    speakers: "pending",
     summarize: "pending",
   },
   {
@@ -72,7 +76,8 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "done",
-    summarize: "done",
+    speakers: "running",
+    summarize: "pending",
   },
   {
     id: "m5",
@@ -84,6 +89,7 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "pending",
+    speakers: "pending",
     summarize: "pending",
   },
 ];
@@ -95,6 +101,7 @@ const info: AppInfo = {
     theme: "system",
     auto_transcribe: true,
     auto_summarize: true,
+    name_speakers_from_video: true,
     transcription: { provider: null, model: null, language: null, fallback: true },
     summary: {
       provider: null,
@@ -279,10 +286,25 @@ const segments = Array.from({ length: 8 }, (_, round) =>
   .flat()
   .map(([speaker, start, text], i, all) => ({
     speaker,
+    // Anna's lines in the last rounds came back as a new speaker (s4) and
+    // were merged from the video.
+    original_speaker: speaker === "s2" && start >= 6 * ROUND_MS ? "s4" : undefined,
     start_ms: start,
     end_ms: (all[i + 1]?.[1] ?? start + 8000) - 500,
     text,
   }));
+
+/** Preview naming speakers from the video with `?names=running|failed`. */
+function namingStage(): MeetingDetail["meeting"]["stages"]["speakers"] {
+  const mode = new URLSearchParams(location.search).get("names");
+  if (mode === "running") return { status: "running" };
+  if (mode === "failed")
+    return {
+      status: "failed",
+      error: "every provider failed to read the video: ollama: llama3.3 does not support images",
+    };
+  return { status: "done" };
+}
 
 const detail: MeetingDetail = {
   meeting: {
@@ -301,12 +323,14 @@ const detail: MeetingDetail = {
     ],
     speakers: {
       s1: { name: "Georgy", is_me: true },
-      s2: { name: "Anna Petrova" },
-      s3: { name: "Sergey Ivanov" },
+      s2: { name: "Anna Petrova", named_by: "video" },
+      s3: { name: "Sergey Ivanov", named_by: "video" },
     },
+    merges: [{ from: "s4", into: "s2", speaker: { name: "Speaker 3" }, by: "video", at: iso(H) }],
     stages: {
       finalize: { status: "done" },
       transcribe: { status: "done" },
+      speakers: namingStage(),
       summarize: { status: "done" },
     },
     recording: { mic_captured: true },
@@ -321,6 +345,15 @@ const detail: MeetingDetail = {
       },
       {
         at: iso(H),
+        kind: "speaker_names",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        input_tokens: 9_800,
+        output_tokens: 600,
+        cost_usd: 0.051,
+      },
+      {
+        at: iso(H),
         kind: "notes",
         provider: "anthropic",
         model: "claude-opus-5-5",
@@ -330,6 +363,7 @@ const detail: MeetingDetail = {
       },
     ],
     transcription: { provider: "xai", model: "grok-voice-transcribe-2.0", at: iso(H) },
+    naming: { provider: "anthropic", model: "claude-opus-5-5", at: iso(H) },
     summary: {
       provider: "anthropic",
       model: "claude-opus-5-5",
@@ -549,7 +583,8 @@ export function install() {
         return cards;
       case "get_meeting": {
         const card = cards.find((c) => c.id === a.id);
-        if (a.id === "m1" || !card) return detail;
+        // A new object each time, as a real answer is: the page re-renders.
+        if (a.id === "m1" || !card) return structuredClone(detail);
         return {
           ...detail,
           meeting: {
@@ -567,8 +602,11 @@ export function install() {
                 card.transcribe === "failed"
                   ? { status: "failed", error: "xai returned HTTP 402: Insufficient balance" }
                   : { status: card.transcribe },
+              speakers: { status: card.speakers },
               summarize: { status: card.summarize },
             },
+            merges: undefined,
+            naming: undefined,
             summary: undefined,
           },
           media_path:
@@ -576,6 +614,31 @@ export function install() {
           transcript: card.transcribe === "done" ? detail.transcript : null,
           summary_markdown: card.summarize === "done" ? detail.summary_markdown : null,
         };
+      }
+      case "separate_speakers": {
+        const m = detail.meeting;
+        const merge = m.merges?.find((x) => x.from === a.speaker);
+        if (merge) {
+          m.merges = m.merges?.filter((x) => x !== merge);
+          for (const s of detail.transcript?.segments ?? []) {
+            if (s.original_speaker === merge.from) {
+              s.speaker = merge.from;
+              s.original_speaker = undefined;
+            }
+          }
+          if (merge.speaker) m.speakers = { ...m.speakers, [merge.from]: merge.speaker };
+        }
+        setTimeout(() => void invalidateAll());
+        return null;
+      }
+      case "name_speakers": {
+        detail.meeting.stages.speakers = { status: "running" };
+        setTimeout(() => {
+          detail.meeting.stages.speakers = { status: "done" };
+          void invalidateAll();
+        }, 3000);
+        setTimeout(() => void invalidateAll());
+        return null;
       }
       case "skip_transcription": {
         const card = cards.find((c) => c.id === a.id);

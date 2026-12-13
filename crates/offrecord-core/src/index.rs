@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::meeting::{MEETING_FILE, Meeting, StageStatus};
 use crate::transcript::{TRANSCRIPT_JSON, Transcript, speaker_name};
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 pub const SUMMARY_MD: &str = "summary.md";
 
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     duration_ms   INTEGER,
     media_kind    TEXT,
     transcribe    TEXT NOT NULL,
+    speakers      TEXT NOT NULL,
     summarize     TEXT NOT NULL,
     has_transcript INTEGER NOT NULL DEFAULT 0,
     has_summary   INTEGER NOT NULL DEFAULT 0,
@@ -154,8 +155,9 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
     )?;
     tx.execute(
         "INSERT INTO meetings (id, dir, title, source, platform, started_at, duration_ms,
-            media_kind, transcribe, summarize, has_transcript, has_summary, summary, meeting_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            media_kind, transcribe, speakers, summarize, has_transcript, has_summary, summary,
+            meeting_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             meeting.id,
             dir.display().to_string(),
@@ -172,6 +174,7 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
                     .and_then(|v| v.as_str().map(String::from))
             }),
             stage_str(meeting.stages.transcribe.status),
+            stage_str(meeting.stages.speakers.status),
             stage_str(meeting.stages.summarize.status),
             transcript.is_some(),
             summary.is_some(),
@@ -344,6 +347,8 @@ pub struct MeetingRow {
     pub duration_ms: Option<i64>,
     pub media_kind: Option<String>,
     pub transcribe: String,
+    /// Naming speakers from the video.
+    pub speakers: String,
     pub summarize: String,
     pub has_transcript: bool,
     pub has_summary: bool,
@@ -368,15 +373,16 @@ fn row_to_meeting(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingRow> {
         duration_ms: r.get(6)?,
         media_kind: r.get(7)?,
         transcribe: r.get(8)?,
-        summarize: r.get(9)?,
-        has_transcript: r.get(10)?,
-        has_summary: r.get(11)?,
+        speakers: r.get(9)?,
+        summarize: r.get(10)?,
+        has_transcript: r.get(11)?,
+        has_summary: r.get(12)?,
     })
 }
 
 const MEETING_COLUMNS: &str =
     "id, dir, title, source, platform, started_at, duration_ms, media_kind,
-    transcribe, summarize, has_transcript, has_summary";
+    transcribe, speakers, summarize, has_transcript, has_summary";
 
 /// Meetings, newest first.
 pub fn list_meetings(conn: &Connection, filter: &ListFilter) -> Result<Vec<MeetingRow>> {
@@ -516,13 +522,7 @@ mod tests {
 
     fn make_meeting(library: &Path, title: &str, texts: &[&str]) -> PathBuf {
         let mut m = Meeting::new(title, Source::Recorded, Utc::now());
-        m.speakers.insert(
-            "s1".into(),
-            Speaker {
-                name: "Anna".into(),
-                is_me: false,
-            },
-        );
+        m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let dir = library.join("2026").join(&m.id);
         std::fs::create_dir_all(&dir).unwrap();
         m.save(&dir).unwrap();
@@ -538,6 +538,7 @@ mod tests {
                     start_ms: i as u64 * 1000,
                     end_ms: i as u64 * 1000 + 900,
                     speaker: Some("s1".into()),
+                    original_speaker: None,
                     text: t.to_string(),
                     words: vec![],
                 })

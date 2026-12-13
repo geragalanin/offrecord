@@ -7,7 +7,7 @@ use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
 use offrecord_core::import::{ImportMode, import_file};
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
-use offrecord_core::meeting::{Meeting, StageStatus};
+use offrecord_core::meeting::{ChosenBy, Meeting, StageStatus};
 use offrecord_core::native_host::EXTENSION_ID;
 use offrecord_core::notes::{NOTES_JSON, Notes};
 use offrecord_core::pipeline::{self, Strategy};
@@ -15,7 +15,7 @@ use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::templates::{self, Template};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{fsutil, paths, secrets};
+use offrecord_core::{fsutil, naming, paths, secrets, speakers};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -181,6 +181,7 @@ pub struct ConfigPatch {
     theme: Option<Theme>,
     auto_transcribe: Option<bool>,
     auto_summarize: Option<bool>,
+    name_speakers_from_video: Option<bool>,
     /// `null` = Auto.
     transcription_provider: Option<Option<String>>,
     transcription_model: Option<Option<String>>,
@@ -208,6 +209,9 @@ pub fn update_config(state: State<'_, AppState>, patch: ConfigPatch) -> CmdResul
     }
     if let Some(v) = patch.auto_summarize {
         config.auto_summarize = v;
+    }
+    if let Some(v) = patch.name_speakers_from_video {
+        config.name_speakers_from_video = v;
     }
     if let Some(v) = patch.transcription_provider {
         config.transcription.provider = empty_none(v);
@@ -383,6 +387,7 @@ pub struct MeetingCard {
     media_kind: Option<String>,
     thumbnail: Option<String>,
     transcribe: String,
+    speakers: String,
     summarize: String,
 }
 
@@ -421,6 +426,7 @@ pub fn list_meetings(
                 media_kind: r.media_kind,
                 thumbnail: thumb.is_file().then(|| thumb.display().to_string()),
                 transcribe: r.transcribe,
+                speakers: r.speakers,
                 summarize: r.summarize,
             }
         })
@@ -507,11 +513,10 @@ pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String)
     let entry = m
         .speakers
         .entry(speaker)
-        .or_insert(offrecord_core::meeting::Speaker {
-            name: String::new(),
-            is_me: false,
-        });
+        .or_insert_with(|| offrecord_core::meeting::Speaker::new("", false));
     entry.name = name.to_string();
+    // Never replaced by a name read from the video.
+    entry.named_by = Some(ChosenBy::User);
     m.save(&dir).map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
@@ -526,19 +531,60 @@ pub fn merge_speakers(app: AppHandle, id: String, from: String, into: String) ->
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
     let mut t = Transcript::load(&dir).map_err(err)?;
+    let mut m = Meeting::load(&dir).map_err(err)?;
     let from_id = (from != "unknown").then_some(from.as_str());
-    if t.merge_speaker(from_id, &into) == 0 {
+    if speakers::merge(&mut m, &mut t, from_id, &into, ChosenBy::User) == 0 {
         return Ok(());
     }
     t.save(&dir).map_err(err)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    if let Some(gone) = m.speakers.remove(&from) {
-        let kept = m.speakers.entry(into).or_insert_with(|| gone.clone());
-        kept.is_me |= gone.is_me;
-    }
     m.save(&dir).map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
+    changed(&app, Some(id));
+    Ok(())
+}
+
+/// Undoes the merge of `speaker` into another one, by the user or from the
+/// video: its lines go back to it, with its own name.
+#[tauri::command]
+pub fn separate_speakers(app: AppHandle, id: String, speaker: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let mut t = Transcript::load(&dir).map_err(err)?;
+    let mut m = Meeting::load(&dir).map_err(err)?;
+    if !speakers::separate(&mut m, &mut t, &speaker) {
+        return Err("These speakers are no longer merged.".into());
+    }
+    t.save(&dir).map_err(err)?;
+    m.save(&dir).map_err(err)?;
+    let _ = pipeline::rerender_transcript(&dir);
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    Ok(())
+}
+
+/// Reads the speakers' names from the meeting's video again.
+#[tauri::command]
+pub fn name_speakers(app: AppHandle, id: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let m = Meeting::load(&dir).map_err(err)?;
+    if naming::video_path(&dir, &m).is_none() {
+        return Err("This meeting has no video.".into());
+    }
+    if !dir.join("transcript.json").is_file() {
+        return Err("Transcribe the meeting first.".into());
+    }
+    if !jobs::enqueue(
+        &state,
+        Job::NameSpeakers {
+            id: id.clone(),
+            dir,
+            then_summarize: false,
+        },
+    ) {
+        return Err("This meeting is already being processed.".into());
+    }
     changed(&app, Some(id));
     Ok(())
 }

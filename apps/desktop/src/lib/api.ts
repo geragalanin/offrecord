@@ -11,6 +11,8 @@ export interface Config {
   theme: Theme;
   auto_transcribe: boolean;
   auto_summarize: boolean;
+  /** Show a few frames of video meetings to the notes provider to read who talks. */
+  name_speakers_from_video: boolean;
   /** Keep only the audio of recordings older than this many days. */
   auto_audio_only_days?: number | null;
   transcription: {
@@ -103,6 +105,8 @@ export interface MeetingCard {
   media_kind: "video" | "audio" | null;
   thumbnail: string | null;
   transcribe: StageStatus;
+  /** Naming speakers from the video. */
+  speakers: StageStatus;
   summarize: StageStatus;
 }
 
@@ -128,7 +132,7 @@ export interface ProviderInfo {
 
 export interface UsageRecord {
   at: string;
-  kind: "transcription" | "notes";
+  kind: "transcription" | "notes" | "speaker_names";
   provider: string;
   model: string;
   meeting_id?: string;
@@ -178,9 +182,22 @@ export interface UsageView {
   prices_as_of: string;
 }
 
+export type ChosenBy = "user" | "video";
+
 export interface Speaker {
   name: string;
   is_me?: boolean;
+  /** Who gave the name when it is not the automatic one. */
+  named_by?: ChosenBy;
+}
+
+/** Two speakers made one person; `speaker` is `from`'s entry, given back when separated. */
+export interface SpeakerMerge {
+  from: string;
+  into: string;
+  speaker?: Speaker;
+  by: ChosenBy;
+  at: string;
 }
 
 export interface Meeting {
@@ -201,11 +218,14 @@ export interface Meeting {
   language?: string;
   participants?: { name: string; id?: string; is_self?: boolean }[];
   speakers?: Record<string, Speaker>;
-  stages: { finalize: Stage; transcribe: Stage; summarize: Stage };
+  merges?: SpeakerMerge[];
+  stages: { finalize: Stage; transcribe: Stage; speakers: Stage; summarize: Stage };
   recording?: { interrupted?: boolean; mic_captured?: boolean };
   import?: { original_path: string; imported_at: string; mode: string };
   transcription?: ProviderInfo;
   summary?: ProviderInfo;
+  /** Who read the speakers' names from the video. */
+  naming?: ProviderInfo;
   usage?: UsageRecord[];
 }
 
@@ -213,6 +233,8 @@ export interface Segment {
   start_ms: number;
   end_ms: number;
   speaker?: string;
+  /** The speaker the transcription gave this line, before a merge. */
+  original_speaker?: string;
   text: string;
 }
 
@@ -262,6 +284,7 @@ export type ConfigPatch = Partial<{
   theme: Theme;
   auto_transcribe: boolean;
   auto_summarize: boolean;
+  name_speakers_from_video: boolean;
   transcription_provider: string | null;
   transcription_model: string | null;
   transcription_language: string | null;
@@ -292,6 +315,11 @@ export const api = {
   /** Makes `from` the same person as `into` ("unknown": lines without a speaker). */
   mergeSpeakers: (id: string, from: string, into: string) =>
     invoke<void>("merge_speakers", { id, from, into }),
+  /** Undoes the merge of `speaker` into another one. */
+  separateSpeakers: (id: string, speaker: string) =>
+    invoke<void>("separate_speakers", { id, speaker }),
+  /** Reads the speakers' names from the meeting's video. */
+  nameSpeakers: (id: string) => invoke<void>("name_speakers", { id }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
   revealMeeting: (id: string) => invoke<void>("reveal_meeting", { id }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),

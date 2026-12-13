@@ -32,6 +32,11 @@ pub struct Segment {
     /// Speaker id; see `Meeting::speakers` for display names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
+    /// The speaker the transcription gave this line, once it was merged
+    /// into another one (see `Meeting::merges`), so the two can be
+    /// separated again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_speaker: Option<String>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<Word>,
@@ -59,13 +64,39 @@ impl Transcript {
 
     /// Gives the lines of `from` (`None`: lines without a speaker) to
     /// `into`, for one person the transcript split in two (a long
-    /// recording is transcribed in parts). Returns how many lines moved.
+    /// recording is transcribed in parts). Moved lines keep their first
+    /// speaker in `original_speaker`. Returns how many lines moved.
     pub fn merge_speaker(&mut self, from: Option<&str>, into: &str) -> usize {
         let mut moved = 0;
         for s in &mut self.segments {
             if s.speaker.as_deref() == from && from != Some(into) {
+                if let Some(from) = from {
+                    s.original_speaker.get_or_insert_with(|| from.to_string());
+                }
                 s.speaker = Some(into.to_string());
                 moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// Gives the lines that the transcription gave to any of `originals`
+    /// back to `to`: undoes merges. Returns how many lines moved.
+    pub fn separate_speaker(&mut self, originals: &[&str], to: &str) -> usize {
+        let mut moved = 0;
+        for s in &mut self.segments {
+            let Some(original) = s.original_speaker.as_deref() else {
+                continue;
+            };
+            if !originals.contains(&original) {
+                continue;
+            }
+            if s.speaker.as_deref() != Some(to) {
+                s.speaker = Some(to.to_string());
+                moved += 1;
+            }
+            if original == to {
+                s.original_speaker = None;
             }
         }
         moved
@@ -135,6 +166,7 @@ pub fn segments_from_words(words: &[SpeakerWord]) -> Vec<Segment> {
                 start_ms: w.start_ms,
                 end_ms: w.end_ms,
                 speaker: w.speaker.clone(),
+                original_speaker: None,
                 text: String::new(),
                 words: Vec::new(),
             });
@@ -247,6 +279,7 @@ mod tests {
             start_ms: 0,
             end_ms: 1,
             speaker: speaker.map(Into::into),
+            original_speaker: None,
             text: "x".into(),
             words: vec![],
         };
@@ -299,13 +332,7 @@ mod tests {
     #[test]
     fn markdown_uses_speaker_names_and_merges_blocks() {
         let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
-        m.speakers.insert(
-            "s1".into(),
-            Speaker {
-                name: "Anna".into(),
-                is_me: false,
-            },
-        );
+        m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let t = Transcript {
             schema_version: SCHEMA_VERSION,
             language: Some("en".into()),
@@ -316,6 +343,7 @@ mod tests {
                     start_ms: 0,
                     end_ms: 1000,
                     speaker: Some("s1".into()),
+                    original_speaker: None,
                     text: "One.".into(),
                     words: vec![],
                 },
@@ -323,6 +351,7 @@ mod tests {
                     start_ms: 1000,
                     end_ms: 2000,
                     speaker: Some("s1".into()),
+                    original_speaker: None,
                     text: "Two.".into(),
                     words: vec![],
                 },
@@ -330,6 +359,7 @@ mod tests {
                     start_ms: 65_000,
                     end_ms: 66_000,
                     speaker: Some("s2".into()),
+                    original_speaker: None,
                     text: "Three.".into(),
                     words: vec![],
                 },

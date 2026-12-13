@@ -119,6 +119,7 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
             start_ms: secs_to_ms(s.start),
             end_ms: secs_to_ms(s.end),
             speaker: s.speaker.map(|sp| ids.get(&sp)),
+            original_speaker: None,
             text: s.text.trim().to_string(),
             words: Vec::new(),
         })
@@ -130,6 +131,7 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
             start_ms: 0,
             end_ms: resp.duration.map(secs_to_ms).unwrap_or(0),
             speaker: None,
+            original_speaker: None,
             text: text.trim().to_string(),
             words: Vec::new(),
         });

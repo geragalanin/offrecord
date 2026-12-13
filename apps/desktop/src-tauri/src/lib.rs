@@ -205,6 +205,8 @@ pub fn run() {
             commands::rename_meeting,
             commands::rename_speaker,
             commands::merge_speakers,
+            commands::separate_speakers,
+            commands::name_speakers,
             commands::delete_meeting,
             commands::reveal_meeting,
             commands::reveal_path,

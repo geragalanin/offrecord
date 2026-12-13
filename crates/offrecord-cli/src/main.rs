@@ -82,6 +82,9 @@ enum Command {
         #[arg(long)]
         template: Option<String>,
     },
+    /// Name a video meeting's speakers from frames of its video (sent to
+    /// the notes provider), joining speakers the frames show as one person.
+    NameSpeakers { dir: PathBuf },
     /// List note templates.
     Templates,
     /// Rebuild the search index from the library folder.
@@ -322,6 +325,20 @@ async fn main() -> Result<()> {
                     Err(e) => println!("failed: {e}"),
                 }
             }
+        }
+        Command::NameSpeakers { dir } => {
+            let ff = Ffmpeg::locate()?;
+            let (result, records) = offrecord_core::naming::name_speakers(&dir, &config, &ff).await;
+            offrecord_core::usage::append(&records)?;
+            let outcome = result?;
+            reindex_one(&dir)?;
+            println!(
+                "{} frames: {} speakers named, {} merged (details in {})",
+                outcome.frames,
+                outcome.named,
+                outcome.merged,
+                dir.join(offrecord_core::naming::RAW_FILE).display()
+            );
         }
         Command::Templates => {
             for t in offrecord_core::templates::list() {

@@ -13,8 +13,11 @@
 - AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama,
   LM Studio. Auto picks the best provider for each step and falls back when
   one fails.
-- Rename and merge speakers; export transcripts as Markdown, plain text, SRT
-  or WebVTT.
+- Rename, merge and separate speakers; export transcripts as Markdown, plain
+  text, SRT or WebVTT.
+- Speakers named from the video: frames taken while one voice talks go to
+  the notes provider, which reads the name the call app marks as talking;
+  speakers the frames show as one person are merged (and can be separated).
 - Full-text search across titles, notes and transcripts.
 - MCP server for AI agents.
 - Usage and costs: spending per request, service, meeting and period, with an
@@ -61,6 +64,11 @@
 - Collections and tags.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
+- Speakers from the video, next: split a speaker the transcript joined
+  wrongly (frames that keep showing two names; needs each line's part and
+  the provider's own label from stitching); show the frame a name was read
+  from; check the reading on real Meet, Teams and Zoom layouts with each
+  provider, screen sharing included.
 - Long recordings: send OpenAI short samples of each voice from the first part
   (known speaker references), so speakers stay linked even when silent where
   two parts meet; keep each part's offset with the raw responses.

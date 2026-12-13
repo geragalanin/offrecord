@@ -29,6 +29,14 @@ for, unless you turn off **Use another provider if this one fails** (Settings
   OpenAI, xAI, Gemini, or OpenRouter, which passes it to the model it picks)
   or to a local model (Ollama, LM Studio). A local model keeps the notes on
   your computer only while fallback is off or no cloud keys are saved.
+- **Speaker names from the video:** after a video meeting is transcribed, up
+  to 24 still frames of the video, taken while someone talks, go to the same
+  provider as the notes (and in the same order when one fails), with the
+  participant names the call page listed. The frames show what the video
+  shows: people's faces and names, and a shared screen if one was on.
+  Offrecord deletes them once the answer is back; it keeps only the names
+  read. Turn off **Settings → General → Name speakers from the video** to
+  send no frames.
 
 Each provider's own data policy applies to what you send them.
 

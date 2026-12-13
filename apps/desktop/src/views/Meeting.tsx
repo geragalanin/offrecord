@@ -10,8 +10,10 @@ import {
   MoreHorizontal,
   Pencil,
   RefreshCw,
+  ScanFace,
   Search,
   Sparkles,
+  Split,
   Trash2,
   Users,
 } from "lucide-react";
@@ -35,6 +37,7 @@ import {
   type AppInfo,
   type AudioOnlyEstimate,
   api,
+  type ChosenBy,
   errorText,
   type KeptAudio,
   type MeetingDetail,
@@ -164,9 +167,13 @@ function KeepAudioOnlyDialog({
 interface SpeakerRow {
   id: string;
   name: string;
+  /** The name was read from the video (or typed by the user). */
+  namedBy?: ChosenBy;
   color: string;
   talkMs: number;
   segments: Segment[];
+  /** Speakers merged into this one, who can be separated again. */
+  merged: { from: string; name: string; by: ChosenBy }[];
 }
 
 function useSpeakers(detail: MeetingDetail): SpeakerRow[] {
@@ -180,9 +187,13 @@ function useSpeakers(detail: MeetingDetail): SpeakerRow[] {
         row = {
           id,
           name: detail.meeting.speakers?.[id]?.name ?? (id === "unknown" ? "Unknown" : id),
+          namedBy: detail.meeting.speakers?.[id]?.named_by,
           color: speakerColor(rows.size),
           talkMs: 0,
           segments: [],
+          merged: (detail.meeting.merges ?? [])
+            .filter((m) => m.into === id)
+            .map((m) => ({ from: m.from, name: m.speaker?.name ?? m.from, by: m.by })),
         };
         rows.set(id, row);
       }
@@ -199,12 +210,14 @@ function SpeakerTimeline({
   onSeek,
   onRename,
   onMerge,
+  onSeparate,
 }: {
   speakers: SpeakerRow[];
   durationMs: number;
   onSeek: Seek;
   onRename: (row: SpeakerRow) => void;
   onMerge: (row: SpeakerRow) => void;
+  onSeparate: (from: string) => void;
 }) {
   const total = speakers.reduce((a, s) => a + s.talkMs, 0) || 1;
   const span = Math.max(durationMs, ...speakers.flatMap((s) => s.segments.map((x) => x.end_ms)), 1);
@@ -218,9 +231,12 @@ function SpeakerTimeline({
               type="button"
               onClick={() => onRename(s)}
               className="group inline-flex items-center gap-1 font-medium hover:underline"
-              title="Rename speaker"
+              title={s.namedBy === "video" ? "Name read from the video. Rename" : "Rename speaker"}
             >
               {s.name}
+              {s.namedBy === "video" ? (
+                <ScanFace className="h-3 w-3 text-fg-subtle" aria-label="Read from the video" />
+              ) : null}
               <Pencil className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60" />
             </button>
             {speakers.length > 1 ? (
@@ -255,9 +271,69 @@ function SpeakerTimeline({
               />
             ))}
           </div>
+          {s.merged.map((m) => (
+            <div
+              key={m.from}
+              className="mt-1.5 flex items-center gap-1.5 text-[12px] text-fg-subtle"
+            >
+              <Merge className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                Includes {m.name}
+                {m.by === "video" ? ", matched by the video" : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => onSeparate(m.from)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-subtle hover:text-fg"
+                title={`Give ${m.name}'s lines back to ${m.name}`}
+              >
+                <Split className="h-3 w-3" />
+                Separate
+              </button>
+            </div>
+          ))}
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * Reads who is talking from frames of the video: shown while it runs, and
+ * as a button to run it again (or for the first time, when it was off).
+ */
+function NameFromVideo({
+  detail,
+  info,
+  onError,
+}: {
+  detail: MeetingDetail;
+  info: AppInfo;
+  onError: (e: string) => void;
+}) {
+  const { meeting } = detail;
+  if (meeting.media?.kind !== "video" || !detail.media_path || !detail.transcript) return null;
+  if (meeting.stages.speakers?.status === "running") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-[12px] text-fg-muted">
+        <Spinner className="h-3 w-3" /> Reading names from the video…
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      disabled={detail.busy || !!info.llm_error}
+      onClick={() => void api.nameSpeakers(meeting.id).catch((e) => onError(errorText(e)))}
+      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-muted hover:bg-subtle hover:text-fg disabled:pointer-events-none disabled:opacity-50"
+      title={
+        info.llm_error ??
+        "Shows a few frames to your notes provider to read who is talking. Names you typed stay."
+      }
+    >
+      <ScanFace className="h-3 w-3" />
+      Name from video
+    </button>
   );
 }
 
@@ -411,7 +487,7 @@ function MergeSpeaker({
           </button>
         ))}
       </div>
-      <p className="mt-3 text-[12px] text-fg-subtle">To undo, transcribe the meeting again.</p>
+      <p className="mt-3 text-[12px] text-fg-subtle">You can separate them again later.</p>
     </Dialog>
   );
 }
@@ -433,8 +509,12 @@ function NotesPanel({
     meeting.summary?.template ?? info.config.summary.template,
   );
   const [error, setError] = useState<string | null>(null);
+  // Busy after transcription: notes are next, once names are read from the video.
   const running =
-    stage.status === "running" || (detail.busy && meeting.stages.transcribe.status === "done");
+    stage.status === "running" ||
+    (detail.busy &&
+      meeting.stages.transcribe.status === "done" &&
+      meeting.stages.speakers?.status !== "running");
   const hasTranscript = !!detail.transcript;
 
   const write = async () => {
@@ -908,12 +988,15 @@ function CostBadge({ usage }: { usage?: UsageRecord[] }) {
     usage.filter((u) => u.kind === kind).reduce((a, u) => a + (u.cost_usd ?? 0), 0);
   const stt = sum("transcription");
   const notes = sum("notes");
+  const names = sum("speaker_names");
   return (
     <span
       className="tabular"
-      title={`Transcription ${formatUsd(stt)} · Notes ${formatUsd(notes)} (estimate)`}
+      title={`Transcription ${formatUsd(stt)} · Notes ${formatUsd(notes)}${
+        names ? ` · Names from the video ${formatUsd(names)}` : ""
+      } (estimate)`}
     >
-      {formatUsd(stt + notes)} spent
+      {formatUsd(stt + notes + names)} spent
     </span>
   );
 }
@@ -1139,14 +1222,32 @@ export function MeetingView({
               />
               {speakers.length ? (
                 <section>
-                  <h3 className="mb-3 text-[13px] font-semibold text-fg-muted">Speakers</h3>
+                  <div className="mb-3 flex items-center justify-between gap-3">
+                    <h3 className="text-[13px] font-semibold text-fg-muted">Speakers</h3>
+                    <NameFromVideo detail={detail} info={info} onError={setActionError} />
+                  </div>
+                  {meeting.stages.speakers?.status === "failed" ? (
+                    <Notice tone="danger" className="mb-3">
+                      Could not read names from the video: {meeting.stages.speakers.error}
+                    </Notice>
+                  ) : null}
                   <SpeakerTimeline
                     speakers={speakers}
                     durationMs={meeting.duration_ms ?? 0}
                     onSeek={seek}
                     onRename={setRenaming}
                     onMerge={setMerging}
+                    onSeparate={(from) =>
+                      void api
+                        .separateSpeakers(meeting.id, from)
+                        .catch((e) => setActionError(errorText(e)))
+                    }
                   />
+                  {meeting.naming ? (
+                    <div className="mt-3">
+                      <ProducedBy info={info} p={meeting.naming} what="Names read from the video" />
+                    </div>
+                  ) : null}
                 </section>
               ) : null}
             </div>

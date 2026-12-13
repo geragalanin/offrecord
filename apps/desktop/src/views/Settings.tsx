@@ -249,6 +249,16 @@ function General({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
           label="Auto notes"
         />
       </Field>
+      <Field
+        label="Name speakers from the video"
+        hint="After a video meeting is transcribed, a few frames go to your AI notes provider to read who is talking. Speakers it shows as one person are merged; you can separate them."
+      >
+        <Switch
+          checked={c.name_speakers_from_video}
+          onChange={(v) => patch({ name_speakers_from_video: v })}
+          label="Name speakers from the video"
+        />
+      </Field>
     </Section>
   );
 }

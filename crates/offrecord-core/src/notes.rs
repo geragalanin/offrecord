@@ -314,7 +314,9 @@ async fn run(
     let req = JsonRequest {
         system: SYSTEM.to_string(),
         document: transcript_for_model(meeting, &transcript),
+        images: Vec::new(),
         instruction: instruction(&template, language),
+        schema_name: "meeting_notes",
         schema: schema(),
         max_tokens: 16_000,
     };

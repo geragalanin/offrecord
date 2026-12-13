@@ -12,7 +12,7 @@ use crate::audio::{self, PartRange, UploadLimits, UploadPart};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
-use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
+use crate::meeting::{ChosenBy, FailedAttempt, Meeting, ProviderInfo, Stage, StageStatus};
 use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
 use crate::secrets;
@@ -437,6 +437,14 @@ async fn run_transcription(
 
     // Re-read so concurrent title/speaker edits from the UI are not lost.
     let mut latest = Meeting::load(dir)?;
+    // Names read from the video and merges were about the old transcript's
+    // voices; names the user typed stay with their ids.
+    latest
+        .speakers
+        .retain(|_, s| s.named_by != Some(ChosenBy::Video));
+    latest.merges.clear();
+    latest.stages.speakers = Stage::default();
+    latest.naming = None;
     for (id, speaker) in speakers {
         latest.speakers.entry(id).or_insert(speaker);
     }

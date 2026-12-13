@@ -198,10 +198,19 @@ pub struct RecordingTags {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+pub struct TagEditFailure {
+    pub id: String,
+    pub error: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct TagEditResult {
     pub recordings: Vec<RecordingTags>,
     /// Ids that match no meeting.
     pub not_found: Vec<String>,
+    /// Meetings that could not be updated (an unreadable `meeting.json`);
+    /// the others in `recordings` were.
+    pub failed: Vec<TagEditFailure>,
     /// Set when the search index could not be updated yet.
     pub note: Option<String>,
 }
@@ -405,6 +414,7 @@ impl OffrecordServer {
         let mut result = TagEditResult {
             recordings: Vec::new(),
             not_found: Vec::new(),
+            failed: Vec::new(),
             note: None,
         };
         let mut changed_dirs = Vec::new();
@@ -421,8 +431,17 @@ impl OffrecordServer {
             } else {
                 (&[][..], names.as_slice())
             };
-            let (m, changed) = tags::edit(&dir, add, remove)
-                .map_err(|e| format!("Could not update `{id}`: {e}"))?;
+            // One broken meeting must not hide what happened to the others.
+            let (m, changed) = match tags::edit(&dir, add, remove) {
+                Ok(edited) => edited,
+                Err(e) => {
+                    result.failed.push(TagEditFailure {
+                        id: id.clone(),
+                        error: e.to_string(),
+                    });
+                    continue;
+                }
+            };
             if changed {
                 changed_dirs.push(dir);
             }
@@ -446,8 +465,9 @@ impl OffrecordServer {
                 });
             if reindexed.is_err() {
                 result.note = Some(
-                    "Saved. The search index catches up when the Offrecord app next runs, so \
-                     filtering by these tags may miss them until then."
+                    "Saved. The search index catches up within seconds while the Offrecord app \
+                     runs, or at its next launch; until then filtering by these tags may miss \
+                     them."
                         .into(),
                 );
             }
@@ -1038,6 +1058,37 @@ mod tests {
         assert_eq!(removed.recordings[0].tags, ["Acme"]);
         let Json(tags) = server.list_tags().await.unwrap();
         assert_eq!(tags.tags.len(), 1);
+
+        // A meeting whose meeting.json broke after it was indexed is reported,
+        // and the others are still changed and re-indexed.
+        let tmp_index = server.index_path.clone().unwrap();
+        let mut broken = Meeting::new("Broken", Source::Imported, Utc::now());
+        broken.tags = vec!["Acme".into()];
+        let broken_dir = dir.parent().unwrap().join("broken");
+        std::fs::create_dir_all(&broken_dir).unwrap();
+        broken.save(&broken_dir).unwrap();
+        index::index_meeting(&mut index::open(&tmp_index).unwrap(), &broken_dir).unwrap();
+        std::fs::write(broken_dir.join("meeting.json"), "{ not json").unwrap();
+        let Json(partial) = server
+            .add_tags(Parameters(edit(&[&broken.id, &id], &["Later"])))
+            .await
+            .unwrap();
+        assert_eq!(partial.failed.len(), 1);
+        assert_eq!(partial.failed[0].id, broken.id);
+        assert_eq!(partial.recordings.len(), 1);
+        assert!(partial.recordings[0].changed);
+        let Json(later) = server
+            .list_recordings(Parameters(ListParams {
+                query: None,
+                from: None,
+                to: None,
+                source: None,
+                tag: Some("later".into()),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(later.recordings.len(), 1);
 
         for bad in [
             edit(&[&id], &["  # "]),

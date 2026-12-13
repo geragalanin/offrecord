@@ -157,6 +157,9 @@ mod tests {
         );
         assert_eq!(normalize("  # "), None);
         assert_eq!(normalize("\u{7}"), None);
+        // The UI (`lib/tags.ts`) splits and trims on the same white space.
+        assert_eq!(normalize("a\u{85}b"), Some("a b".into()));
+        assert_eq!(normalize("Sales\u{feff}"), Some("Sales\u{feff}".into()));
         let long = "я".repeat(60);
         assert_eq!(normalize(&long).unwrap().chars().count(), MAX_LEN);
         // A cut that ends on a space leaves no trailing space.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasTag, MAX_TAG_LENGTH, normalizeTag, sameTag, tagCounts } from "./tags";
+import { hasTag, MAX_TAG_LENGTH, normalizeTag, sameTag, tagCounts, uniqueTags } from "./tags";
 
 describe("normalizeTag", () => {
   it("cleans up a tag as the backend does", () => {
@@ -7,6 +7,12 @@ describe("normalizeTag", () => {
     expect(normalizeTag("#hiring")).toBe("hiring");
     expect(normalizeTag("Q4   planning\tand\nbudget")).toBe("Q4 planning and budget");
     expect(normalizeTag("  # ")).toBe("");
+  });
+
+  it("splits on the white space Rust splits on", () => {
+    // U+0085 is white space to Rust and not to JS `\s`; U+FEFF the reverse.
+    expect(normalizeTag("a\u0085b")).toBe("a b");
+    expect(normalizeTag("Sales\uFEFF")).toBe("Sales\uFEFF");
   });
 
   it("cuts long tags by characters", () => {
@@ -35,9 +41,19 @@ describe("tag identity", () => {
         {},
       ]),
     ).toEqual([
-      { name: "Acme", count: 1 },
-      { name: "beta", count: 1 },
-      { name: "Продажи", count: 2 },
+      { name: "Acme", count: 1, spellings: 1 },
+      { name: "beta", count: 1, spellings: 1 },
+      { name: "Продажи", count: 2, spellings: 2 },
     ]);
+  });
+
+  it("names a tag by its smallest spelling, as the index does", () => {
+    expect(tagCounts([{ tags: ["sales"] }, { tags: ["Sales"] }])).toEqual([
+      { name: "Sales", count: 2, spellings: 2 },
+    ]);
+  });
+
+  it("cleans up a meeting's own list", () => {
+    expect(uniqueTags(["продажи ", "Продажи", "", "Acme", "Acme"])).toEqual(["продажи", "Acme"]);
   });
 });

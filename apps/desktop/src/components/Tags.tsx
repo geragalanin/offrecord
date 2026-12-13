@@ -1,7 +1,7 @@
 import { Check, Plus, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../lib/api";
-import { normalizeTag, sameTag, type TagCount, tagKey } from "../lib/tags";
+import { normalizeTag, sameTag, type TagCount, tagKey, uniqueTags } from "../lib/tags";
 import { Button, clsx, Dialog, Input, Notice, Popover } from "./ui";
 
 /** Tags under a card's date: the first few, then how many more. */
@@ -222,17 +222,18 @@ export function MeetingTags({
   const remove = async (tag: string) => {
     await api.removeMeetingTag(meetingId, tag).catch((e) => onError(errorText(e)));
   };
+  const shown = uniqueTags(tags);
   return (
     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-      {tags.map((t) => (
+      {shown.map((t) => (
         <TagChip key={t} tag={t} onOpen={() => onOpenTag(t)} onRemove={() => void remove(t)} />
       ))}
       <TagPicker
         library={library}
-        current={tags}
+        current={shown}
         onAdd={add}
         onRemove={remove}
-        compact={tags.length > 0}
+        compact={shown.length > 0}
       />
     </div>
   );
@@ -264,10 +265,12 @@ export function RenameTagDialog({
 
   const typed = normalizeTag(name);
   const merges = !sameTag(typed, tag) && library.some((t) => sameTag(t.name, typed));
-  const unchanged = typed === tag;
+  // Saving the same name still makes hand-edited spellings of it one.
+  const spellings = library.find((t) => sameTag(t.name, tag))?.spellings ?? 1;
+  const unchanged = typed === tag && spellings <= 1;
 
   const save = async () => {
-    if (!typed || unchanged) return;
+    if (!typed || unchanged || saving) return;
     setSaving(true);
     setError(null);
     try {

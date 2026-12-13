@@ -18,7 +18,7 @@ app started it and when, for Settings → Agents.
 | `get_recording` | Title, date, duration, tags, participants, speakers, processing status and the AI notes |
 | `get_transcript` | `[time] Speaker: text` lines; `start`/`end` (`mm:ss`, `hh:mm:ss` or seconds) read part of a long meeting |
 | `get_recording_files` | Absolute paths of the video/audio, the separate microphone and meeting tracks, transcript and notes |
-| `add_tags` | Adds `tags` to the meetings in `ids` (up to 500 meetings and 20 tags); a tag you already have keeps its spelling. Returns each meeting's tags afterwards |
+| `add_tags` | Adds `tags` to the meetings in `ids` (up to 500 meetings and 20 tags); a tag you already have keeps its spelling. Returns each meeting's tags afterwards, ids that match no meeting and meetings it could not update |
 | `remove_tags` | Removes `tags` (any case) from the meetings in `ids`; the meetings stay |
 
 `add_tags` and `remove_tags` are marked as tools that change something, and

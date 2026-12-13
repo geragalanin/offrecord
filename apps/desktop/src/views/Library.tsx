@@ -341,7 +341,11 @@ export function LibraryView({
   const tagFilter = typeof filter === "object" ? filter.tag : null;
   // The library's spelling of the tag, and how many meetings have it.
   const tag = tagFilter
-    ? (library.find((t) => sameTag(t.name, tagFilter)) ?? { name: tagFilter, count: 0 })
+    ? (library.find((t) => sameTag(t.name, tagFilter)) ?? {
+        name: tagFilter,
+        count: 0,
+        spellings: 0,
+      })
     : null;
   const shown = useMemo(() => {
     if (filter === "all") return meetings;

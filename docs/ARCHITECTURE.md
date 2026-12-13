@@ -711,7 +711,9 @@ so clients that ask before a change ask only for these two.
   the app's rules (`offrecord_core::tags`): cleaned-up names, any case, the
   library's spelling for a tag it has. Each meeting's `meeting.json` is
   rewritten only if its tags change; the result lists each meeting's tags
-  after the change and ids that match no meeting.
+  after the change, ids that match no meeting and meetings it could not
+  update (one unreadable `meeting.json` doesn't stop the rest or hide what
+  changed).
 - The server then re-indexes those meetings through `index::open_for_update`,
   which opens an index of the current schema for writing and never creates
   or migrates one, so `list_recordings` with that tag finds them at once.

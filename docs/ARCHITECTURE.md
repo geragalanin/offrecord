@@ -393,6 +393,18 @@ command `merge_speakers`). It rewrites `transcript.json`, `meeting.json` and
 `transcript.md`. Transcribing again replaces the transcript, but names saved
 for s1, s2… stay and go to whoever gets those ids in the new one.
 
+### Playing recordings
+
+The player and the thumbnails load library files by `asset:` addresses. The
+app answers them itself (`media.rs`), in place of Tauri's handler, which sends
+at most 1000 KB per request. macOS asks for each table of an MP4 by its exact
+size and doesn't ask again when less arrives. In a call longer than about an
+hour the sound table is bigger than 1000 KB, so the video played without
+sound. A request that names its end now gets all of it; one without an end
+still gets 1000 KB at a time, so hours of video stay out of memory. The asset
+protocol scope still decides which files can be read: those in the library
+folder.
+
 ### Following playback in the transcript
 
 In a wide window the meeting page has two columns that scroll on their own,

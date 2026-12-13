@@ -8,7 +8,7 @@ use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use offrecord_core::config::Config;
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{Meeting, StageStatus};
-use offrecord_core::transcript::{TRANSCRIPT_MD, Transcript, format_timestamp, speaker_name};
+use offrecord_core::transcript::{TRANSCRIPT_MD, Transcript, format_timestamp};
 use offrecord_core::{mcp_clients, paths};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -23,11 +23,15 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::parts;
+
 const INSTRUCTIONS: &str = "Offrecord stores the user's recorded and imported meetings on their \
-computer. Use `search_transcripts` to find where something was discussed, `list_recordings` to \
-browse by date, `get_recording` for a meeting's details and AI notes, and `get_transcript` (with \
-`start`/`end` to read around a search hit) for what was actually said. Speaker names come from \
-the meeting; 'Me' or the user's own name is the user. Timestamps are positions in the recording.";
+computer. Find a meeting with `list_recordings` (by date) or `search_transcripts` (by words). For \
+what it was about or what was decided, read its AI notes with `get_recording` first. For a detail, \
+use `search_transcripts` with `meeting_id` and `context`. Read `get_transcript` when the exact \
+words or the whole conversation matter; a long one comes in parts, so read them all before you \
+speak about the whole meeting. Speaker names come from the meeting; 'Me' or the user's own name \
+is the user. Timestamps are positions in the recording.";
 
 #[derive(Debug, Clone)]
 pub struct OffrecordServer {
@@ -119,15 +123,26 @@ pub struct TranscriptParams {
     /// End position, `mm:ss`, `hh:mm:ss` or seconds.
     #[serde(default)]
     pub end: Option<String>,
+    /// Continue from this line, as the previous part says; replaces `start`.
+    #[serde(default)]
+    pub from_line: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SearchParams {
-    /// Words to look for (any language).
+    /// Words to look for (any language). A line matches when it has all of
+    /// them, so use one or two words and try other forms of a word.
     pub query: String,
     /// Maximum number of hits (default 20).
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Search only this meeting.
+    #[serde(default)]
+    pub meeting_id: Option<String>,
+    /// Also return this many lines before and after each matching line
+    /// (default 0, at most 10).
+    #[serde(default)]
+    pub context: Option<u32>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -140,11 +155,17 @@ pub struct SearchHit {
     pub speaker: Option<String>,
     /// Matching text; «» marks the match.
     pub snippet: String,
+    /// The line and its neighbours as `[time] Speaker: text`, with `context`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchResults {
     pub hits: Vec<SearchHit>,
+    /// More hits were found than fit: use fewer lines of context, a
+    /// `meeting_id` or other words.
+    pub more: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -192,6 +213,17 @@ pub fn parse_position(s: &str) -> Option<u64> {
         secs = secs * 60.0 + p.trim().parse::<f64>().ok()?;
     }
     (parts.len() <= 3 && secs >= 0.0).then_some((secs * 1000.0) as u64)
+}
+
+/// An optional `start` or `end`; a mistake is an error, because reading from
+/// the beginning instead would look like the answer.
+fn position(s: Option<&str>) -> Result<Option<u64>, String> {
+    match s.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(s) => parse_position(s)
+            .map(Some)
+            .ok_or_else(|| format!("`{s}` is not a position: use mm:ss, hh:mm:ss or seconds")),
+    }
 }
 
 fn date_ms(s: &str, end_of_day: bool) -> Result<i64, String> {
@@ -414,7 +446,8 @@ impl OffrecordServer {
     }
 
     /// What was said in a meeting, as `[time] Speaker: text` lines. Use
-    /// `start`/`end` to read part of a long meeting.
+    /// `start`/`end` to read around a moment. A long transcript comes in
+    /// parts: the answer says which lines it has and how to get the next ones.
     #[tool(name = "get_transcript")]
     pub async fn get_transcript(
         &self,
@@ -429,29 +462,66 @@ impl OffrecordServer {
                 stage(m.stages.transcribe.status)
             )
         })?;
-        let start = p.start.as_deref().and_then(parse_position).unwrap_or(0);
-        let end = p
-            .end
-            .as_deref()
-            .and_then(parse_position)
-            .unwrap_or(u64::MAX);
+        let start = position(p.start.as_deref())?.unwrap_or(0);
+        let end = position(p.end.as_deref())?;
+        let lines = parts::lines(&t, &m.speakers);
+        // Numbered from 1 for the agent.
+        let from = p.from_line.map(|n| (n as usize).saturating_sub(1));
+        let part = parts::part(
+            &lines,
+            from,
+            start,
+            end.unwrap_or(u64::MAX),
+            parts::MAX_BYTES,
+        );
+
         let mut out = format!("# {}\n", m.title);
-        for s in t
-            .segments
-            .iter()
-            .filter(|s| s.end_ms >= start && s.start_ms <= end)
-        {
+        let (Some(&first), Some(&last)) = (part.lines.first(), part.lines.last()) else {
             out.push_str(&format!(
-                "[{}] {}: {}\n",
-                format_timestamp(s.start_ms),
-                speaker_name(&m.speakers, s.speaker.as_deref()),
-                s.text
+                "Nothing was said there. The transcript has {} lines.\n",
+                lines.len()
             ));
+            return Ok(out);
+        };
+        let next = part.next.map(|next| {
+            let same_end = if end.is_some() {
+                " and the same `end`"
+            } else {
+                ""
+            };
+            format!("from_line={}{same_end}", next + 1)
+        });
+        // Said before the text, because an app may cut the end, and after it,
+        // where the agent decides what to do next.
+        if next.is_some() || from.is_some() {
+            out.push_str(&format!(
+                "Lines {}-{} of {}, {}-{} of {}. {}\n\n",
+                first + 1,
+                last + 1,
+                lines.len(),
+                format_timestamp(lines[first].start_ms),
+                format_timestamp(lines[last].end_ms),
+                format_timestamp(lines.iter().map(|l| l.end_ms).max().unwrap_or(0)),
+                match &next {
+                    Some(next) => format!(
+                        "This is only a part: call get_transcript with {next} for the next one."
+                    ),
+                    None => "This is the last part.".to_string(),
+                }
+            ));
+        }
+        for i in part.lines {
+            out.push_str(&lines[i].text);
+            out.push('\n');
+        }
+        if let Some(next) = next {
+            out.push_str(&format!("\n(More follows: {next}.)\n"));
         }
         Ok(out)
     }
 
-    /// Full-text search across all meeting transcripts, titles and notes.
+    /// Full-text search in transcripts, titles and notes of all meetings, or
+    /// of one with `meeting_id`. `context` adds the lines around each hit.
     #[tool(name = "search_transcripts")]
     pub async fn search_transcripts(
         &self,
@@ -459,10 +529,39 @@ impl OffrecordServer {
     ) -> Result<Json<SearchResults>, String> {
         let conn = self.open_index()?;
         let limit = p.limit.unwrap_or(20).clamp(1, 200) as usize;
-        let hits = index::search(&conn, &p.query, limit)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|h| SearchHit {
+        let context = p.context.unwrap_or(0).min(10);
+        let meeting_id = p.meeting_id.as_deref().filter(|id| !id.trim().is_empty());
+        if let Some(id) = meeting_id {
+            // No hits would look like "it was not said".
+            self.meeting_dir(id)?;
+        }
+        // One more than asked for tells whether there are more.
+        let mut found =
+            index::search_in(&conn, &p.query, meeting_id, limit + 1).map_err(|e| e.to_string())?;
+        let mut more = found.len() > limit;
+        found.truncate(limit);
+
+        let mut hits = Vec::new();
+        let mut bytes = 0;
+        for h in found {
+            let lines = match h.line {
+                Some(line) if context > 0 => {
+                    index::lines_around(&conn, &h.meeting_id, line, context)
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .map(|l| {
+                            format!(
+                                "[{}] {}: {}",
+                                format_timestamp(l.start_ms.max(0) as u64),
+                                l.speaker.as_deref().unwrap_or("Unknown"),
+                                l.text
+                            )
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            let hit = SearchHit {
                 meeting_id: h.meeting_id,
                 meeting_title: h.title,
                 meeting_started_at: Utc
@@ -473,9 +572,16 @@ impl OffrecordServer {
                 at: h.start_ms.map(|ms| format_timestamp(ms.max(0) as u64)),
                 speaker: h.speaker,
                 snippet: h.snippet,
-            })
-            .collect();
-        Ok(Json(SearchResults { hits }))
+                lines,
+            };
+            bytes += serde_json::to_string(&hit).map_or(0, |s| s.len());
+            if bytes > parts::MAX_BYTES && !hits.is_empty() {
+                more = true;
+                break;
+            }
+            hits.push(hit);
+        }
+        Ok(Json(SearchResults { hits, more }))
     }
 
     /// Absolute paths of a meeting's files (video/audio, separate tracks,
@@ -658,6 +764,8 @@ mod tests {
             .search_transcripts(Parameters(SearchParams {
                 query: "marketing".into(),
                 limit: None,
+                meeting_id: None,
+                context: None,
             }))
             .await
             .unwrap();
@@ -670,11 +778,13 @@ mod tests {
                 id: id.clone(),
                 start: Some("1:00".into()),
                 end: None,
+                from_line: None,
             }))
             .await
             .unwrap();
         assert!(text.contains("[01:05] Anna: Approved."));
         assert!(!text.contains("marketing"));
+        assert!(!text.contains("part"), "a range that fits says nothing");
 
         let Json(details) = server
             .get_recording(Parameters(IdParams { id: id.clone() }))
@@ -701,6 +811,171 @@ mod tests {
         assert!(err.contains("No recording"));
     }
 
+    /// Adds a three-hour meeting with a line every ten seconds.
+    fn long_meeting(tmp: &tempfile::TempDir) -> String {
+        let lib = tmp.path().join("lib");
+        let mut m = Meeting::new(
+            "Планирование",
+            Source::Recorded,
+            Utc.with_ymd_and_hms(2026, 12, 2, 10, 0, 0).unwrap(),
+        );
+        m.speakers.insert(
+            "s1".into(),
+            Speaker {
+                name: "Anna".into(),
+                is_me: false,
+            },
+        );
+        let dir = lib.join("2026").join("2026-12-02 10.00 Long");
+        std::fs::create_dir_all(&dir).unwrap();
+        m.save(&dir).unwrap();
+        Transcript {
+            schema_version: SCHEMA_VERSION,
+            language: None,
+            provider: "x".into(),
+            model: "m".into(),
+            segments: (0..1080)
+                .map(|i| Segment {
+                    start_ms: i * 10_000,
+                    end_ms: i * 10_000 + 9_000,
+                    speaker: Some("s1".into()),
+                    text: match i {
+                        500 => "Решили отложить marketing до весны.".into(),
+                        _ => format!("Обычная реплика номер {i} про разные дела на неделю."),
+                    },
+                    words: vec![],
+                })
+                .collect(),
+        }
+        .save(&dir)
+        .unwrap();
+        let mut conn = index::open(&tmp.path().join("index.db")).unwrap();
+        index::rebuild(&mut conn, &lib).unwrap();
+        m.id
+    }
+
+    #[tokio::test]
+    async fn a_long_transcript_comes_in_parts() {
+        let (tmp, server, _) = fixture();
+        let id = long_meeting(&tmp);
+        let get = async |from_line: Option<u32>, end: Option<&str>| {
+            server
+                .get_transcript(Parameters(TranscriptParams {
+                    id: id.clone(),
+                    start: None,
+                    end: end.map(String::from),
+                    from_line,
+                }))
+                .await
+                .unwrap()
+        };
+        let next = |text: &str| -> Option<u32> {
+            let rest = &text[text.rfind("(More follows: from_line=")? + 25..];
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        };
+
+        // Follow the server's own directions to the end.
+        let mut from = None;
+        let mut seen = Vec::new();
+        let mut parts = 0;
+        loop {
+            let text = get(from, None).await;
+            assert!(text.len() < parts::MAX_BYTES + 500, "{}", text.len());
+            seen.extend(
+                text.lines()
+                    .filter(|l| l.starts_with('['))
+                    .map(String::from),
+            );
+            parts += 1;
+            match next(&text) {
+                Some(n) => {
+                    assert!(text.contains("This is only a part"));
+                    from = Some(n);
+                }
+                None => {
+                    assert!(text.contains("This is the last part."));
+                    break;
+                }
+            }
+        }
+        assert!(parts > 2, "{parts}");
+        assert_eq!(seen.len(), 1080);
+        assert!(seen[0].starts_with("[00:00] Anna:"));
+        assert!(seen[1079].starts_with("[02:59:50] Anna:"));
+
+        assert!(
+            get(None, Some("2:00:00"))
+                .await
+                .contains("and the same `end`")
+        );
+        assert!(get(Some(5000), None).await.contains("has 1080 lines"));
+    }
+
+    #[tokio::test]
+    async fn a_wrong_position_is_an_error() {
+        let (_tmp, server, id) = fixture();
+        let err = server
+            .get_transcript(Parameters(TranscriptParams {
+                id,
+                start: Some("the beginning".into()),
+                end: None,
+                from_line: None,
+            }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("not a position"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn search_in_one_meeting_with_the_lines_around() {
+        let (tmp, server, short) = fixture();
+        let long = long_meeting(&tmp);
+        let search = async |query: &str, meeting_id: Option<&str>, limit, context| {
+            server
+                .search_transcripts(Parameters(SearchParams {
+                    query: query.into(),
+                    limit,
+                    meeting_id: meeting_id.map(String::from),
+                    context,
+                }))
+                .await
+                .map(|Json(r)| r)
+        };
+
+        let all = search("marketing", None, None, None).await.unwrap();
+        let meetings: Vec<_> = all.hits.iter().map(|h| h.meeting_id.clone()).collect();
+        assert!(meetings.contains(&short) && meetings.contains(&long));
+        assert!(all.hits.iter().all(|h| h.lines.is_empty()));
+
+        let one = search("marketing", Some(&long), None, Some(2))
+            .await
+            .unwrap();
+        assert_eq!(one.hits.len(), 1);
+        assert!(!one.more);
+        assert_eq!(one.hits[0].at.as_deref(), Some("01:23:20"));
+        assert_eq!(one.hits[0].lines.len(), 5);
+        assert!(one.hits[0].lines[2].starts_with("[01:23:20] Anna: Решили отложить"));
+
+        // Many hits with context: the answer still fits, and says it was cut.
+        let many = search("реплика", Some(&long), Some(200), Some(10))
+            .await
+            .unwrap();
+        assert!(many.more && many.hits.len() < 200);
+        assert!(serde_json::to_string(&many).unwrap().len() < parts::MAX_BYTES + 500);
+        assert!(
+            search("реплика", Some(&long), Some(3), None)
+                .await
+                .unwrap()
+                .more
+        );
+
+        let err = search("marketing", Some("missing"), None, None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("No recording"), "{err}");
+    }
+
     #[tokio::test]
     async fn works_without_an_index() {
         let (tmp, _server, id) = fixture();
@@ -723,7 +998,9 @@ mod tests {
             server
                 .search_transcripts(Parameters(SearchParams {
                     query: "budget".into(),
-                    limit: None
+                    limit: None,
+                    meeting_id: None,
+                    context: None,
                 }))
                 .await
                 .is_err()

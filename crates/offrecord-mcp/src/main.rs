@@ -5,6 +5,7 @@
 //! Register it with an agent, for example:
 //! `claude mcp add offrecord -- "~/Library/Application Support/Offrecord/bin/offrecord-mcp"`
 
+mod parts;
 mod server;
 
 use rmcp::ServiceExt;

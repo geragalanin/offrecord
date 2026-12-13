@@ -123,7 +123,7 @@ pub struct TranscriptParams {
     /// End position, `mm:ss`, `hh:mm:ss` or seconds.
     #[serde(default)]
     pub end: Option<String>,
-    /// Continue from this line, as the previous part says; replaces `start`.
+    /// Continue from this line, as the previous part says.
     #[serde(default)]
     pub from_line: Option<u32>,
 }
@@ -163,8 +163,8 @@ pub struct SearchHit {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchResults {
     pub hits: Vec<SearchHit>,
-    /// More hits were found than fit: use fewer lines of context, a
-    /// `meeting_id` or other words.
+    /// There are more hits than these: raise `limit` or use other words. When
+    /// the answer is long already, use less `context` or a `meeting_id`.
     pub more: bool,
 }
 
@@ -224,6 +224,11 @@ fn position(s: Option<&str>) -> Result<Option<u64>, String> {
             .map(Some)
             .ok_or_else(|| format!("`{s}` is not a position: use mm:ss, hh:mm:ss or seconds")),
     }
+}
+
+/// How many to return. Zero is an agent that fills in every parameter.
+fn limit(asked: Option<u32>, default: u32, max: u32) -> usize {
+    asked.filter(|&n| n > 0).unwrap_or(default).min(max) as usize
 }
 
 fn date_ms(s: &str, end_of_day: bool) -> Result<i64, String> {
@@ -343,7 +348,7 @@ impl OffrecordServer {
         &self,
         Parameters(p): Parameters<ListParams>,
     ) -> Result<Json<RecordingList>, String> {
-        let limit = p.limit.unwrap_or(50).clamp(1, 500) as usize;
+        let limit = limit(p.limit, 50, 500);
         let from_ms = p.from.as_deref().map(|d| date_ms(d, false)).transpose()?;
         let to_ms = p.to.as_deref().map(|d| date_ms(d, true)).transpose()?;
         let source = p.source.filter(|s| !s.is_empty());
@@ -464,8 +469,12 @@ impl OffrecordServer {
             )
         })?;
         let start = position(p.start.as_deref())?.unwrap_or(0);
-        let end = position(p.end.as_deref())?;
-        let lines = parts::lines(&t, &m.speakers);
+        // Nothing ends at zero: an agent that fills in every parameter.
+        let end = position(p.end.as_deref())?.filter(|&ms| ms > 0);
+        if end.is_some_and(|end| end < start) {
+            return Err("`end` is before `start`.".into());
+        }
+        let lines = parts::lines(&t, &m.speakers, m.duration_ms);
         // Numbered from 1 for the agent.
         let from = p.from_line.map(|n| (n as usize).saturating_sub(1));
         let part = parts::part(
@@ -477,11 +486,17 @@ impl OffrecordServer {
         );
 
         let mut out = format!("# {}\n", m.title);
+        let whole_end = lines.iter().map(|l| l.end_ms).max().unwrap_or(0);
         let (Some(&first), Some(&last)) = (part.lines.first(), part.lines.last()) else {
-            out.push_str(&format!(
-                "Nothing was said there. The transcript has {} lines.\n",
-                lines.len()
-            ));
+            out.push_str(&match lines.first() {
+                Some(line) => format!(
+                    "No lines in that range. The transcript has {} lines, {}-{}.\n",
+                    lines.len(),
+                    format_timestamp(line.start_ms),
+                    format_timestamp(whole_end),
+                ),
+                None => "The transcript is empty: no speech was recognized.\n".to_string(),
+            });
             return Ok(out);
         };
         let next = part.next.map(|next| {
@@ -502,7 +517,7 @@ impl OffrecordServer {
                 lines.len(),
                 format_timestamp(lines[first].start_ms),
                 format_timestamp(lines[last].end_ms),
-                format_timestamp(lines.iter().map(|l| l.end_ms).max().unwrap_or(0)),
+                format_timestamp(whole_end),
                 match &next {
                     Some(next) => format!(
                         "This is only a part: call get_transcript with {next} for the next one."
@@ -529,11 +544,12 @@ impl OffrecordServer {
         Parameters(p): Parameters<SearchParams>,
     ) -> Result<Json<SearchResults>, String> {
         let conn = self.open_index()?;
-        let limit = p.limit.unwrap_or(20).clamp(1, 200) as usize;
+        let limit = limit(p.limit, 20, 200);
         let context = p.context.unwrap_or(0).min(10);
+        // Some models return minutes of speech as one line.
+        let max_line = parts::MAX_BYTES / (2 * context as usize + 1);
         let meeting_id = p.meeting_id.as_deref().filter(|id| !id.trim().is_empty());
         if let Some(id) = meeting_id {
-            // No hits would look like "it was not said".
             self.meeting_dir(id)?;
         }
         // One more than asked for tells whether there are more.
@@ -555,7 +571,7 @@ impl OffrecordServer {
                                 "[{}] {}: {}",
                                 format_timestamp(l.start_ms.max(0) as u64),
                                 l.speaker.as_deref().unwrap_or("Unknown"),
-                                l.text
+                                parts::shorten(&l.text, max_line)
                             )
                         })
                         .collect()
@@ -581,6 +597,26 @@ impl OffrecordServer {
                 break;
             }
             hits.push(hit);
+        }
+        // An empty answer would look like "it was not said".
+        if hits.is_empty()
+            && let Some(id) = meeting_id
+        {
+            match index::get_meeting(&conn, id).map_err(|e| e.to_string())? {
+                Some(m) if !m.has_transcript => {
+                    return Err(format!(
+                        "`{}` has no transcript (status: {}), so only its title and notes were \
+                         searched.",
+                        m.title, m.transcribe
+                    ));
+                }
+                None => {
+                    return Err(
+                        "This meeting isn't in the search index yet: use `get_transcript`.".into(),
+                    );
+                }
+                _ => {}
+            }
         }
         Ok(Json(SearchResults { hits, more }))
     }
@@ -975,6 +1011,136 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("No recording"), "{err}");
+    }
+
+    /// Adds a meeting with these lines; without any, it has no transcript yet.
+    fn add_meeting(tmp: &tempfile::TempDir, title: &str, lines: &[(u64, u64, &str)]) -> String {
+        let lib = tmp.path().join("lib");
+        let m = Meeting::new(
+            title,
+            Source::Recorded,
+            Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap(),
+        );
+        let dir = lib.join("2026").join(format!("2026-12-03 10.00 {title}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        m.save(&dir).unwrap();
+        if !lines.is_empty() {
+            Transcript {
+                schema_version: SCHEMA_VERSION,
+                language: None,
+                provider: "x".into(),
+                model: "m".into(),
+                segments: lines
+                    .iter()
+                    .map(|&(start_ms, end_ms, text)| Segment {
+                        start_ms,
+                        end_ms,
+                        speaker: None,
+                        text: text.into(),
+                        words: vec![],
+                    })
+                    .collect(),
+            }
+            .save(&dir)
+            .unwrap();
+        }
+        let mut conn = index::open(&tmp.path().join("index.db")).unwrap();
+        index::rebuild(&mut conn, &lib).unwrap();
+        m.id
+    }
+
+    fn search_params(query: &str, meeting_id: &str) -> SearchParams {
+        SearchParams {
+            query: query.into(),
+            limit: None,
+            meeting_id: Some(meeting_id.into()),
+            context: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn no_hits_without_a_transcript_is_an_error() {
+        let (tmp, server, _) = fixture();
+        let id = add_meeting(&tmp, "Just ended", &[]);
+        let search = async |query: &str| {
+            server
+                .search_transcripts(Parameters(search_params(query, &id)))
+                .await
+                .map(|Json(r)| r.hits.len())
+        };
+        let err = search("budget").await.unwrap_err();
+        assert!(err.contains("no transcript (status: pending)"), "{err}");
+        // The title is there to find.
+        assert_eq!(search("ended").await, Ok(1));
+    }
+
+    #[tokio::test]
+    async fn context_of_very_long_lines_fits() {
+        let (tmp, server, _) = fixture();
+        let speech = "обычная речь без пауз ".repeat(800);
+        let ten = 600_000;
+        let id = add_meeting(
+            &tmp,
+            "Text only",
+            &[
+                (0, 0, &speech),
+                (ten, ten, &format!("{speech} бюджет {speech}")),
+                (2 * ten, 2 * ten, &speech),
+            ],
+        );
+        for context in [1, 3, 10] {
+            let Json(r) = server
+                .search_transcripts(Parameters(SearchParams {
+                    context: Some(context),
+                    ..search_params("бюджет", &id)
+                }))
+                .await
+                .unwrap();
+            assert_eq!((r.hits.len(), r.hits[0].lines.len()), (1, 3));
+            assert!(r.hits[0].snippet.contains("«бюджет»"));
+            let bytes = serde_json::to_string(&r).unwrap().len();
+            assert!(bytes < parts::MAX_BYTES + 1000, "{context}: {bytes}");
+        }
+    }
+
+    #[tokio::test]
+    async fn parameters_filled_in_with_nothing_change_nothing() {
+        let (tmp, server, _) = fixture();
+        let id = long_meeting(&tmp);
+        let get = async |start: &str, end: &str, from_line: Option<u32>| {
+            server
+                .get_transcript(Parameters(TranscriptParams {
+                    id: id.clone(),
+                    start: Some(start.into()),
+                    end: Some(end.into()),
+                    from_line,
+                }))
+                .await
+        };
+        let minutes = get("1:00:00", "1:02:00", None).await.unwrap();
+        assert!(minutes.contains("[01:00:00]") && !minutes.contains("[00:00]"));
+        for from_line in [0, 1] {
+            let same = get("1:00:00", "1:02:00", Some(from_line)).await.unwrap();
+            let lines = |s: &str| s.lines().filter(|l| l.starts_with('[')).count();
+            assert_eq!(lines(&same), lines(&minutes));
+            assert!(same.contains("[01:00:00]") && !same.contains("[00:00]"));
+        }
+        assert!(get("", "0", Some(0)).await.unwrap().contains("[00:00]"));
+
+        let err = get("1:00:00", "120", None).await.unwrap_err();
+        assert!(err.contains("before"), "{err}");
+        let none = get("5:00:00", "", None).await.unwrap();
+        assert!(none.contains("1080 lines, 00:00-02:59:59"), "{none}");
+
+        let Json(r) = server
+            .search_transcripts(Parameters(SearchParams {
+                limit: Some(0),
+                context: Some(0),
+                ..search_params("реплика", &id)
+            }))
+            .await
+            .unwrap();
+        assert_eq!((r.hits.len(), r.more), (20, true));
     }
 
     #[tokio::test]

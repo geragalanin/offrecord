@@ -670,7 +670,9 @@ and after the text that it is a part and how to get the next one. Parts
 continue by line number (`from_line`), not by time, because several lines can
 share a second. Search takes one meeting and the lines around a hit, so a
 question about a detail doesn't need the transcript at all; its answer has the
-same limit and says when there is more. These are parameters rather than new
+same limit (very long lines are cut in it) and says when there is more. No hits
+in a meeting without a transcript is an error, because an empty answer reads as
+"it was not said". These are parameters rather than new
 tools: the more tools, the more often an agent picks the wrong one.
 
 The server writes one thing, once per start: `mcp-clients/<name>.json` in the

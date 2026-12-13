@@ -19,7 +19,7 @@ thing it writes is which app started it and when, for Settings → Agents.
 
 AI apps limit how much text one answer may have (Codex and ChatGPT about
 10,000 tokens by default) and cut the rest. So the server returns a long
-transcript in parts of about 30 to 45 minutes of talk, and each part tells the
+transcript in parts of about 20 to 45 minutes of talk, and each part tells the
 agent which lines it has and how to get the next one. For most questions the
 agent doesn't need them: it reads the AI notes first and searches for details.
 

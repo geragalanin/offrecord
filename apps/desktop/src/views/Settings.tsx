@@ -1151,7 +1151,7 @@ function AgentRow({
               {error ? "Try again" : waiting ? "Open again" : outdated ? "Update" : "Connect"}
             </Button>
           ) : (
-            <CopyButton text={command} label="Copy command" />
+            <CopyButton text={command} label="Copy command" disabled={!installed} />
           )}
         </div>
       </div>
@@ -1172,7 +1172,7 @@ function AgentRow({
  * Any app without a row of its own. We don't know where it keeps MCP servers,
  * but its agent does, so the main way is a prompt that asks it to.
  */
-function OtherApps({ path }: { path: string }) {
+function OtherApps({ path, installed }: { path: string; installed: boolean }) {
   const [manual, setManual] = useState(false);
   const loaded = useQuery({ queryKey: keys.otherAgents, queryFn: api.otherAgents });
   return (
@@ -1193,7 +1193,7 @@ function OtherApps({ path }: { path: string }) {
           </StepsToggle>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <CopyButton text={setupPrompt(path)} label="Copy prompt" />
+          <CopyButton text={setupPrompt(path)} label="Copy prompt" disabled={!installed} />
         </div>
       </div>
       {manual ? (
@@ -1256,7 +1256,7 @@ function Agents({ info }: { info: AppInfo }) {
             onRefresh={refetch}
           />
         ))}
-        <OtherApps path={path} />
+        <OtherApps path={path} installed={info.mcp_path != null} />
       </div>
       <p className="text-[13px] text-fg-muted">
         Tools: list_recordings, search_transcripts, get_recording, get_transcript,

@@ -5,15 +5,16 @@
 //! Only the desktop app (or CLI) writes and migrates the index; the MCP server
 //! opens it read-only.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 pub use rusqlite::Connection;
 use rusqlite::{OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::meeting::{MEETING_FILE, Meeting, StageStatus};
-use crate::transcript::{Transcript, speaker_name};
+use crate::transcript::{TRANSCRIPT_JSON, Transcript, speaker_name};
 
 pub const SCHEMA_VERSION: i64 = 1;
 pub const SUMMARY_MD: &str = "summary.md";
@@ -247,6 +248,88 @@ pub fn remove_meeting(conn: &Connection, id: &str) -> Result<()> {
         "DELETE FROM meetings_fts WHERE meeting_id = ?1",
         params![id],
     )?;
+    Ok(())
+}
+
+/// Files of a meeting folder that the index reads.
+const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD];
+
+/// The library folder at one moment: every meeting folder with the newest
+/// modification time of the files the index reads. Comparing two snapshots
+/// finds changes made outside the app (the CLI, Finder, a synced folder).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibrarySnapshot(BTreeMap<PathBuf, Option<SystemTime>>);
+
+impl LibrarySnapshot {
+    pub fn take(library: &Path) -> Self {
+        Self(
+            scan_library(library)
+                .into_iter()
+                .map(|dir| {
+                    let newest = INDEXED_FILES
+                        .iter()
+                        .filter_map(|f| std::fs::metadata(dir.join(f)).ok())
+                        .filter_map(|m| m.modified().ok())
+                        .max();
+                    (dir, newest)
+                })
+                .collect(),
+        )
+    }
+}
+
+/// Meeting folders that appeared or changed, and folders that are gone.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LibraryChanges {
+    pub changed: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
+}
+
+impl LibraryChanges {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// What changed between two snapshots of the same library. A renamed
+/// folder shows up as one removed and one changed folder.
+pub fn diff_snapshots(old: &LibrarySnapshot, new: &LibrarySnapshot) -> LibraryChanges {
+    LibraryChanges {
+        changed: new
+            .0
+            .iter()
+            .filter(|(dir, time)| old.0.get(*dir) != Some(*time))
+            .map(|(dir, _)| dir.clone())
+            .collect(),
+        removed: old
+            .0
+            .keys()
+            .filter(|dir| !new.0.contains_key(*dir))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Brings the index in line with folder changes. Removals go first, so a
+/// renamed folder ends up indexed under its new path.
+pub fn apply_changes(conn: &mut Connection, changes: &LibraryChanges) -> Result<()> {
+    for dir in &changes.removed {
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM meetings WHERE dir = ?1",
+                params![dir.display().to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = id {
+            remove_meeting(conn, &id)?;
+        }
+    }
+    for dir in &changes.changed {
+        if let Err(e) = index_meeting(conn, dir) {
+            tracing::warn!(dir = %dir.display(), "index failed: {e}");
+        }
+    }
     Ok(())
 }
 
@@ -521,5 +604,55 @@ mod tests {
             .unwrap();
         assert_eq!(n, 1);
         assert_eq!(search(&conn, "first", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn follows_folder_changes_made_outside_the_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let kept = make_meeting(&lib, "Kept", &["one"]);
+        let renamed = make_meeting(&lib, "Renamed", &["two"]);
+        let deleted = make_meeting(&lib, "Deleted", &["three"]);
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        rebuild(&mut conn, &lib).unwrap();
+        let before = LibrarySnapshot::take(&lib);
+        assert!(diff_snapshots(&before, &LibrarySnapshot::take(&lib)).is_empty());
+
+        let added = make_meeting(&lib, "Added", &["four"]);
+        let moved = lib.join("2026").join("Renamed by hand");
+        std::fs::rename(&renamed, &moved).unwrap();
+        std::fs::remove_dir_all(&deleted).unwrap();
+        let mut m = Meeting::load(&kept).unwrap();
+        m.title = "Kept, retitled".into();
+        m.save(&kept).unwrap();
+        // Coarse file clocks could leave the time unchanged.
+        std::fs::File::options()
+            .write(true)
+            .open(kept.join(MEETING_FILE))
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+
+        let changes = diff_snapshots(&before, &LibrarySnapshot::take(&lib));
+        let mut changed = changes.changed.clone();
+        changed.sort();
+        let mut expected = vec![added, kept, moved.clone()];
+        expected.sort();
+        assert_eq!(changed, expected);
+        let mut removed = changes.removed.clone();
+        removed.sort();
+        let mut expected = vec![deleted, renamed];
+        expected.sort();
+        assert_eq!(removed, expected);
+
+        apply_changes(&mut conn, &changes).unwrap();
+        let rows = list_meetings(&conn, &ListFilter::default()).unwrap();
+        let mut titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
+        titles.sort();
+        assert_eq!(titles, ["Added", "Kept, retitled", "Renamed"]);
+        let row = rows.iter().find(|r| r.title == "Renamed").unwrap();
+        assert_eq!(row.dir, moved.display().to_string());
+        assert!(search(&conn, "three", 10).unwrap().is_empty());
+        assert_eq!(search(&conn, "two", 10).unwrap().len(), 1);
     }
 }

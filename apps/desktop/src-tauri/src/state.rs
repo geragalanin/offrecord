@@ -72,6 +72,14 @@ impl AppState {
         }
     }
 
+    /// Re-indexes folders that changed outside the app.
+    pub fn apply_library_changes(&self, changes: &index::LibraryChanges) {
+        let mut conn = self.index.lock().expect("index lock");
+        if let Err(e) = index::apply_changes(&mut conn, changes) {
+            tracing::warn!("index update failed: {e}");
+        }
+    }
+
     /// Rebuilds the whole index from the library folder.
     pub fn rebuild_index(&self) {
         let Some(lib) = self.library() else {

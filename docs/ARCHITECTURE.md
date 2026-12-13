@@ -110,6 +110,20 @@ Rules:
   `meeting.json` is created when the recording is finalized and from then on is
   written only by the app (or the CLI), always via write-to-temp + rename.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
+- Importing copies (or moves) the file as it is, except for WebM: browser
+  recordings stamp audio packets a few milliseconds off, which the app's
+  webview can play with crackles although Chrome does not. The import
+  re-encodes that audio (Opus, 128 kbit/s) with even timestamps, keeps real
+  pauses as silence so it stays in sync, and copies the video untouched. If
+  that fails, the file stays as it was.
+- The app rebuilds the index at launch and then checks the library folder
+  every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
+  that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
+  has a new modification time), were renamed or were deleted outside the app
+  (the CLI, Finder, a synced folder) are re-indexed or dropped, and the UI
+  gets `library-changed`. Polling instead of file system events: it works
+  the same on every platform and on network or synced folders, and a stat
+  per file every few seconds costs little.
 
 ## Recording flow (calls in Chrome)
 

@@ -789,6 +789,7 @@ function Snippet({ title, hint, code }: { title: string; hint?: string; code: st
 
 /** What to do next in each app: before connecting, and once connected. */
 const AGENT_HINTS: Record<AgentClientId, { idle: string; connected: string }> = {
+  // Without the extension, through Claude's settings file.
   claude_desktop: {
     idle: "Adds Offrecord to the Claude app's settings.",
     connected: "Quit Claude completely and open it again to load it.",
@@ -830,8 +831,56 @@ function CodeBlock({ code }: { code: string }) {
  * Each way goes through the app's own settings, command or link, so it
  * keeps working if the app moves its config file.
  */
-function ManualSteps({ id, path }: { id: AgentClientId; path: string }) {
+function ManualSteps({
+  client,
+  path,
+  onShowExtension,
+  onAddToConfig,
+}: {
+  client: AgentClient;
+  path: string;
+  onShowExtension: () => void;
+  onAddToConfig: () => void;
+}) {
+  const { id } = client;
   const entry = `"offrecord": {\n  "command": ${JSON.stringify(path)}\n}`;
+  if (client.installer) {
+    return (
+      <Steps
+        steps={[
+          "In Claude, open Settings → Desktop app → Extensions and click Manage.",
+          <div key="file" className="flex flex-wrap items-center gap-2">
+            <span>Drag the extension file onto that page and click Install.</span>
+            <Button size="sm" onClick={onShowExtension}>
+              <FolderOpen className="h-3.5 w-3.5" /> Show file
+            </Button>
+          </div>,
+        ]}
+        other={
+          client.extension ? (
+            "To remove Offrecord from Claude, uninstall it on the same page."
+          ) : client.in_config ? null : client.error ? (
+            <>
+              Or add this inside <code>"mcpServers"</code> in{" "}
+              <code>claude_desktop_config.json</code>, then quit Claude completely and open it
+              again. Offrecord can't do it for you: {client.error}
+              <CodeBlock code={entry} />
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Or add Offrecord to Claude's settings file, then quit Claude completely and open it
+                again. It works the same, without the icon.
+              </span>
+              <Button size="sm" onClick={onAddToConfig}>
+                Add to the file
+              </Button>
+            </div>
+          )
+        }
+      />
+    );
+  }
   // Numbered steps, then another way to do the same.
   const [steps, other]: [ReactNode[], ReactNode] =
     id === "claude_desktop"
@@ -869,7 +918,7 @@ function ManualSteps({ id, path }: { id: AgentClientId; path: string }) {
         : [
             [
               <div key="link" className="flex flex-wrap items-center gap-2">
-                <Button size="sm" onClick={() => void api.openAgentInstallLink("cursor")}>
+                <Button size="sm" onClick={() => void api.openAgentInstaller("cursor")}>
                   <ExternalLink className="h-3.5 w-3.5" /> Add in Cursor
                 </Button>
                 <span>Cursor shows the server and asks to install it.</span>
@@ -881,6 +930,11 @@ function ManualSteps({ id, path }: { id: AgentClientId; path: string }) {
               <CodeBlock code={entry} />
             </>,
           ];
+  return <Steps steps={steps} other={other} />;
+}
+
+/** Numbered steps and, under a line, another way to do the same. */
+function Steps({ steps, other }: { steps: ReactNode[]; other: ReactNode }) {
   return (
     <div className="mt-3 rounded-lg border border-border bg-subtle p-3 text-[12px] text-fg-muted">
       <ol className="flex flex-col gap-3">
@@ -906,21 +960,26 @@ function AgentRow({
   path,
   installed,
   onChange,
+  onRefresh,
 }: {
   client: AgentClient;
   path: string;
   installed: boolean;
   onChange: (clients: AgentClient[]) => void;
+  onRefresh: () => unknown;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
-  const run = async (action: () => Promise<AgentClient[]>) => {
+  // The app's install window is open; the user confirms there.
+  const [waiting, setWaiting] = useState(false);
+  const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
-      onChange(await action());
+      await action();
     } catch (e) {
+      setWaiting(false);
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -928,9 +987,32 @@ function AgentRow({
   };
   const connected = client.connection === "connected";
   const outdated = client.connection === "outdated";
+  useEffect(() => {
+    if (!waiting) return;
+    if (connected) {
+      setWaiting(false);
+      setManual(false);
+      return;
+    }
+    const timer = setInterval(onRefresh, 2000);
+    return () => clearInterval(timer);
+  }, [waiting, connected, onRefresh]);
+  const connect = () =>
+    run(async () => {
+      if (client.installer) {
+        await api.openAgentInstaller(client.id);
+        setWaiting(true);
+      } else {
+        onChange(await api.connectAgent(client.id));
+      }
+    });
+  const disconnect = () => run(async () => onChange(await api.disconnectAgent(client.id)));
   const command = claudeCodeCommand(path, outdated);
-  const problem = error ?? client.error;
+  // An installer doesn't need the config file, readable or not.
+  const problem = error ?? (client.installer ? null : client.error);
   const notFound = client.can_connect && !client.found;
+  const twice = connected && client.extension != null && client.in_config;
+  const off = connected && client.extension === "off";
   // Something went wrong: show the way by hand at once.
   const showManual = client.can_connect && (manual || problem != null);
   // Proof the app loads Offrecord; until then, say what restart it needs.
@@ -940,6 +1022,12 @@ function AgentRow({
     <span className="text-danger">Couldn't connect automatically. {problem}</span>
   ) : notFound ? (
     "Not found on this computer."
+  ) : waiting ? (
+    "Click Install in the Claude window."
+  ) : off ? (
+    "Turned off in Claude. Turn it on in Settings → Desktop app → Extensions."
+  ) : twice ? (
+    "Claude lists Offrecord twice: the extension and an older entry in its settings file."
   ) : outdated ? (
     client.can_connect ? (
       "Set up for another copy of Offrecord. Update to use this one."
@@ -947,7 +1035,9 @@ function AgentRow({
       "Set up for another copy of Offrecord. Run the copied commands in Terminal."
     )
   ) : connected ? (
-    (seen ?? AGENT_HINTS[client.id].connected)
+    (seen ?? (client.extension ? "Ready to use in Claude." : AGENT_HINTS[client.id].connected))
+  ) : client.installer ? (
+    "Opens Claude, which asks to install the Offrecord extension."
   ) : (
     AGENT_HINTS[client.id].idle
   );
@@ -972,7 +1062,11 @@ function AgentRow({
               aria-expanded={manual}
               onClick={() => setManual(!manual)}
             >
-              {connected ? "Not showing up? Set it up by hand" : "Set it up by hand"}
+              {connected
+                ? "Not showing up? Set it up by hand"
+                : waiting
+                  ? "Nothing opened? Set it up by hand"
+                  : "Set it up by hand"}
               <ChevronDown className={clsx("h-3.5 w-3.5", manual && "rotate-180")} />
             </button>
           ) : null}
@@ -980,41 +1074,58 @@ function AgentRow({
         <div className="flex shrink-0 items-center gap-2">
           {connected ? (
             <>
-              <span className="inline-flex items-center gap-1 text-[12px] text-success">
-                <Check className="h-3.5 w-3.5" /> Connected
-              </span>
-              {client.can_connect ? (
+              {off ? (
+                <span className="text-[12px] text-fg-muted">Turned off</span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[12px] text-success">
+                  <Check className="h-3.5 w-3.5" /> Connected
+                </span>
+              )}
+              {twice ? (
+                <Button size="sm" loading={busy} onClick={() => void disconnect()}>
+                  Remove old entry
+                </Button>
+              ) : client.can_connect && client.in_config ? (
                 <Button
                   size="sm"
                   variant="ghost"
                   aria-label={`Remove Offrecord from ${client.name}`}
                   title="Remove"
                   loading={busy}
-                  onClick={() => void run(() => api.disconnectAgent(client.id))}
+                  onClick={() => void disconnect()}
                 >
                   {busy ? null : <Trash2 className="h-3.5 w-3.5" />}
                 </Button>
               ) : null}
             </>
-          ) : client.error ? (
+          ) : client.error && !client.installer ? (
             <Button size="sm" onClick={() => void api.revealPath(client.config_path)}>
               <FolderOpen className="h-3.5 w-3.5" /> Show file
             </Button>
           ) : notFound ? null : client.can_connect ? (
-            <Button
-              size="sm"
-              disabled={!installed}
-              loading={busy}
-              onClick={() => void run(() => api.connectAgent(client.id))}
-            >
-              {error ? "Try again" : outdated ? "Update" : "Connect"}
+            <Button size="sm" disabled={!installed} loading={busy} onClick={() => void connect()}>
+              {error ? "Try again" : waiting ? "Open again" : outdated ? "Update" : "Connect"}
             </Button>
           ) : (
             <CopyButton text={command} label="Copy command" />
           )}
         </div>
       </div>
-      {showManual ? <ManualSteps id={client.id} path={path} /> : null}
+      {showManual ? (
+        <ManualSteps
+          client={client}
+          path={path}
+          onShowExtension={() =>
+            void run(async () => api.revealPath(await api.agentExtensionFile()))
+          }
+          onAddToConfig={() =>
+            void run(async () => {
+              onChange(await api.connectAgent(client.id));
+              setManual(false);
+            })
+          }
+        />
+      ) : null}
     </div>
   );
 }
@@ -1053,6 +1164,7 @@ function Agents({ info }: { info: AppInfo }) {
             path={path}
             installed={info.mcp_path != null}
             onChange={(list) => queryClient.setQueryData(keys.agents, list)}
+            onRefresh={refetch}
           />
         ))}
       </div>

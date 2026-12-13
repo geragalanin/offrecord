@@ -23,16 +23,25 @@ Open **Agents (MCP)** in the app's sidebar:
 
 | App | What to do |
 | --- | --- |
-| Claude Desktop | Click **Connect**, then quit Claude completely and open it again. |
+| Claude Desktop | Click **Connect**, then **Install** in the Claude window that opens. No restart needed. |
 | Claude Code | Click **Copy command** and run it in Terminal. It works in every project and in the Claude app's Code tab. |
 | ChatGPT and Codex | Click **Connect**; restart the ChatGPT app or Codex if it's open. The ChatGPT desktop app, the Codex CLI and the IDE extension share one config. |
 | Cursor | Click **Connect**; restart Cursor if it's open. |
 
-**Connect** adds an `offrecord` entry to that app's config file and changes
-nothing else in it; the trash button removes the entry. Each row shows whether
-the app is connected, or **Update** when it points at another copy of the
-server, and when the app last loaded Offrecord ("Last loaded 2 hours ago").
-Until a connected app has loaded it, the row says what restart it needs.
+For Claude Desktop, **Connect** opens an extension that starts the server
+installed with Offrecord, so it stays up to date. Remove it or switch it off
+in Claude: Settings → Desktop app → Extensions. If you added Offrecord to
+Claude's settings file before, Claude lists it twice; **Remove old entry**
+takes it out of the file.
+
+For ChatGPT and Codex and for Cursor, **Connect** adds an `offrecord` entry to
+the app's config file and changes nothing else in it; the trash button removes
+the entry.
+
+Each row shows whether the app is connected, or **Update** when it points at
+another copy of the server, and when the app last loaded Offrecord ("Last
+loaded 2 hours ago"). Until a connected app has loaded it, the row says what
+restart it needs.
 
 If Offrecord can't connect an app (the app isn't found, or its config file
 can't be read or changed), the row says why and shows the steps to do it by
@@ -57,12 +66,18 @@ Claude Code:
 claude mcp add --scope user offrecord -- "$HOME/Library/Application Support/Offrecord/bin/offrecord-mcp"
 ```
 
-Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json`,
-or Settings → Desktop app → Extensions → Edit config), Cursor
-(`~/.cursor/mcp.json`) and most other apps: add `offrecord` under
-`mcpServers`, keeping the servers already there, and restart the app. In
-Cursor, **Add in Cursor** under Set it up by hand opens Cursor's own install
-prompt instead.
+Claude Desktop: in Settings → Desktop app → Extensions → Manage, drop the
+file that **Show file** under Set it up by hand opens. If your organization
+blocks extensions, use Claude's settings file as below; it works the same,
+without the icon.
+
+Cursor: **Add in Cursor** under Set it up by hand opens Cursor's own install
+prompt.
+
+Cursor (`~/.cursor/mcp.json`), Claude Desktop's settings file
+(`~/Library/Application Support/Claude/claude_desktop_config.json`, or
+Edit config on the Extensions page) and most other apps: add `offrecord` under
+`mcpServers`, keeping the servers already there, and restart the app.
 
 ```json
 {

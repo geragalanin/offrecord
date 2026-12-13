@@ -575,6 +575,23 @@ mod tests {
         assert_eq!(parse_position("x"), None);
     }
 
+    #[test]
+    fn listed_tools_are_the_ones_served() {
+        let mut served: Vec<String> = OffrecordServer::new()
+            .tool_router
+            .list_all()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let mut listed: Vec<&str> = offrecord_core::mcp_tools::TOOLS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        served.sort();
+        listed.sort();
+        assert_eq!(served, listed);
+    }
+
     #[tokio::test]
     async fn list_search_and_read() {
         let (_tmp, server, id) = fixture();

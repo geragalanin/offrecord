@@ -823,6 +823,20 @@ works while the app is closed. A newer app changes the index's schema (version
 asks to open the app. Tools: `list_recordings`, `get_recording`,
 `get_transcript`, `search_transcripts`, `get_recording_files`.
 
+**Long transcripts come in parts** (`parts.rs`). Apps limit a tool's answer:
+Codex and ChatGPT cut it at about 10,000 tokens by default, Claude Code moves
+more than 50,000 characters to a file. A 90-minute call in Russian is over
+that, and to the agent a cut answer looks like the whole meeting. So an answer
+has at most 32,000 bytes (Codex counts a token per 4 bytes), and says before
+and after the text that it is a part and how to get the next one. Parts
+continue by line number (`from_line`), not by time, because several lines can
+share a second. Search takes one meeting and the lines around a hit, so a
+question about a detail doesn't need the transcript at all; its answer has the
+same limit (very long lines are cut in it) and says when there is more. No hits
+in a meeting without a transcript is an error, because an empty answer reads as
+"it was not said". These are parameters rather than new
+tools: the more tools, the more often an agent picks the wrong one.
+
 The server writes one thing, once per start: `mcp-clients/<name>.json` in the
 app data folder (`offrecord_core::mcp_clients`) with the name and version the
 app sends, the server's path and the time. They come with `initialize`, or
@@ -834,9 +848,9 @@ Agents shows "Last loaded 2 hours ago" for a connected app (and the restart
 it needs until then). One file per name, so apps starting the server at once
 don't overwrite each other. Names are matched to rows by part (`claude-code`,
 `claude`, `codex`/`chatgpt`/`openai`, `cursor`; Claude Desktop sends
-`claude-ai`), and only starts of the current server path count, so an old
-install doesn't vouch for a new entry. Connect and Remove forget the app's
-record for the same reason.
+`claude-ai` and `local-agent-mode-Offrecord`), and only starts of the current
+server path count, so an old install doesn't vouch for a new entry. Connect
+and Remove forget the app's record for the same reason.
 
 Stdio rather than a local HTTP server: the agent starts the binary itself, so
 there is no port, no access token to keep secret and nothing to switch on, and
@@ -897,6 +911,21 @@ locking; user scope makes the server work in every project and in the Claude
 app's Code tab. Every row shows whether the app lists the server with the
 current path ("Update" when it points at another copy), re-read when the
 window gets focus so a command run in Terminal shows up.
+
+**Any other app** gets a prompt (`setupPrompt` in `src/lib/agents.ts`): the
+server's data and the task to add it. Each app keeps MCP servers in its own
+place and format, and they change; its agent knows them or can look them up,
+while a list of ours would go stale. The prompt says that the server is
+already installed, so the agent doesn't look for a package with this name and
+run someone else's code, and to add it for all projects, because many command
+line tools add it to the current folder only. The settings to paste by hand
+are under "Set it up by hand", closed like in the other rows.
+
+Offrecord can't read such an app's config, so the server's record of who
+started it is the only sign that the prompt worked. Names that match no row are
+listed under Other apps ("Last loaded by gemini-cli just now"): the title the
+app sends, or its name without a `-client` ending. They stay for 30 days after
+the last start, because nothing tells that Offrecord was removed there.
 
 ## UI
 

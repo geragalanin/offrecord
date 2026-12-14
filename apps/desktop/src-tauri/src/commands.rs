@@ -136,6 +136,12 @@ pub fn agent_clients() -> Vec<agents::AgentClient> {
     agents::clients(&mcp_binary().display().to_string())
 }
 
+/// Other AI apps that loaded the MCP server lately.
+#[tauri::command(async)]
+pub fn other_agents() -> Vec<agents::OtherAgent> {
+    agents::others(&mcp_binary().display().to_string())
+}
+
 /// The path agents start the server with, once it is installed.
 fn installed_mcp() -> CmdResult<String> {
     let mcp = mcp_binary();

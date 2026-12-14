@@ -235,4 +235,6 @@ for every recording older than a chosen age, once or automatically.
 Open **Agents (MCP)** in the sidebar and click **Connect** next to your app.
 Claude Desktop opens and asks to install the Offrecord extension; restart
 ChatGPT, Codex or Cursor after connecting it. For Claude Code, copy the command
-and run it in Terminal. More in [mcp.md](mcp.md).
+and run it in Terminal. For any other AI app, click **Copy prompt** next to
+**Other apps** and paste it into the app's chat: its agent does the rest. More
+in [mcp.md](mcp.md).

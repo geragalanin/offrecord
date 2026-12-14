@@ -109,6 +109,12 @@ export interface AgentClient {
   off: boolean;
 }
 
+/** An app without a row of its own that loaded the MCP server lately. */
+export interface OtherAgent {
+  name: string;
+  last_seen_ms: number;
+}
+
 /** A recording still in progress, or stopped and being saved to the library. */
 export interface PendingRecording {
   id: string;
@@ -414,6 +420,7 @@ export const api = {
     invoke<void>("set_budget", { budgetUsd, pause }),
   waveform: (id: string) => invoke<Waveform>("waveform", { id }),
   agentClients: () => invoke<AgentClient[]>("agent_clients"),
+  otherAgents: () => invoke<OtherAgent[]>("other_agents"),
   connectAgent: (id: AgentClientId) => invoke<AgentClient[]>("connect_agent", { id }),
   disconnectAgent: (id: AgentClientId) => invoke<AgentClient[]>("disconnect_agent", { id }),
   /** Opens the app's own install window (Claude's extension, Cursor's link). */

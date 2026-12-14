@@ -392,11 +392,20 @@ export function Notice({
 }
 
 /** Copies text with a short "Copied" confirmation. */
-export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+export function CopyButton({
+  text,
+  label = "Copy",
+  disabled,
+}: {
+  text: string;
+  label?: string;
+  disabled?: boolean;
+}) {
   const [done, setDone] = useStateTimeout();
   return (
     <Button
       size="sm"
+      disabled={disabled}
       onClick={() => {
         void navigator.clipboard.writeText(text);
         setDone();

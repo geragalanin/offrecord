@@ -12,10 +12,16 @@ thing it writes is which app started it and when, for Settings → Agents.
 | Tool | What it returns |
 | --- | --- |
 | `list_recordings` | Meetings, newest first; filter by words, `from`/`to` dates (`YYYY-MM-DD`, UTC days) or `source` (`recorded`, `imported`); `limit` (default 50, at most 500) |
-| `search_transcripts` | Matching lines across all transcripts, titles and notes, with meeting, time and speaker; `limit` (default 20, at most 200) |
+| `search_transcripts` | Matching lines across all transcripts, titles and notes, with meeting, time and speaker; `meeting_id` searches one meeting, `context` adds up to 10 lines before and after each match; `limit` (default 20, at most 200) |
 | `get_recording` | Title, date, duration, participants, speakers, processing status and the AI notes |
-| `get_transcript` | `[time] Speaker: text` lines; `start`/`end` (`mm:ss`, `hh:mm:ss` or seconds) read part of a long meeting |
+| `get_transcript` | `[time] Speaker: text` lines; `start`/`end` (`mm:ss`, `hh:mm:ss` or seconds) read around a moment; a long transcript comes in parts, continued with `from_line` |
 | `get_recording_files` | Absolute paths of the video/audio, the separate microphone and meeting tracks, transcript and notes |
+
+AI apps limit how much text one answer may have (Codex and ChatGPT about
+10,000 tokens by default) and cut the rest. So the server returns a long
+transcript in parts of about 20 to 45 minutes of talk, and each part tells the
+agent which lines it has and how to get the next one. For most questions the
+agent doesn't need them: it reads the AI notes first and searches for details.
 
 ## Setup
 
@@ -27,6 +33,7 @@ Open **Agents (MCP)** in the app's sidebar:
 | Claude Code | Click **Copy command** and run it in Terminal. It works in every project and in the Claude app's Code tab. |
 | ChatGPT and Codex | Click **Connect**; restart the ChatGPT app or Codex if it's open. The ChatGPT desktop app, the Codex CLI and the IDE extension share one config. |
 | Cursor | Click **Connect**; restart Cursor if it's open. |
+| Other apps | Click **Copy prompt** and paste it into the app's chat. Its agent finds where the app keeps MCP servers, adds Offrecord there and tells you how to check it. |
 
 For Claude Desktop, **Connect** opens an extension that starts the server
 installed with Offrecord, so it stays up to date. Remove it or switch it off
@@ -41,13 +48,15 @@ the entry.
 Each row shows whether the app is connected, or **Update** when it points at
 another copy of the server, and when the app last loaded Offrecord ("Last
 loaded 2 hours ago"). Until a connected app has loaded it, the row says what
-restart it needs.
+restart it needs. **Other apps** lists every other app that loaded Offrecord in
+the last 30 days, so you can see that the prompt worked.
 
 If Offrecord can't connect an app (the app isn't found, or its config file
 can't be read or changed), the row says why and shows the steps to do it by
 hand; Offrecord leaves the file alone, and **Show file** opens it. **Set it up
 by hand** shows the same steps at any time, for example when a connected app
-doesn't show Offrecord.
+doesn't show Offrecord. Under **Other apps** it has the settings to paste
+yourself, for an app whose agent can't change them.
 
 The desktop app installs the server to
 `~/Library/Application Support/Offrecord/bin/offrecord-mcp` (macOS),

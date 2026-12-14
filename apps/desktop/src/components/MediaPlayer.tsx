@@ -260,6 +260,15 @@ function readout(ms: number, spans: Span[]): string {
 }
 
 /**
+ * Where the readout goes over the bar. It shifts by its own width as the mouse
+ * moves along, so it ends where the bar does, however long the name is.
+ */
+function readoutAt(ratio: number): React.CSSProperties {
+  const at = `${ratio * 100}%`;
+  return { left: at, transform: `translateX(-${at})` };
+}
+
+/**
  * Invisible range input on top of a custom seek bar: it gives clicking,
  * dragging, keyboard control and accessibility for free.
  */
@@ -442,8 +451,8 @@ function VideoPlayer({
           />
           {hover != null ? (
             <div
-              className="tabular pointer-events-none absolute bottom-5 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] text-white"
-              style={{ left: `${Math.min(0.92, Math.max(0.08, hover)) * 100}%` }}
+              className="tabular pointer-events-none absolute bottom-5 max-w-full truncate rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] text-white"
+              style={readoutAt(hover)}
             >
               {readout(hover * c.duration * 1000, spans)}
             </div>
@@ -628,8 +637,8 @@ function AudioPlayer({
                 style={{ left: `${hover * 100}%` }}
               />
               <div
-                className="tabular pointer-events-none absolute -top-7 z-10 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-bg px-1.5 py-0.5 text-[11px] text-fg"
-                style={{ left: `${Math.min(0.92, Math.max(0.08, hover)) * 100}%` }}
+                className="tabular pointer-events-none absolute -top-7 z-10 max-w-full truncate rounded-md border border-border bg-bg px-1.5 py-0.5 text-[11px] text-fg"
+                style={readoutAt(hover)}
               >
                 {readout(hover * durationMs, spans)}
               </div>

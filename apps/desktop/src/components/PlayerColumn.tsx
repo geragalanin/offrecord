@@ -65,7 +65,9 @@ export function PlayerColumn({
         if (!document.fullscreenElement) scrolledTo.current = e.currentTarget.scrollTop;
         measure();
       }}
-      className="scrollbar-none min-w-0 lg:min-h-0 lg:overflow-y-auto"
+      // The audio player shows the time under the mouse above its card: the column
+      // starts 16 px higher for it, or it would be cut off.
+      className="scrollbar-none min-w-0 lg:min-h-0 lg:overflow-y-auto lg:has-[audio]:-mt-4"
     >
       <div
         // Buttons after the player stay clear of it when the keyboard reaches them.
@@ -76,7 +78,7 @@ export function PlayerColumn({
           ref={playerRef}
           // Speakers slide under the round corners at the bottom; the square top and
           // a pixel above it hide them there, also when the screen scales by 125%.
-          className="-mt-px rounded-b-xl bg-bg pt-px lg:sticky lg:z-10"
+          className="-mt-px rounded-b-xl bg-bg pt-px lg:sticky lg:z-10 lg:has-[audio]:pt-[17px]"
           style={{ top }}
         >
           {player}

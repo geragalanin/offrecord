@@ -32,6 +32,16 @@ pub struct Part {
     pub next: Option<usize>,
 }
 
+/// A line as agents read it. Without a speaker nobody is named: "Unknown"
+/// would pass for one person who said it all.
+pub fn line_text(start_ms: u64, speaker: Option<&str>, text: &str) -> String {
+    let time = format_timestamp(start_ms);
+    match speaker {
+        Some(speaker) => format!("[{time}] {speaker}: {text}"),
+        None => format!("[{time}] {text}"),
+    }
+}
+
 /// The transcript as lines. Their numbers don't depend on what is asked for,
 /// so a part can start where the last one ended: several lines can share a
 /// second, so a time would repeat or lose some.
@@ -44,8 +54,8 @@ pub fn lines(
         .iter()
         .enumerate()
         .flat_map(|(i, s)| {
-            let speaker = speaker_name(speakers, s.speaker.as_deref());
-            let time = format_timestamp(s.start_ms);
+            let id = s.speaker.as_deref();
+            let speaker = id.map(|id| speaker_name(speakers, Some(id)));
             // Models that return only text give minutes of speech no end: it
             // lasts until the next line.
             let end_ms = if s.end_ms > s.start_ms {
@@ -59,7 +69,7 @@ pub fn lines(
                 .map(|text| Line {
                     start_ms: s.start_ms,
                     end_ms,
-                    text: format!("[{time}] {speaker}: {text}"),
+                    text: line_text(s.start_ms, speaker.as_deref(), text),
                 })
                 .collect::<Vec<_>>()
         })
@@ -144,6 +154,13 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_line_without_a_speaker_names_nobody() {
+        let t = transcript(&[(61_000, 62_000, "Hello.".into())]);
+        let all = lines(&t, &BTreeMap::new(), None);
+        assert_eq!(all[0].text, "[01:01] Hello.");
     }
 
     /// Follows `next` until the end, as an agent would.

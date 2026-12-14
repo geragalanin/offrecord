@@ -794,11 +794,10 @@ impl OffrecordServer {
                         .map_err(|e| e.to_string())?
                         .into_iter()
                         .map(|l| {
-                            format!(
-                                "[{}] {}: {}",
-                                format_timestamp(l.start_ms.max(0) as u64),
-                                l.speaker.as_deref().unwrap_or("Unknown"),
-                                parts::shorten(&l.text, max_line)
+                            parts::line_text(
+                                l.start_ms.max(0) as u64,
+                                l.speaker.as_deref(),
+                                &parts::shorten(&l.text, max_line),
                             )
                         })
                         .collect()
@@ -1415,6 +1414,8 @@ mod tests {
                 .unwrap();
             assert_eq!((r.hits.len(), r.hits[0].lines.len()), (1, 3));
             assert!(r.hits[0].snippet.contains("«бюджет»"));
+            // Nobody knows who spoke: no "Unknown" in front.
+            assert!(r.hits[0].lines[0].starts_with("[00:00] обычная"));
             let bytes = serde_json::to_string(&r).unwrap().len();
             assert!(bytes < parts::MAX_BYTES + 1000, "{context}: {bytes}");
         }

@@ -467,9 +467,15 @@ function NotesPanel({
     </div>
   );
 
-  // Make "[12:05]" timestamps in notes clickable.
+  // Make "[12:05]" timestamps in notes clickable. Links open in the browser:
+  // a plain one would take the app's own window to the website.
   const components = useMemo(
     () => ({
+      a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
+        <a href={href} target="_blank" rel="noreferrer">
+          {children}
+        </a>
+      ),
       p: ({ children }: { children?: React.ReactNode }) => <p>{linkTimes(children, onSeek)}</p>,
       li: ({ children }: { children?: React.ReactNode }) => <li>{linkTimes(children, onSeek)}</li>,
     }),

@@ -5,6 +5,7 @@ mod calls;
 mod claude_extension;
 mod commands;
 mod jobs;
+mod media;
 mod pending;
 mod state;
 mod storage;
@@ -157,6 +158,8 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(tray::app_menu);
     let app = builder
+        // In place of Tauri's own handler (see media.rs).
+        .register_asynchronous_uri_scheme_protocol("asset", media::serve)
         .setup(|app| {
             let (tx, rx) = mpsc::unbounded_channel();
             let state = AppState::new(tx, extension_dir(app))?;

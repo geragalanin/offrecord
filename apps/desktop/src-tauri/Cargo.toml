@@ -41,6 +41,8 @@ dirs = "7.0.0"
 base64 = "0.22"
 # Packs the Claude extension (claude_extension.rs); stored, not compressed.
 zip = { version = "9.9", default-features = false }
+# Reads the file paths the web view asks for (media.rs).
+percent-encoding = "2.3.2"
 
 # Windows and Linux start a second copy when Offrecord is opened again.
 [target.'cfg(not(target_os = "macos"))'.dependencies]

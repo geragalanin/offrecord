@@ -839,7 +839,7 @@ const callsStatus: CallsStatus = {
   detect: true,
   record_mic: true,
   shrink_prompt: false,
-  modes: { zoom: "audio" },
+  modes: { webex: "audio" },
   records_video: true,
   apps: [
     { id: "zoom", name: "Zoom", short_name: "Zoom", ask: true, installed: true, icon: null },

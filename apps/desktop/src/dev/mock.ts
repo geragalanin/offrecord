@@ -364,6 +364,7 @@ const detail: MeetingDetail = {
     },
   },
   dir: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync",
+  size: { total_bytes: 1_468_000_000, video_bytes: 1_420_000_000 },
   media_path: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync/video.mp4",
   transcript: {
     language: "en",
@@ -713,6 +714,8 @@ export function install() {
             summary: undefined,
             tags: card.tags,
           },
+          size:
+            card.media_kind === "audio" ? { total_bytes: 21_400_000, video_bytes: 0 } : detail.size,
           media_path:
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
           transcript: card.transcribe === "done" ? detail.transcript : null,

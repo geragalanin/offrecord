@@ -276,6 +276,8 @@ export interface Notes {
 export interface MeetingDetail {
   meeting: Meeting;
   dir: string;
+  /** Space the meeting's folder takes, and the video's part of it. */
+  size: { total_bytes: number; video_bytes: number };
   media_path: string | null;
   transcript: Transcript | null;
   notes: Notes | null;

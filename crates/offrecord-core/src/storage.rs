@@ -212,6 +212,29 @@ pub fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
+/// How much space one meeting takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MeetingSize {
+    /// Every file in the meeting's folder.
+    pub total_bytes: u64,
+    /// The video's part of it, 0 without a video.
+    pub video_bytes: u64,
+}
+
+/// Space used by the meeting in `dir`.
+pub fn meeting_size(dir: &Path, meeting: &Meeting) -> MeetingSize {
+    let video_bytes = meeting
+        .media
+        .as_ref()
+        .filter(|m| m.kind == MediaKind::Video)
+        .and_then(|m| fs::metadata(dir.join(&m.file)).ok())
+        .map_or(0, |f| f.len());
+    MeetingSize {
+        total_bytes: dir_size(dir),
+        video_bytes,
+    }
+}
+
 /// A meeting whose video could be removed.
 #[derive(Debug, Clone)]
 pub struct VideoMeeting {
@@ -265,6 +288,7 @@ pub fn library_usage(library: &Path) -> LibraryUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::meeting::Source;
 
     #[test]
     fn audio_names_do_not_clobber() {
@@ -286,5 +310,36 @@ mod tests {
         fs::write(dir.path().join("a/b/two"), [0u8; 5]).unwrap();
         assert_eq!(dir_size(dir.path()), 15);
         assert_eq!(dir_size(&dir.path().join("missing")), 0);
+    }
+
+    #[test]
+    fn a_meeting_takes_its_whole_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("tracks")).unwrap();
+        fs::write(dir.path().join("video.mp4"), [0u8; 100]).unwrap();
+        fs::write(dir.path().join("tracks/mic.opus"), [0u8; 20]).unwrap();
+        let mut m = Meeting::new("M", Source::Recorded, Utc::now());
+        let media = |kind, file: &str| {
+            Some(Media {
+                kind,
+                file: file.into(),
+                width: None,
+                height: None,
+            })
+        };
+        let size = |m: &Meeting| {
+            let s = meeting_size(dir.path(), m);
+            (s.total_bytes, s.video_bytes)
+        };
+
+        m.media = media(MediaKind::Video, "video.mp4");
+        assert_eq!(size(&m), (120, 100));
+        // Audio is not a video, and neither is a video that is gone.
+        m.media = media(MediaKind::Audio, "tracks/mic.opus");
+        assert_eq!(size(&m), (120, 0));
+        m.media = media(MediaKind::Video, "missing.mp4");
+        assert_eq!(size(&m), (120, 0));
+        m.media = None;
+        assert_eq!(size(&m), (120, 0));
     }
 }

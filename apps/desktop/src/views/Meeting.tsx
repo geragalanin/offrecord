@@ -910,6 +910,19 @@ function TranscriptPanel({
   );
 }
 
+/** How much space the meeting takes, with the video's part in the tooltip. */
+function DiskSize({ size }: { size: MeetingDetail["size"] }) {
+  const { total_bytes: total, video_bytes: video } = size;
+  if (!total) return null;
+  const other = Math.max(0, total - video);
+  const parts = `video ${formatBytes(video)} · other files ${formatBytes(other)}`;
+  return (
+    <span className="tabular" title={video ? `On disk: ${parts}` : "On disk"}>
+      {formatBytes(total)}
+    </span>
+  );
+}
+
 /** What processing this meeting cost so far. */
 function CostBadge({ usage }: { usage?: UsageRecord[] }) {
   if (!usage?.length) return null;
@@ -1113,6 +1126,7 @@ export function MeetingView({
               <div className="mr-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-muted">
                 <span>{formatDateTime(meeting.started_at)}</span>
                 {meeting.duration_ms ? <span>{formatDuration(meeting.duration_ms)}</span> : null}
+                <DiskSize size={detail.size} />
                 {participants.length ? (
                   <span className="inline-flex items-center gap-1" title={participants.join(", ")}>
                     <Users className="h-3.5 w-3.5" />

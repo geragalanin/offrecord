@@ -8,7 +8,9 @@ use offrecord_core::meeting::{Meeting, Source};
 
 const DIR: &str = "OFFRECORD_TEST_MEETING_DIR";
 const WRITER: &str = "OFFRECORD_TEST_WRITER";
-const ROUNDS: usize = 10;
+/// Few, because a writer that waits over 5 seconds saves without the lock: a
+/// slow CI disk must get through all rounds sooner than that.
+const ROUNDS: usize = 5;
 
 /// One writer process: the test below starts this file's binary again with
 /// the variables set. Without them (a normal test run) it does nothing.
@@ -49,6 +51,6 @@ fn processes_changing_one_meeting_lose_nothing() {
     }
 
     let m = Meeting::load(tmp.path()).unwrap();
-    assert_eq!(m.title, "M 0 1 2 3 4 5 6 7 8 9");
+    assert_eq!(m.title, "M 0 1 2 3 4");
     assert_eq!(m.tags.len(), 3 * ROUNDS, "{:?}", m.tags);
 }

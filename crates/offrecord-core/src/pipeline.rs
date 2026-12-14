@@ -443,7 +443,7 @@ async fn run_transcription(
     };
     // Applied to the meeting as it is now: the title, speakers or tags may
     // have been edited during the run.
-    let (latest, record) = Meeting::update(dir, |m| {
+    let (latest, record) = Meeting::update_or(dir, meeting.clone(), |m| {
         for (id, speaker) in speakers {
             m.speakers.entry(id).or_insert(speaker);
         }

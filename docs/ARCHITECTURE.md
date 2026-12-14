@@ -131,8 +131,10 @@ Rules:
   - Where the folder can't be locked (some network drives) or another process
     holds the lock for over 5 seconds, the change is saved without it and the
     log says so: a rare lost edit is better than a library that can't be
-    edited or a window that hangs. A lock also doesn't reach another computer
-    through a synced folder; there the sync tool decides which copy wins.
+    edited or a window that hangs. For the next minute, changes of that
+    meeting don't wait for the lock again. A lock also doesn't reach another
+    computer through a synced folder; there the sync tool decides which copy
+    wins.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
 - Importing copies (or moves) the file as it is, with two exceptions. If
   either fails, the file is imported as it was; only a full disk fails the

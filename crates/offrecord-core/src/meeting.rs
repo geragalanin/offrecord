@@ -25,6 +25,10 @@ pub const LOCK_FILE: &str = ".meeting.lock";
 /// track of it, and UI commands wait on the main thread.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const LOCK_RETRY: Duration = Duration::from_millis(10);
+/// After giving up on a lock, changes of that meeting don't wait for it again
+/// for this long: otherwise each edit, and each thread in the queue, would
+/// take another [`LOCK_WAIT`] while the other process hangs.
+const LOCK_STUCK_FOR: Duration = Duration::from_secs(60);
 /// Current schema version of `meeting.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -316,8 +320,8 @@ impl Meeting {
         // Threads queue here first: this works on drives without file locks,
         // and only another process can make the file lock below wait.
         let turn = turn(dir);
-        let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
-        let _lock = lock_folder(dir, LOCK_WAIT);
+        let mut gave_up = turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = lock_in_turn(dir, &mut gave_up, LOCK_WAIT);
         let (mut meeting, on_disk) = match (Self::load(dir), last_known) {
             (Ok(m), _) => (m.clone(), Some(m)),
             (Err(_), Some(m)) => (m, None),
@@ -331,13 +335,26 @@ impl Meeting {
     }
 }
 
-/// The turn of this process's threads to change one meeting. One per folder,
-/// so renaming a tag across the library doesn't hold up an edit of another
-/// meeting. Entries stay: a path per meeting changed since launch.
-fn turn(dir: &Path) -> Arc<Mutex<()>> {
-    static TURNS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+/// The turn of this process's threads to change one meeting, holding when it
+/// last gave up on another process's lock.
+type Turn = Arc<Mutex<Option<Instant>>>;
+
+/// One turn per folder, so renaming a tag across the library doesn't hold up
+/// an edit of another meeting. Entries stay: a path per meeting changed since
+/// launch.
+fn turn(dir: &Path) -> Turn {
+    static TURNS: Mutex<BTreeMap<PathBuf, Turn>> = Mutex::new(BTreeMap::new());
     let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
     turns.entry(dir.to_path_buf()).or_default().clone()
+}
+
+/// [`lock_folder`] that waits only once for a process that hangs. A lock that
+/// is free again is still taken at once.
+fn lock_in_turn(dir: &Path, gave_up: &mut Option<Instant>, wait: Duration) -> Option<File> {
+    let stuck = gave_up.is_some_and(|at| at.elapsed() < LOCK_STUCK_FOR);
+    let lock = lock_folder(dir, if stuck { Duration::ZERO } else { wait });
+    *gave_up = lock.is_none().then(Instant::now);
+    lock
 }
 
 /// Locks a meeting folder against other processes until the file is dropped.
@@ -412,9 +429,17 @@ mod tests {
 
     #[test]
     fn threads_changing_different_fields_lose_nothing() {
-        const ROUNDS: usize = 10;
         let (tmp, _) = saved_meeting();
-        let dir = tmp.path();
+        change_different_fields_at_once(tmp.path());
+        // Nor on a drive without file locks, where only the threads' own
+        // queue keeps them apart.
+        let (tmp, _) = saved_meeting();
+        std::fs::create_dir(tmp.path().join(LOCK_FILE)).unwrap();
+        change_different_fields_at_once(tmp.path());
+    }
+
+    fn change_different_fields_at_once(dir: &Path) {
+        const ROUNDS: usize = 10;
         let start = std::sync::Barrier::new(4);
         // Each writer adds to its own field, so a lost change shows as a
         // missing entry, not only in the last round.
@@ -499,6 +524,24 @@ mod tests {
             let (m, ()) = update.join().unwrap();
             assert_eq!((m.title.as_str(), m.tags.len()), ("Theirs", 1));
         });
+    }
+
+    #[test]
+    fn a_process_that_hangs_is_waited_for_once() {
+        let (tmp, _) = saved_meeting();
+        let theirs = lock_folder(tmp.path(), Duration::ZERO).unwrap();
+        let mut gave_up = None;
+        let wait = Duration::from_millis(100);
+        let started = Instant::now();
+        assert!(lock_in_turn(tmp.path(), &mut gave_up, wait).is_none());
+        assert!(started.elapsed() >= wait);
+        let started = Instant::now();
+        assert!(lock_in_turn(tmp.path(), &mut gave_up, LOCK_WAIT).is_none());
+        assert!(started.elapsed() < LOCK_WAIT);
+
+        drop(theirs);
+        assert!(lock_in_turn(tmp.path(), &mut gave_up, wait).is_some());
+        assert!(gave_up.is_none());
     }
 
     #[test]

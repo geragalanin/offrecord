@@ -28,6 +28,7 @@ pub mod staging;
 pub mod stitch;
 pub mod storage;
 pub mod stt;
+pub mod tags;
 pub mod templates;
 pub mod transcript;
 pub mod usage;

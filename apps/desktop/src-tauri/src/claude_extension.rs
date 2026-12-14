@@ -48,7 +48,7 @@ fn manifest(command: &str, version: &str) -> Value {
         "name": NAME,
         "display_name": "Offrecord",
         "version": version,
-        "description": "Search and read the meetings you recorded with Offrecord. Runs on this computer, read-only.",
+        "description": "Search, read and tag the meetings you recorded with Offrecord. Runs on this computer and changes nothing but tags.",
         "author": { "name": AUTHOR, "url": REPOSITORY },
         "repository": { "type": "git", "url": REPOSITORY },
         "icon": "icon.png",
@@ -161,7 +161,10 @@ mod tests {
         let manifest: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(manifest["version"], "1.2.3");
         assert_eq!(manifest["server"]["mcp_config"]["command"], CMD);
-        assert_eq!(manifest["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            manifest["tools"].as_array().unwrap().len(),
+            mcp_tools::TOOLS.len()
+        );
         for file in [&manifest["icon"], &manifest["server"]["entry_point"]] {
             assert!(zip.by_name(file.as_str().unwrap()).is_ok(), "{file}");
         }

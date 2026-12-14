@@ -37,8 +37,8 @@ Each provider's own data policy applies to what you send them.
 
 - **AI agents (MCP):** apps you connect in Settings → Agents (Claude,
   ChatGPT and Codex, Cursor and others) can search and read your meetings,
-  and send what they read to their own model provider. Offrecord's server
-  sends nothing itself.
+  add or remove their tags, and send what they read to their own model
+  provider. Offrecord's server sends nothing itself.
 
 ## Update checks
 

@@ -1232,7 +1232,7 @@ function Agents({ info }: { info: AppInfo }) {
   return (
     <Section
       title="Agents (MCP)"
-      description="Let Claude, ChatGPT, Codex, Cursor and other AI apps search and read your meetings. The server runs on this computer, read-only, and works while Offrecord is closed."
+      description="Let Claude, ChatGPT, Codex, Cursor and other AI apps search, read and tag your meetings. The server runs on this computer, works while Offrecord is closed, and changes nothing but tags."
     >
       {!info.mcp_path ? (
         <Notice className="mb-4">
@@ -1259,8 +1259,8 @@ function Agents({ info }: { info: AppInfo }) {
         <OtherApps path={path} installed={info.mcp_path != null} />
       </div>
       <p className="text-[13px] text-fg-muted">
-        Tools: list_recordings, search_transcripts, get_recording, get_transcript,
-        get_recording_files.
+        Tools: list_recordings, list_tags, search_transcripts, get_recording, get_transcript,
+        get_recording_files, add_tags, remove_tags.
       </p>
     </Section>
   );

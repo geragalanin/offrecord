@@ -1,8 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 
+/** What the library shows: everything, one source, or one tag. */
+export type LibraryFilter = "all" | "recorded" | "imported" | { tag: string };
+
 export type Route =
-  | { view: "library"; filter: "all" | "recorded" | "imported" }
+  | { view: "library"; filter: LibraryFilter }
   | { view: "meeting"; id: string; at?: number }
   | { view: "settings"; section: SettingsSection }
   | { view: "usage" };

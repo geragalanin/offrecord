@@ -57,6 +57,9 @@ fn secs(ms: u64) -> String {
     format!("{:.3}", ms as f64 / 1000.0)
 }
 
+/// Fills a late start of the sound, and holes in it, with silence.
+const FROM_ZERO: &str = "aresample=async=1:first_pts=0";
+
 /// A cut that starts this early is found by reading the file from its
 /// beginning. Seeking goes by the picture: when that starts after the sound,
 /// it skips the first words.
@@ -87,6 +90,9 @@ fn encode_upload(
     if let Some((start, end)) = range_ms {
         args.extend(["-t".into(), secs(end.saturating_sub(start))]);
     }
+    // Services read the sound and not when the file says it starts, so silence
+    // stands for a late start: else every line would come too early.
+    args.extend(["-af".into(), FROM_ZERO.into()]);
     args.extend(
         ["-vn", "-ac", "1", "-ar", "16000", "-c:a", codec, "-b:a"]
             .into_iter()
@@ -281,7 +287,7 @@ pub fn loudness_envelope(ff: &Ffmpeg, input: &Path) -> Result<Vec<f32>, FfmpegEr
             "-map",
             "0:a:0",
             "-af",
-            "aresample=async=1:first_pts=0",
+            FROM_ZERO,
             "-ac",
             "1",
             "-ar",

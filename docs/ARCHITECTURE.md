@@ -43,7 +43,7 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
   templates/                   your note templates (the same id replaces a built-in)
   cache/waveforms/             player loudness overviews (rebuildable)
   cache/names-review/<id>/     frames a review of speaker names shows, until
-                               it is applied
+                               it is applied or the video is removed
   logs/
 ```
 
@@ -510,7 +510,9 @@ and sends it one line per request; the line's time is the text's time.
   player use. A video whose sound began after the picture would otherwise
   have every line cut too early. Cuts in the first half minute are found by
   reading from the start: seeking goes by the picture, and would skip words
-  said before it begins.
+  said before it begins. Every upload, for other models too, has silence where
+  the sound hasn't begun: services read the samples and not the time the file
+  says they start, so the lines would come out early.
 - **Who speaks.** The microphone also hears the others when the user has no
   headphones. How loud that echo is against the meeting track is measured in
   the recording (the usual ratio while the others talk), and only what is
@@ -895,8 +897,8 @@ queues them all, one at a time).
   id>/`, `naming::review_frames_dir`), not in the library, which keeps only
   the meeting's own files; the webview gets them as data URLs
   (`names_review_frames`), since it may read only the library folder.
-  Applying the review, a new transcript or deleting the meeting removes
-  them, and at launch frames whose review is gone (a meeting deleted or a
+  Applying the review, a new transcript, removing the video or deleting the
+  meeting removes them, and at launch frames whose review is gone (a meeting deleted or a
   library left outside the app) are removed too; a lost cache costs only
   the pictures.
 - **After a crash** mid-run the job is queued again as a review: whether
@@ -1088,7 +1090,8 @@ Videos take most of the library's space. **Keep audio only**
 (`offrecord_core::storage`) extracts the video's sound into an `.m4a` file
 (copied without re-encoding when it is AAC), checks that it is as long as the
 video, points `meeting.json` at it and records `video_removed`; the app then
-moves the video to the Trash. Transcript, notes, separate tracks and thumbnail
+moves the video to the Trash and removes the frames a review of names kept.
+Transcript, notes, separate tracks and thumbnail
 stay. It runs for one meeting, for every recording older than a chosen age, or
 automatically a few times a day (off by default). The meeting is marked busy
 meanwhile, so no transcription reads a file that is being replaced.

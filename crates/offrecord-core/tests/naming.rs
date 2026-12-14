@@ -7,7 +7,7 @@ use chrono::Utc;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{
-    ChosenBy, Media, MediaKind, Meeting, NameChange, Source, StageStatus, Why,
+    ChosenBy, Media, MediaKind, Meeting, NameChange, NamesReview, Source, StageStatus, Why,
 };
 use offrecord_core::naming::{Choice, Mode, RAW_FILE, apply_review, name_speakers, wants_names};
 use offrecord_core::pipeline::transcribe_meeting;
@@ -132,6 +132,15 @@ async fn speakers_are_named_and_joined_from_the_video() {
     let dir = tmp.path().join("m");
     video_meeting(&ff, &dir);
 
+    // An older reading still waits for review.
+    let old: NamesReview = serde_json::from_value(json!({
+        "info": {"provider": "openai", "model": "m", "at": Utc::now()},
+        "frames_read": 1,
+        "changes": [{"kind": "rename", "speaker": "s1", "name": "Vera Sokolova"}]
+    }))
+    .unwrap();
+    Meeting::update(&dir, |m| m.names_review = Some(old)).unwrap();
+
     assert!(wants_names(&dir, &Meeting::load(&dir).unwrap()));
     let (result, records) = name_speakers(&dir, &cfg, &ff, &Mode::Apply).await;
     let outcome = result.unwrap();
@@ -170,6 +179,7 @@ async fn speakers_are_named_and_joined_from_the_video() {
     );
 
     let m = Meeting::load(&dir).unwrap();
+    assert!(m.names_review.is_none(), "the older reading is out of date");
     assert_eq!(m.stages.speakers.status, StageStatus::Done);
     assert_eq!(m.speakers["s1"].name, "Anna Petrova");
     assert_eq!(m.speakers["s1"].named_by, Some(ChosenBy::Video));

@@ -142,8 +142,7 @@ export interface MeetingCard {
   media_kind: "video" | "audio" | null;
   thumbnail: string | null;
   transcribe: StageStatus;
-  /** Naming speakers from the video. */
-  /** "review": names read from the video wait for the user. */
+  /** Naming speakers from the video; "review": the names wait for the user. */
   speakers: StageStatus | "review";
   summarize: StageStatus;
   /** Sorted without regard to case. */

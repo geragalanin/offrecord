@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::Utc;
+use offrecord_core::audio;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{Media, MediaKind, Meeting, Source, StageStatus, Tracks};
@@ -489,6 +490,41 @@ async fn a_bad_key_ends_it_without_waiting_for_the_rest() {
     assert!(asked <= 16, "{asked} requests");
 }
 
+#[test]
+fn an_upload_has_silence_until_the_sound_begins() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let file = |name: &str| tmp.path().join(name).display().to_string();
+    // The sound begins 3 s into the video, with speech 2 s later.
+    talking(&ff, &tmp.path().join("sound.m4a"), 8, &[(2.0, 4.0)]);
+    let (sound, video) = (file("sound.m4a"), file("video.mp4"));
+    let picture = "color=c=gray:s=160x90:r=5:d=11";
+    let args = ["-f", "lavfi", "-i", picture, "-itsoffset", "3", "-i"];
+    let codecs = ["-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a"];
+    ff.run([&args[..], &[&sound], &codecs, &["copy", &video]].concat())
+        .unwrap();
+
+    // Services read the samples, not when the file says they start.
+    let heard_at = |start_ms, end_ms| {
+        let range = audio::PartRange { start_ms, end_ms };
+        let part = audio::encode_part(&ff, video.as_ref(), tmp.path(), "mix", 16, range);
+        let (part, samples) = (part.unwrap().path.display().to_string(), file("raw"));
+        ff.run([
+            "-i", &part, "-f", "s16le", "-ac", "1", "-ar", "16000", &samples,
+        ])
+        .unwrap();
+        let bytes = std::fs::read(&samples).unwrap();
+        let loud = |b: &[u8; 2]| i16::from_le_bytes(*b).unsigned_abs() > 1500;
+        start_ms + bytes.as_chunks().0.iter().position(loud).unwrap() as u64 / 16
+    };
+    let whole = heard_at(0, 11_000);
+    assert!(near(whole, 5000), "{whole}");
+    let cut = heard_at(4_000, 11_000);
+    assert!(near(cut, 5000), "{cut}");
+}
+
 /// Transcribes a video whose sound or picture starts late (seconds) and has
 /// speech at `talk` of the sound. Returns where the line is and how many
 /// loud frames (50 ms) of it were sent.
@@ -537,7 +573,7 @@ async fn late_video(ff: &Ffmpeg, sound: &str, picture: &str, talk: (f64, f64)) -
         .expect("audio");
     let part = tmp.path().join("sent.ogg");
     std::fs::write(&part, &body[audio..]).unwrap();
-    let heard = offrecord_core::audio::loudness_envelope(ff, &part).unwrap();
+    let heard = audio::loudness_envelope(ff, &part).unwrap();
     let loud = heard.iter().filter(|v| **v > 0.01).count();
     (Transcript::load(&dir).unwrap().segments[0].start_ms, loud)
 }

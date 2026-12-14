@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use offrecord_core::import;
+use offrecord_core::naming;
 use offrecord_core::storage::{self, Estimate, LibraryUsage, VideoMeeting};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -45,6 +46,9 @@ fn convert(state: &AppState, id: &str, dir: &Path) -> Result<KeptAudio, String> 
         .and_then(|ff| storage::keep_audio_only(ff, dir).map_err(|e| e.to_string()));
     state.busy.lock().expect("busy lock").remove(id);
     let done = result?;
+    // Pictures of the call go with its video. A review that waits still shows
+    // when each name was read.
+    let _ = std::fs::remove_dir_all(naming::review_frames_dir(id));
     state.reindex(dir);
     let (in_trash, note) = match crate::commands::move_to_trash(&done.video_path) {
         Ok(()) => (true, None),

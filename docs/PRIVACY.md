@@ -12,7 +12,7 @@ Offrecord has no servers and no telemetry.
   in the app data folder, so Settings → Agents can show that a connection
   works.
 - Frames of a video whose speaker names wait for your review, in the app data
-  folder, until you apply the review.
+  folder, until you apply the review or remove the video.
 - Deleted meetings, and videos removed by **Keep audio only**, go to the
   system Trash, so they stay on your computer until you empty it.
 
@@ -44,8 +44,8 @@ fails** (Settings → Transcription and Settings → AI notes).
   Offrecord keeps only the names read, except for a meeting whose names you
   review before they apply (an older meeting, or **Name from video**): up to
   three frames per speaker stay in the app data folder, to show you
-  where each name was read, until you apply the review or the meeting is
-  transcribed again or deleted. Turn off **Settings → General → Name
+  where each name was read, until you apply the review, or the video is
+  removed, or the meeting is transcribed again or deleted. Turn off **Settings → General → Name
   speakers from the video** to send no frames from new recordings.
 
 Each provider's own data policy applies to what you send them.

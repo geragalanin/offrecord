@@ -1455,6 +1455,8 @@ async fn run(
             match mode {
                 Mode::Apply => {
                     let (named, merged) = apply(&mut changed, &mut transcript, &plan);
+                    // An older reading that waited is about the speakers before.
+                    changed.names_review = None;
                     if changed.participants.is_empty() {
                         changed.participants = participants_seen(&sightings);
                     }
@@ -1500,6 +1502,7 @@ async fn run(
             split,
             transcript,
         } => {
+            let _ = std::fs::remove_dir_all(review_frames_dir(&latest.id));
             transcript::write_markdown(dir, &latest, &transcript)?;
             Ok((
                 Outcome {

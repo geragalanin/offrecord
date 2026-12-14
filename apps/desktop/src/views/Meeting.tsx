@@ -877,7 +877,11 @@ function NamesReviewDialog({
                       draggable={false}
                     />
                   ) : (
-                    <Notice>This frame is no longer kept. Read the names again to see it.</Notice>
+                    <Notice>
+                      {meeting.media?.kind === "video"
+                        ? "This frame is no longer kept. Read the names again to see it."
+                        : "This frame was removed with the video."}
+                    </Notice>
                   )}
                   <p className="mt-1 text-[12px] text-fg-muted">
                     At {formatClock(zoomed.at_ms)}, while {r.name} talked alone: the call app marks
@@ -1893,7 +1897,9 @@ export function MeetingView({
                       <NameFromVideo detail={detail} info={info} onError={setActionError} />
                     ) : null}
                   </div>
-                  {meeting.stages.speakers?.status === "failed" ? (
+                  {/* Without the video there is nothing to try again. */}
+                  {meeting.stages.speakers?.status === "failed" &&
+                  meeting.media?.kind === "video" ? (
                     <Notice tone="danger" className="mb-3">
                       Could not read names from the video: {meeting.stages.speakers.error}
                     </Notice>

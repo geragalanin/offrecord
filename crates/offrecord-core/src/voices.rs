@@ -509,6 +509,12 @@ fn reach(marks: &[(u64, Mark)]) -> u64 {
     reach
 }
 
+/// When a line ends. A word whose end the provider left out would end before it
+/// starts.
+fn end_of(line: &Segment) -> u64 {
+    line.end_ms.max(line.start_ms)
+}
+
 /// Who says a line, if the frames tell: whoever is marked in it, else in the
 /// frames before and after it, or in one close by (see [`reach`]).
 fn whose(line: &Segment, marks: &[(u64, Mark)], reach: u64) -> Option<usize> {
@@ -516,8 +522,9 @@ fn whose(line: &Segment, marks: &[(u64, Mark)], reach: u64) -> Option<usize> {
         Mark::Person(who) => Some(who),
         Mark::Stranger | Mark::Nobody => None,
     };
+    let end_ms = end_of(line);
     let first = marks.partition_point(|(at, _)| *at < line.start_ms);
-    let after = marks.partition_point(|(at, _)| *at <= line.end_ms);
+    let after = marks.partition_point(|(at, _)| *at <= end_ms);
     if let [(_, mark), rest @ ..] = &marks[first..after] {
         let same = rest.iter().all(|(_, other)| other == mark);
         return person(*mark).filter(|_| same);
@@ -531,7 +538,7 @@ fn whose(line: &Segment, marks: &[(u64, Mark)], reach: u64) -> Option<usize> {
         return person(x);
     }
     let before = before.map(|(at, mark)| (line.start_ms - at, mark));
-    let next = next.map(|(at, mark)| (at - line.end_ms, mark));
+    let next = next.map(|(at, mark)| (at - end_ms, mark));
     let (distance, mark) = before.into_iter().chain(next).min_by_key(|(d, _)| *d)?;
     person(mark).filter(|_| distance * 4 <= reach)
 }
@@ -574,7 +581,7 @@ fn split(
                 Mark::Stranger | Mark::Nobody => None,
             });
             let distance =
-                |at: u64| line.start_ms.saturating_sub(at) + at.saturating_sub(line.end_ms);
+                |at: u64| line.start_ms.saturating_sub(at) + at.saturating_sub(end_of(line));
             *who = named.min_by_key(|(at, _)| distance(*at)).map(|(_, p)| p);
         }
     }
@@ -702,6 +709,26 @@ mod tests {
             .chain(own.iter().map(|(who, names)| (ME, *who, *names)))
             .collect();
         name_of(&read(&all, user), REMOTE)
+    }
+
+    #[test]
+    fn a_line_that_ends_before_it_starts_is_a_moment() {
+        // A provider gave a word of its own no end, so the line "ends" at 0.
+        let mut lines: Vec<Segment> = (0..12).map(|i| line("s1", i * 10, 8)).collect();
+        let asked = moments(&lines);
+        let both = ["Anna", "Boris"];
+        let sightings: Vec<Sighting> = (0..12).map(|i| sighting(both[i / 6], &both)).collect();
+        lines.push(Segment {
+            end_ms: 0,
+            ..line("s1", 119, 0)
+        });
+        let t = transcript(lines);
+        let known = Known::default();
+        let found = found(&t, &Frames::new(&asked, &sightings, &known), &|_| false);
+        // It goes with the lines next to it.
+        assert_eq!(name_of(&found, "s1").as_deref(), Some("Anna"));
+        assert_eq!(name_of(&found, "s1-2").as_deref(), Some("Boris"));
+        assert_eq!(found.splits[0].lines.last(), Some(&119_000));
     }
 
     #[test]

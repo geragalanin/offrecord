@@ -79,14 +79,14 @@ fn upload_kbps(max_upload_bytes: u64) -> u32 {
 /// How many times a part the provider turns down as too long is halved
 /// again (its limits may be lower than we know, or change).
 const MAX_HALVINGS: u32 = 2;
-/// Parts in flight at once, each encoded and then sent. Some providers take
-/// a third of the audio's length to answer (OpenAI's speaker-labeling
-/// model), others need short parts (OpenRouter), so parts go out together.
+/// Parts in flight at once, each encoded and then sent. Some providers need
+/// short parts (OpenRouter), so an hour is several of them.
 const PARALLEL_PARTS: usize = 8;
 
 /// Lines of speech in flight at once, for models that get one line at a
 /// time: an hour's call has hundreds, each answered in about a second.
 const PARALLEL_LINES: usize = 16;
+
 /// What every part of one file needs to be encoded.
 struct PartJob {
     ff: Ffmpeg,
@@ -120,26 +120,29 @@ impl PartJob {
 /// Runs `run` on every item, several at a time, and returns the results in
 /// order. After an error no further item is started: the results are lost
 /// anyway, and each request costs money and time. Those under way finish, so
-/// nothing still writes to the work folder when the next provider starts.
+/// nothing still writes to the work folder when the next provider starts;
+/// `failed` is set for them, so that they don't ask again.
 async fn until_error<T, R, E, F>(
     items: Vec<T>,
     at_once: usize,
+    failed: &AtomicBool,
     run: impl Fn(T) -> F,
 ) -> Result<Vec<R>, E>
 where
     F: Future<Output = Result<R, E>>,
 {
-    let failed = AtomicBool::new(false);
     let results: Vec<Option<Result<R, E>>> = stream::iter(items)
         .map(|item| {
-            let (failed, run) = (&failed, &run);
+            let run = &run;
             async move {
                 if failed.load(Ordering::Relaxed) {
                     return None;
                 }
                 let result = run(item).await;
-                if result.is_err() {
-                    failed.store(true, Ordering::Relaxed);
+                // The first error says why. Those after it are often only
+                // requests that stopped asking.
+                if result.is_err() && failed.swap(true, Ordering::Relaxed) {
+                    return None;
                 }
                 Some(result)
             }
@@ -189,7 +192,8 @@ async fn transcribe_file(
         envelope: Arc::new(envelope),
     };
     let planned: Vec<_> = planned.into_iter().enumerate().collect();
-    let results = until_error(planned, PARALLEL_PARTS, |(i, range)| {
+    let failed = AtomicBool::new(false);
+    let results = until_error(planned, PARALLEL_PARTS, &failed, |(i, range)| {
         tracing::info!(
             part = i + 1,
             of = count,
@@ -197,7 +201,7 @@ async fn transcribe_file(
             to_ms = range.end_ms,
             "transcribing"
         );
-        transcribe_part(stt, req, &job, range, 0)
+        transcribe_part(stt, req, &job, range, 0, &failed)
     })
     .await?;
 
@@ -240,9 +244,10 @@ async fn transcribe_part(
     job: &PartJob,
     range: PartRange,
     halvings: u32,
+    stop: &AtomicBool,
 ) -> Result<Vec<(UploadPart, SttResult)>, PipelineError> {
     let part = job.encode(range).await?;
-    match stt.transcribe(&part.path, req).await {
+    match stt.transcribe(&part.path, req, stop).await {
         Ok(r) => Ok(vec![(part, r)]),
         Err(e)
             if e.is_too_long()
@@ -251,8 +256,8 @@ async fn transcribe_part(
         {
             tracing::warn!("the provider turned down a part, halving it: {e}");
             let [a, b] = audio::halve(&job.envelope, range);
-            let mut out = Box::pin(transcribe_part(stt, req, job, a, halvings + 1)).await?;
-            out.extend(Box::pin(transcribe_part(stt, req, job, b, halvings + 1)).await?);
+            let mut out = Box::pin(transcribe_part(stt, req, job, a, halvings + 1, stop)).await?;
+            out.extend(Box::pin(transcribe_part(stt, req, job, b, halvings + 1, stop)).await?);
             Ok(out)
         }
         Err(e) => Err(e.into()),
@@ -264,8 +269,8 @@ const SURE_MS: u64 = 3_000;
 /// A language counts for the rest of the recording from this share of the
 /// talk on, in percent.
 const LANGUAGE_SHARE: u64 = 10;
-/// Stands in for a line the provider refused, so the user sees that
-/// something was said there and can listen to it.
+/// Stands in for a line the provider would not transcribe, so the user sees
+/// that something was said there and can listen to it.
 const NOT_TRANSCRIBED: &str = "[not transcribed]";
 
 /// The languages worth expecting in short lines, most spoken first.
@@ -280,9 +285,9 @@ fn expected_languages(heard: &BTreeMap<String, u64>) -> Vec<String> {
     out.into_iter().map(|(code, _)| code.clone()).collect()
 }
 
-/// How many of `lines` a provider may refuse before the whole recording
-/// counts as refused: one odd line must not lose an hour's call.
-fn refusals_allowed(lines: usize) -> usize {
+/// How many of `lines` may fail, after asking again, before the whole
+/// recording counts as failed: one odd line must not lose an hour's call.
+fn failures_allowed(lines: usize) -> usize {
     if lines < 10 { 0 } else { (lines / 50).max(1) }
 }
 
@@ -318,8 +323,9 @@ async fn transcribe_lines(
     }
 
     let mut answers: Vec<Option<SttResult>> = vec![None; queue.len()];
-    let refused = AtomicUsize::new(0);
-    let allowed = refusals_allowed(queue.len());
+    let lost = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let allowed = failures_allowed(queue.len());
     // Every line names its own language: the one spoken longest is the
     // meeting's.
     let mut languages: BTreeMap<String, u64> = BTreeMap::new();
@@ -328,16 +334,17 @@ async fn transcribe_lines(
             expected: expected_languages(&languages),
             ..req.clone()
         };
-        let replies = until_error(round, PARALLEL_LINES, |i| {
+        let replies = until_error(round, PARALLEL_LINES, &failed, |i| {
             let (side, line) = queue[i];
-            let (req, refused) = (&req, &refused);
+            let (req, lost, failed) = (&req, &lost, &failed);
             async move {
-                match transcribe_line(stt, req, &side.job, line.audio).await {
+                match transcribe_line(stt, req, &side.job, line.audio, failed).await {
                     Ok(answer) => Ok((i, Some(answer))),
                     Err(PipelineError::Stt(e))
-                        if e.is_refusal() && refused.fetch_add(1, Ordering::Relaxed) < allowed =>
+                        if !e.stops_everything()
+                            && lost.fetch_add(1, Ordering::Relaxed) < allowed =>
                     {
-                        tracing::warn!(at_ms = line.start_ms, "a line was refused: {e}");
+                        tracing::warn!(at_ms = line.start_ms, "a line is missing: {e}");
                         Ok((i, None))
                     }
                     Err(e) => Err(e),
@@ -405,16 +412,17 @@ async fn transcribe_line(
     req: &SttRequest,
     job: &PartJob,
     range: PartRange,
+    stop: &AtomicBool,
 ) -> Result<SttResult, PipelineError> {
     let part = job.encode(range).await?;
-    match stt.transcribe_line(&part.path, req).await {
+    match stt.transcribe_line(&part.path, req, stop).await {
         // The hint is ours, not the user's: never lose a line over it.
         Err(e) if e.is_refusal() && !req.expected.is_empty() => {
             let req = SttRequest {
                 expected: Vec::new(),
                 ..req.clone()
             };
-            Ok(stt.transcribe_line(&part.path, &req).await?)
+            Ok(stt.transcribe_line(&part.path, &req, stop).await?)
         }
         answer => Ok(answer?),
     }
@@ -752,6 +760,7 @@ async fn run_transcription(
                     &m.speakers,
                     &m.participants,
                     &transcript.segments,
+                    &speakers,
                 )
             })
             .unwrap_or_default();
@@ -841,24 +850,44 @@ mod tests {
     #[tokio::test]
     async fn no_part_is_started_after_one_failed() {
         let started = std::sync::Mutex::new(Vec::new());
-        let result: Result<Vec<u32>, String> = until_error((0..10).collect(), 2, |i: u32| {
-            started.lock().unwrap().push(i);
-            async move {
-                tokio::task::yield_now().await;
-                if i == 2 {
-                    Err(format!("part {i}"))
-                } else {
-                    Ok(i)
+        let failed = AtomicBool::new(false);
+        let result: Result<Vec<u32>, String> =
+            until_error((0..10).collect(), 2, &failed, |i: u32| {
+                started.lock().unwrap().push(i);
+                async move {
+                    tokio::task::yield_now().await;
+                    if i == 2 {
+                        Err(format!("part {i}"))
+                    } else {
+                        Ok(i)
+                    }
                 }
-            }
-        })
-        .await;
+            })
+            .await;
+        assert_eq!(result, Err("part 2".into()));
+        assert!(failed.load(Ordering::Relaxed));
+
+        // The one that failed first is reported, not the first in order.
+        let failed = AtomicBool::new(false);
+        let result: Result<Vec<u32>, String> =
+            until_error((0..3).collect(), 3, &failed, |i: u32| async move {
+                for _ in 0..(3 - i) * 10 {
+                    tokio::task::yield_now().await;
+                }
+                Err(format!("part {i}"))
+            })
+            .await;
         assert_eq!(result, Err("part 2".into()));
         let started = started.into_inner().unwrap();
         assert!(started.len() <= 4, "{started:?}");
 
-        let all: Result<Vec<u32>, String> =
-            until_error((0..5).collect(), 2, |i: u32| async move { Ok(i * 2) }).await;
+        let all: Result<Vec<u32>, String> = until_error(
+            (0..5).collect(),
+            2,
+            &AtomicBool::new(false),
+            |i: u32| async move { Ok(i * 2) },
+        )
+        .await;
         assert_eq!(all, Ok(vec![0, 2, 4, 6, 8]));
     }
 
@@ -893,10 +922,10 @@ mod tests {
     }
 
     #[test]
-    fn a_few_refused_lines_are_allowed_in_a_long_recording() {
-        assert_eq!(refusals_allowed(1), 0);
-        assert_eq!(refusals_allowed(30), 1);
-        assert_eq!(refusals_allowed(800), 16);
+    fn a_few_lines_may_fail_in_a_long_recording() {
+        assert_eq!(failures_allowed(1), 0);
+        assert_eq!(failures_allowed(30), 1);
+        assert_eq!(failures_allowed(800), 16);
     }
 
     #[test]

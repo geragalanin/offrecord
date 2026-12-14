@@ -331,15 +331,18 @@ async fn short_lines_are_heard_in_the_language_of_the_long_ones() {
     assert_eq!(usage.audio_ms, Some(6_000));
 }
 
-/// Refuses the line that starts at 6 s (with room: 5.75 s), answers others.
+/// Never answers for the line that starts at 6 s (with room: 5.75 s), or for
+/// any, and says not to wait before asking again.
 struct Picky {
     all: bool,
+    status: u16,
 }
 
 impl Respond for Picky {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         if self.all || file_name(request).starts_with("mix-57") {
-            return ResponseTemplate::new(400)
+            return ResponseTemplate::new(self.status)
+                .insert_header("retry-after", "0")
                 .set_body_json(json!({"error": {"message": "Audio file might be corrupted"}}));
         }
         Echo { unclear: "" }.respond(request)
@@ -347,7 +350,7 @@ impl Respond for Picky {
 }
 
 #[tokio::test]
-async fn one_refused_line_does_not_lose_the_others() {
+async fn one_lost_line_does_not_lose_the_others() {
     let Ok(ff) = Ffmpeg::locate() else {
         return;
     };
@@ -358,41 +361,86 @@ async fn one_refused_line_does_not_lose_the_others() {
         .map(|i| (i as f64 * 3.0, i as f64 * 3.0 + 1.0))
         .collect();
     talking(&ff, &dir.join("audio.m4a"), 36, &talk);
-    meeting(&dir, Source::Imported, false);
 
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(Picky { all: false })
-        .mount(&server)
-        .await;
-    transcribe_meeting(&dir, &config(&server), &ff)
-        .await
-        .unwrap();
-    let t = Transcript::load(&dir).unwrap();
-    assert_eq!(t.segments.len(), 12);
-    // The gap shows, at its time.
-    assert_eq!(t.segments[2].text, "[not transcribed]");
-    assert!(near(t.segments[2].start_ms, 6000));
-    let other = |s: &offrecord_core::transcript::Segment| s.text.starts_with("mix-");
-    assert_eq!(t.segments.iter().filter(|s| other(s)).count(), 11);
+    // Turned down, or failing however often it is asked.
+    for status in [400, 500] {
+        meeting(&dir, Source::Imported, false);
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(Picky { all: false, status })
+            .mount(&server)
+            .await;
+        transcribe_meeting(&dir, &config(&server), &ff)
+            .await
+            .unwrap();
+        let t = Transcript::load(&dir).unwrap();
+        assert_eq!(t.segments.len(), 12, "{status}");
+        // The gap shows, at its time.
+        assert_eq!(t.segments[2].text, "[not transcribed]");
+        assert!(near(t.segments[2].start_ms, 6000));
+        let other = |s: &offrecord_core::transcript::Segment| s.text.starts_with("mix-");
+        assert_eq!(t.segments.iter().filter(|s| other(s)).count(), 11);
 
-    // A provider that refuses everything has failed.
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(Picky { all: true })
-        .mount(&server)
-        .await;
-    let e = transcribe_meeting(&dir, &config(&server), &ff)
-        .await
-        .unwrap_err();
-    assert!(e.to_string().contains("corrupted"), "{e}");
+        // A provider that does so with everything has failed.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(Picky { all: true, status })
+            .mount(&server)
+            .await;
+        let e = transcribe_meeting(&dir, &config(&server), &ff)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("corrupted"), "{e}");
+    }
+}
+
+/// The key stops working at the first request; the others are told to wait.
+struct KeyRevoked(AtomicUsize);
+
+impl Respond for KeyRevoked {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        match self.0.fetch_add(1, Ordering::SeqCst) {
+            0 => ResponseTemplate::new(401)
+                .set_delay(std::time::Duration::from_millis(500))
+                .set_body_json(json!({"error": {"message": "Incorrect API key"}})),
+            _ => ResponseTemplate::new(429).insert_header("retry-after", "30"),
+        }
+    }
 }
 
 #[tokio::test]
-async fn sound_that_starts_after_the_picture_is_not_lost() {
+async fn a_bad_key_ends_it_without_waiting_for_the_rest() {
     let Ok(ff) = Ffmpeg::locate() else {
         return;
     };
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(KeyRevoked(AtomicUsize::new(0)))
+        .mount(&server)
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    std::fs::create_dir_all(&dir).unwrap();
+    let talk: Vec<(f64, f64)> = (0..40)
+        .map(|i| (i as f64 * 3.0, i as f64 * 3.0 + 1.0))
+        .collect();
+    talking(&ff, &dir.join("audio.m4a"), 120, &talk);
+    meeting(&dir, Source::Imported, false);
+    let started = std::time::Instant::now();
+    let e = transcribe_meeting(&dir, &config(&server), &ff)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("Incorrect API key"), "{e}");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    // Nobody asked twice.
+    let asked = server.received_requests().await.unwrap().len();
+    assert!(asked <= 16, "{asked} requests");
+}
+
+/// Transcribes a video whose sound or picture starts late (seconds) and has
+/// speech at `talk` of the sound. Returns where the line is and how many
+/// loud frames (50 ms) of it were sent.
+async fn late_video(ff: &Ffmpeg, sound: &str, picture: &str, talk: (f64, f64)) -> (u64, usize) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(Echo { unclear: "" })
@@ -402,14 +450,14 @@ async fn sound_that_starts_after_the_picture_is_not_lost() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
-    let sound = tmp.path().join("sound.m4a");
-    talking(&ff, &sound, 8, &[(2.0, 4.0)]);
-    // A video whose sound begins 3 s in.
+    let track = tmp.path().join("sound.m4a");
+    talking(ff, &track, 8, &[talk]);
     let ok = Command::new(&ff.ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-y"])
-        .args(["-f", "lavfi", "-i", "color=c=gray:s=160x90:r=5:d=11"])
-        .args(["-itsoffset", "3", "-i"])
-        .arg(&sound)
+        .args(["-itsoffset", picture, "-f", "lavfi", "-i"])
+        .arg("color=c=gray:s=160x90:r=5:d=11")
+        .args(["-itsoffset", sound, "-i"])
+        .arg(&track)
         .args([
             "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a", "copy",
         ])
@@ -426,22 +474,36 @@ async fn sound_that_starts_after_the_picture_is_not_lost() {
         height: Some(90),
     });
     m.save(&dir).unwrap();
-    transcribe_meeting(&dir, &config(&server), &ff)
+    transcribe_meeting(&dir, &config(&server), ff)
         .await
         .unwrap();
-    let t = Transcript::load(&dir).unwrap();
-    // On the player's clock, and that is also where it was cut.
-    assert!(near(t.segments[0].start_ms, 5000), "{:?}", t.segments[0]);
     let sent = server.received_requests().await.unwrap();
     let body = &sent[0].body;
-    let ogg = body
+    let audio = body
         .windows(4)
-        .position(|w| w == b"OggS" || w == b"ID3\x03");
+        .position(|w| w == b"OggS" || w == b"ID3\x03")
+        .expect("audio");
     let part = tmp.path().join("sent.ogg");
-    std::fs::write(&part, &body[ogg.expect("audio")..]).unwrap();
-    let heard = offrecord_core::audio::loudness_envelope(&ff, &part).unwrap();
+    std::fs::write(&part, &body[audio..]).unwrap();
+    let heard = offrecord_core::audio::loudness_envelope(ff, &part).unwrap();
     let loud = heard.iter().filter(|v| **v > 0.01).count();
-    assert!(loud > 25, "only {loud} loud frames of 40 were sent");
+    (Transcript::load(&dir).unwrap().segments[0].start_ms, loud)
+}
+
+#[tokio::test]
+async fn sound_and_picture_that_start_apart_lose_no_words() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    // The sound begins 3 s into the video: two seconds of speech, 40 frames
+    // (the tone trembles, so not all are loud), on the player's clock.
+    let (start, loud) = late_video(&ff, "3", "0", (2.0, 4.0)).await;
+    assert!(near(start, 5000), "{start}");
+    assert!(loud > 25, "only {loud} loud frames were sent");
+    // The picture begins 2 s into it, after the first words.
+    let (start, loud) = late_video(&ff, "0", "2", (0.5, 2.5)).await;
+    assert!(near(start, 500), "{start}");
+    assert!(loud > 25, "only {loud} loud frames were sent");
 }
 
 #[tokio::test]

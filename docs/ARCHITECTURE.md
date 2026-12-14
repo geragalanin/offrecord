@@ -458,13 +458,20 @@ and sends it one line per request; the line's time is the text's time.
 - **When.** Loudness runs on the file's own clock (`loudness_envelope` fills
   a late start or a hole in the sound with silence), the one that cuts and the
   player use. A video whose sound began after the picture would otherwise
-  have every line cut too early.
+  have every line cut too early. Cuts in the first half minute are found by
+  reading from the start: seeking goes by the picture, and would skip words
+  said before it begins.
 - **Who speaks.** The microphone also hears the others when the user has no
   headphones. How loud that echo is against the meeting track is measured in
   the recording (the usual ratio while the others talk), and only what is
-  clearly louder is the user. An echo keeps to that ratio; when the ratio
-  jumps about, the user talks over the others a lot, and the limit is the one
-  attribution uses.
+  clearly louder is the user. The two mistakes are not alike: an echo taken
+  for the user is a line too many, the user taken for an echo is lost. So a
+  sound counts as an echo only next to one of the others', and the limit goes
+  over the one attribution uses only with proof: ten seconds of the others'
+  talk whose syllables the microphone follows (a correlation). When it
+  doesn't follow them at all over a minute, there is no echo. Chosen on 27,000
+  simulated calls (loudness, noise on either side, echo and its delay); an
+  earlier rule lost everything the user said after one tap on a quiet line.
 - **Lines.** A pause of a second starts a new line, and a shorter one does
   when the other side says something in it, so question and answer stay in
   order. After 20 s a line ends at the next short pause, and speech without
@@ -480,12 +487,12 @@ and sends it one line per request; the line's time is the text's time.
 - **Requests.** An hour's call is several hundred lines, 16 in flight
   (`PARALLEL_LINES`). One that fails for a moment (a rate limit, an outage, a
   dropped connection, no answer in a minute) is sent again up to three times.
-  A line the provider refuses shows as "[not transcribed]" at its time, as
-  long as that is one line in fifty or fewer; more, a spent quota or a bad key
-  fail the attempt and stop the rest. Only the speech is paid for, each line
-  rounded up to a second by OpenAI, and counted as it bills
-  (`usage.seconds`). The raw file keeps which line each answer is for
-  (`lines`).
+  A line that still fails shows as "[not transcribed]" at its time, as long as
+  that is one line in fifty or fewer (one in all from ten lines on); more, a
+  spent quota or a bad key fail the attempt and stop the rest at once. Only
+  the speech is paid for, each line rounded up to a second by OpenAI, and
+  counted as it bills (`usage.seconds`). The raw file keeps which line each
+  answer is for (`lines`).
 
 Checked on two real calls (90 and 56 minutes) against the transcripts other
 models made of them, without sending anything: the lines cover 94 to 98% of
@@ -635,6 +642,12 @@ for review (below).
    and every name it can read. A name marked as talking that is not among
    the names read in the same frame counts as a guess and is dropped: a
    model that can't see images, but doesn't refuse them, may answer anyway.
+   A name something covers in part is copied as far as it can be read
+   ("…lena Ivanova") and completed in code, when exactly one name that another
+   frame or the call page shows whole fits it. Apps shorten long names, and
+   the extension's own recording pill used to lie over the name on Meet's
+   bottom left tile, which left three of five voices unnamed in a real call.
+   New recordings have the pill in Meet's bottom bar.
 4. **Tally**, in code: a speaker's name needs a majority of the frames that
    named anyone, and two agreeing frames when two or more were taken, so
    one misread frame doesn't name anyone. Telling the model which frames
@@ -642,12 +655,6 @@ for review (below).
    the disagreements the tally needs.
 5. **Plan.** Speakers whose frames agree on the same person (names compared
    without case and spacing) are one person the transcript split in two:
-   A name something covers in part is copied as far as it can be read
-   ("…lena Ivanova") and completed in code, when exactly one name that another
-   frame or the call page shows whole fits it. Apps shorten long names, and
-   the extension's own recording pill used to lie over the name on Meet's
-   bottom left tile, which left three of five voices unnamed in a real call.
-   New recordings have the pill in Meet's bottom bar.
    a long recording is transcribed in parts and someone silent where two
    parts meet gets a new id (see [Long recordings](#long-recordings)), and
    diarizers split voices too. They are merged into the one who talks

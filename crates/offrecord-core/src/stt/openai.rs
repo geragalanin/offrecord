@@ -49,11 +49,18 @@ struct RawSegment {
     text: String,
 }
 
+/// A model's own name, without the service a proxy puts before it
+/// (`openai/gpt-transcribe`).
+fn own_name(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model)
+}
+
 /// OpenAI's own models since Whisper (`gpt-transcribe`...) return only text.
 /// Everything else here is a server of the user's own, whatever it calls its
 /// model (`whisper-1`, `large-v3`...).
 fn returns_only_text(model: &str) -> bool {
-    model.starts_with("gpt-") && model.contains("transcribe")
+    let name = own_name(model);
+    name.starts_with("gpt-") && name.contains("transcribe")
 }
 
 pub fn capabilities(model: &str) -> Capabilities {
@@ -91,7 +98,7 @@ impl Client {
             .language
             .as_deref()
             .map(|lang| lang.split('-').next().unwrap_or(lang).to_string());
-        if self.model.starts_with("gpt-transcribe") {
+        if own_name(&self.model).starts_with("gpt-transcribe") {
             // A list instead of the single field, which it refuses.
             let languages = language.map_or_else(|| req.expected.clone(), |l| vec![l]);
             for lang in languages {

@@ -6,7 +6,8 @@ mod xai;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::llm::{MAX_RETRIES, retry_delay};
 use crate::transcript::Segment;
@@ -81,6 +82,18 @@ impl SttError {
                 ..
             }
         )
+    }
+
+    /// Whether every other request would fail the same way: the key, the
+    /// balance, the model's name. Anything else may be about one line.
+    pub fn stops_everything(&self) -> bool {
+        match self {
+            Self::Api {
+                status, message, ..
+            } => matches!(*status, 401..=404) || message.to_lowercase().contains("quota"),
+            Self::Io(_) | Self::Unsupported(_) => true,
+            Self::Http(_) | Self::Parse { .. } | Self::TimedOut(_) => false,
+        }
     }
 
     /// Whether the provider turned the audio down as too long or too large
@@ -185,9 +198,15 @@ impl Transcriber {
     }
 
     /// Sends one file. A long recording goes in many requests, and one that
-    /// fails discards the rest, so a busy provider is asked again first.
-    pub async fn transcribe(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
-        self.send_patiently(audio, req, false).await
+    /// fails discards the rest, so a busy provider is asked again first, as
+    /// long as `stop` is not set (another request failed for good).
+    pub async fn transcribe(
+        &self,
+        audio: &Path,
+        req: &SttRequest,
+        stop: &AtomicBool,
+    ) -> Result<SttResult, SttError> {
+        self.send_patiently(audio, req, stop, false).await
     }
 
     /// Sends one line of speech (see [`crate::speech`]). An hour's call is
@@ -197,8 +216,9 @@ impl Transcriber {
         &self,
         audio: &Path,
         req: &SttRequest,
+        stop: &AtomicBool,
     ) -> Result<SttResult, SttError> {
-        self.send_patiently(audio, req, true).await
+        self.send_patiently(audio, req, stop, true).await
     }
 
     /// The one place where a request is repeated.
@@ -206,6 +226,7 @@ impl Transcriber {
         &self,
         audio: &Path,
         req: &SttRequest,
+        stop: &AtomicBool,
         line: bool,
     ) -> Result<SttResult, SttError> {
         let most = if line { LINE_RETRIES } else { MAX_RETRIES };
@@ -226,7 +247,9 @@ impl Transcriber {
                         SttError::Api { retry_after, .. } => retry_after.as_deref(),
                         _ => None,
                     };
-                    tokio::time::sleep(retry_delay(retries, wait)).await;
+                    if !wait_unless(stop, retry_delay(retries, wait)).await {
+                        return Err(e);
+                    }
                 }
                 result => return result,
             }
@@ -240,6 +263,20 @@ impl Transcriber {
             Self::OpenRouter(c) => c.transcribe(audio, req).await,
         }
     }
+}
+
+/// Waits for `wait`; returns false at once when `stop` is set meanwhile, so
+/// that a job that failed doesn't sit out the waits of its other requests.
+async fn wait_unless(stop: &AtomicBool, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    while !stop.load(Ordering::Relaxed) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        tokio::time::sleep(left.min(Duration::from_millis(200))).await;
+    }
+    false
 }
 
 /// What a provider's model can do, without a key or a request; `None` for
@@ -388,10 +425,40 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_about_the_request() {
+    fn only_the_account_and_the_model_stop_everything() {
         assert!(api(400, "unsupported file").is_refusal());
         assert!(!api(401, "bad key").is_refusal());
-        assert!(!api(429, "busy").is_refusal());
+        for status in [401, 402, 403, 404] {
+            assert!(api(status, "no").stops_everything(), "{status}");
+        }
+        assert!(api(429, "You exceeded your current quota").stops_everything());
+        for status in [400, 413, 429, 500, 504] {
+            assert!(!api(status, "no").stops_everything(), "{status}");
+        }
+        assert!(!SttError::TimedOut(60).stops_everything());
+    }
+
+    #[tokio::test]
+    async fn a_failed_job_does_not_wait_to_ask_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "60"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let audio = tmp.path().join("a.ogg");
+        std::fs::write(&audio, b"OggS").unwrap();
+        let stt = Transcriber::new("openai", "gpt-transcribe", &server.uri(), "k").unwrap();
+        let stop = AtomicBool::new(false);
+        let req = SttRequest::default();
+        let started = Instant::now();
+        let (answer, ()) = tokio::join!(stt.transcribe_line(&audio, &req, &stop), async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            stop.store(true, Ordering::Relaxed);
+        });
+        assert!(answer.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]
@@ -418,7 +485,7 @@ mod tests {
             Transcriber::new("openrouter", "elevenlabs/scribe-v2", &server.uri(), "k").unwrap();
         let started = std::time::Instant::now();
         let r = stt
-            .transcribe(&audio, &SttRequest::default())
+            .transcribe(&audio, &SttRequest::default(), &AtomicBool::new(false))
             .await
             .unwrap();
         assert_eq!(r.segments[0].text, "Hi");
@@ -437,6 +504,8 @@ mod tests {
         for model in ["whisper-1", "Systran/faster-whisper-large-v3", "large-v3"] {
             assert!(caps("openai", model).timestamps, "{model}");
         }
+        // OpenAI's model behind a proxy.
+        assert!(!caps("openai", "openai/gpt-transcribe").timestamps);
         assert!(capabilities("anthropic", "claude-opus-5-5").is_none());
     }
 }

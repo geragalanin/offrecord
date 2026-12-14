@@ -39,10 +39,21 @@ const NEAR_LOUDEST: f32 = 0.3;
 const NOISE_PEAK: f32 = 2.0;
 /// How far over its usual level an echo may go and still be an echo.
 const OVER_ECHO: f32 = 2.5;
-/// An echo follows the meeting track: its ratio to it stays within this
-/// factor (2 to 4 as measured, with a room's reverb). Anything that varies
-/// more is somebody talking.
-const ECHO_SPREAD: f32 = 6.0;
+/// An echo follows the others' syllables. How closely the microphone does (a
+/// correlation, 1 at most) tells whether what it hears while they talk is
+/// them...
+const FOLLOWS: f32 = 0.6;
+/// ...or somebody who talks on their own, the user.
+const UNRELATED: f32 = 0.25;
+/// Either takes enough of the others' talk to say: ten seconds, so that a tap
+/// on their line means nothing, and a minute.
+const ENOUGH_FRAMES: usize = 200;
+const MINUTE_FRAMES: usize = 1_200;
+/// What an echo stays under when the microphone is unrelated to the others.
+const NO_ECHO: f32 = 0.3;
+/// A microphone never hears the others this much louder than the call
+/// itself. That is the user over the noise of a quiet line.
+const LOUDEST_ECHO: f32 = 4.0;
 /// The echo of a sound arrives up to this much later.
 const ECHO_TAIL_FRAMES: usize = 6;
 /// Pauses within a word or between two.
@@ -78,9 +89,9 @@ pub fn lines(levels: &[f32]) -> Vec<Line> {
 
 /// The user's lines and everyone else's, from the two tracks of a call.
 pub fn call_lines(mic: &[f32], remote: &[f32]) -> (Vec<Line>, Vec<Line>) {
-    let others = louder_than(remote, call_threshold(remote));
-    let user = own_voice(mic, remote, &others);
-    let (user, others) = (bursts(&user), bursts(&others));
+    let level = call_threshold(remote);
+    let others = bursts(&louder_than(remote, level));
+    let user = bursts(&own_voice(mic, remote, &others, level));
     (
         to_lines(&user, &others, mic),
         to_lines(&others, &user, remote),
@@ -119,35 +130,86 @@ fn range(levels: &[f32]) -> (f32, f32) {
 }
 
 /// Frames where the microphone hears the user and not just an echo of the
-/// others.
-fn own_voice(mic: &[f32], remote: &[f32], others: &[bool]) -> Vec<bool> {
+/// others (`others` are their bursts, `level` is what counts as a sound on
+/// their track).
+///
+/// The two mistakes are not alike: an echo taken for the user is a line too
+/// many, the user taken for an echo is lost. So a sound is an echo only next
+/// to one of the others', and a strict limit needs proof.
+fn own_voice(mic: &[f32], remote: &[f32], others: &[Span], level: f32) -> Vec<bool> {
     let around = |i: usize| -> f32 {
         let from = i.saturating_sub(ECHO_TAIL_FRAMES).min(remote.len());
         let to = (i + 2).min(remote.len());
         remote[from..to].iter().copied().fold(0.0, f32::max)
     };
-    // While the others talk the user mostly listens, so the usual ratio of
-    // the two tracks then is the echo's.
-    let mut ratios: Vec<f32> = mic
+    let ratios = others
         .iter()
-        .enumerate()
-        .filter(|(i, _)| others.get(*i).copied().unwrap_or(false))
-        .map(|(i, m)| m / around(i).max(f32::MIN_POSITIVE))
+        .flat_map(|&(start, end)| start..end.min(mic.len()))
+        .map(|i| mic[i] / around(i).max(f32::MIN_POSITIVE))
         .collect();
-    ratios.sort_by(f32::total_cmp);
-    let at = |share: usize| ratios.get(ratios.len() * share / 10).copied();
-    let echo = at(5).unwrap_or(0.0);
-    let mut needed = echo * OVER_ECHO;
-    if at(8).unwrap_or(0.0) > at(2).unwrap_or(0.0) * ECHO_SPREAD {
-        // That was not only an echo, the user talks over the others a lot:
-        // no stricter than what tells the user's voice elsewhere.
-        needed = needed.min(ME_THRESHOLD / (1.0 - ME_THRESHOLD));
-    }
-    let level = call_threshold(mic);
+    let needed = echo_limit(ratios, follows(mic, remote, others));
+    let heard = call_threshold(mic);
     mic.iter()
         .enumerate()
-        .map(|(i, m)| *m >= level && *m > needed * around(i))
+        .map(|(i, m)| {
+            let theirs = around(i);
+            *m >= heard && (theirs < level || *m > needed * theirs)
+        })
         .collect()
+}
+
+/// How much louder than the others' track the microphone must be for the
+/// user, from the ratio of the two while the others talk and how closely the
+/// microphone follows them.
+fn echo_limit(mut ratios: Vec<f32>, follows: f32) -> f32 {
+    ratios.sort_by(f32::total_cmp);
+    // The user mostly listens while the others talk, so the usual ratio is
+    // the echo's.
+    let echo = ratios.get(ratios.len() / 2).copied().unwrap_or(0.0);
+    let needed = echo * OVER_ECHO;
+    if ratios.len() >= ENOUGH_FRAMES && follows >= FOLLOWS && echo <= LOUDEST_ECHO {
+        needed
+    } else if ratios.len() >= MINUTE_FRAMES && follows < UNRELATED {
+        needed.min(NO_ECHO)
+    } else {
+        // No stricter than what tells the user's voice elsewhere.
+        needed.min(ME_THRESHOLD / (1.0 - ME_THRESHOLD))
+    }
+}
+
+/// How closely the microphone follows the others' track while they talk, at
+/// the delay that fits best: near 1 for a plain echo, near 0 for someone who
+/// talks on their own.
+fn follows(mic: &[f32], remote: &[f32], others: &[Span]) -> f32 {
+    (0..=ECHO_TAIL_FRAMES)
+        .map(|delay| {
+            correlation(
+                others
+                    .iter()
+                    .flat_map(move |&(start, end)| start + delay..end.min(mic.len()))
+                    .map(move |i| (remote[i - delay] as f64, mic[i] as f64)),
+            )
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Pearson's correlation; 0 when either side never changes.
+fn correlation(pairs: impl Iterator<Item = (f64, f64)>) -> f32 {
+    let (mut n, mut x, mut y, mut xy, mut xx, mut yy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for (a, b) in pairs {
+        n += 1.0;
+        x += a;
+        y += b;
+        xy += a * b;
+        xx += a * a;
+        yy += b * b;
+    }
+    let spread = (n * xx - x * x) * (n * yy - y * y);
+    if spread > f64::EPSILON {
+        ((n * xy - x * y) / spread.sqrt()) as f32
+    } else {
+        0.0
+    }
 }
 
 /// Runs of speech with the short gaps inside them closed and clicks left out.
@@ -413,6 +475,87 @@ mod tests {
             others.iter().map(|l| l.end_ms - l.start_ms).sum::<u64>(),
             39_000
         );
+    }
+
+    /// Loudness of somebody who talks without end: words of different length
+    /// and loudness, with short pauses. `seed` makes it another person.
+    fn chatter(frames: usize, level: f32, mut seed: u32) -> Vec<f32> {
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 65_536.0
+        };
+        let mut out = Vec::with_capacity(frames);
+        while out.len() < frames {
+            let loud = level * (0.5 + next());
+            out.extend((0..3 + (next() * 5.0) as usize).map(|_| loud * (0.7 + 0.3 * next())));
+            out.extend((0..1 + (next() * 4.0) as usize).map(|_| level * 0.05));
+        }
+        out.truncate(frames);
+        out
+    }
+
+    /// Share of `speech` (its loud frames) that `lines` send.
+    fn sent(speech: &[f32], level: f32, lines: &[Line]) -> f32 {
+        let loud = || (0..speech.len()).filter(|i| speech[*i] > level * 0.3);
+        let covered = loud().filter(|i| {
+            let t = ms(*i);
+            let within = |l: &Line| t >= l.audio.start_ms && t < l.audio.end_ms;
+            lines.iter().any(within)
+        });
+        covered.count() as f32 / loud().count() as f32
+    }
+
+    #[test]
+    fn a_tap_on_a_quiet_line_does_not_silence_the_user() {
+        // The user presents for five minutes; the others' line is open, with
+        // a faint steady noise and one tap barely over it. Compared with the
+        // user's voice at that moment, the noise would pass for their echo.
+        let user = chatter(6000, 0.1, 1);
+        for at in (100..5900).step_by(97) {
+            let mut remote: Vec<f32> = (0..6000).map(|i| 0.003 + 0.0002 * (i % 5) as f32).collect();
+            remote[at..at + 3].fill(0.008);
+            let kept = sent(&user, 0.1, &call_lines(&user, &remote).0);
+            assert!(kept > 0.99, "tap at {at}: {kept}");
+        }
+    }
+
+    #[test]
+    fn a_noisy_place_on_the_line_does_not_silence_the_user() {
+        // In headphones, over voices in a cafe that never stop.
+        let user = chatter(12_000, 0.1, 1);
+        for (loud, seed) in [(0.03, 7), (0.06, 8), (0.1, 9)] {
+            let remote = chatter(12_000, loud, seed);
+            let kept = sent(&user, 0.1, &call_lines(&user, &remote).0);
+            assert!(kept > 0.95, "cafe at {loud}: {kept}");
+        }
+    }
+
+    #[test]
+    fn following_the_others_tells_an_echo_from_a_voice() {
+        let others = chatter(2000, 0.1, 1);
+        let all = [(0, 2000)];
+        let mut echo = vec![0.0; 2000];
+        for i in 4..2000 {
+            echo[i] = (others[i - 4] * 0.5).max(echo[i - 1] * 0.5);
+        }
+        assert!(follows(&echo, &others, &all) > 0.8);
+        let user = chatter(2000, 0.1, 2);
+        assert!(follows(&user, &others, &all) < UNRELATED);
+        // Nothing to compare.
+        assert_eq!(follows(&user, &others, &[]), 0.0);
+        assert_eq!(follows(&[], &others, &all), 0.0);
+        assert!(follows(&[0.1; 2000], &others, &all) < 0.01);
+        // The limit is strict only with proof, and never for a few frames.
+        let plain = |n| echo_limit(vec![2.0; n], 0.9);
+        assert_eq!(plain(200), 5.0);
+        assert!(plain(199) < 2.0);
+        assert!(
+            echo_limit(vec![6.0; 5000], 0.9) < 2.0,
+            "too loud for an echo"
+        );
+        assert!(echo_limit(vec![2.0; 5000], 0.4) < 2.0);
+        assert_eq!(echo_limit(vec![2.0; 5000], 0.1), NO_ECHO);
+        assert_eq!(echo_limit(vec![], 0.0), 0.0);
     }
 
     #[test]

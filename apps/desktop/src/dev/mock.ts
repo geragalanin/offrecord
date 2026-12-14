@@ -162,12 +162,12 @@ const info: AppInfo = {
     {
       id: "openrouter",
       name: "OpenRouter",
-      has_key: false,
+      has_key: true,
       needs_key: true,
       key_url: "",
-      stt_models: [],
+      stt_models: ["elevenlabs/scribe-v2"],
       llm_models: ["openrouter/auto"],
-      stt_usd_per_hour: null,
+      stt_usd_per_hour: 0.22,
     },
     {
       id: "ollama",
@@ -181,6 +181,7 @@ const info: AppInfo = {
     },
   ],
   stt_chain: [
+    { provider: "openrouter", name: "OpenRouter", model: "elevenlabs/scribe-v2" },
     { provider: "xai", name: "xAI (Grok)", model: "grok-voice-transcribe-2.0" },
     { provider: "openai", name: "OpenAI", model: "gpt-4o-transcribe-diarize" },
   ],
@@ -189,6 +190,7 @@ const info: AppInfo = {
     { provider: "anthropic", name: "Anthropic (Claude)", model: "claude-opus-5-5" },
     { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol" },
     { provider: "xai", name: "xAI (Grok)", model: "grok-4.7" },
+    { provider: "openrouter", name: "OpenRouter", model: "openrouter/auto" },
   ],
   llm_error: null,
   templates: [

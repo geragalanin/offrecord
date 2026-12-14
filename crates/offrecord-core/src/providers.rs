@@ -149,8 +149,10 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     },
 ];
 
-/// Auto order for transcription (best first).
-pub const STT_ORDER: &[&str] = &["xai", "openai", "openrouter"];
+/// Auto order for transcription (best first). OpenRouter runs ElevenLabs
+/// Scribe v2, the most accurate of the three in public benchmarks;
+/// docs/ARCHITECTURE.md ("Choosing providers") has the numbers.
+pub const STT_ORDER: &[&str] = &["openrouter", "xai", "openai"];
 /// Auto order for notes (best first). Local servers are used only when chosen.
 pub const LLM_ORDER: &[&str] = &["anthropic", "openai", "xai", "gemini", "openrouter"];
 
@@ -343,11 +345,13 @@ mod tests {
     #[test]
     fn auto_picks_the_best_and_keeps_the_rest_as_fallbacks() {
         let cfg = Config::default();
-        let has = keys(&["openai", "xai", "anthropic"]);
-        assert_eq!(ids(&stt_candidates(&cfg, &has).unwrap()), ["xai", "openai"]);
+        let has = keys(&["openai", "xai", "anthropic", "openrouter"]);
+        let stt = stt_candidates(&cfg, &has).unwrap();
+        assert_eq!(ids(&stt), ["openrouter", "xai", "openai"]);
+        assert_eq!(stt[0].model, "elevenlabs/scribe-v2");
         assert_eq!(
             ids(&llm_candidates(&cfg, &has).unwrap()),
-            ["anthropic", "openai", "xai"]
+            ["anthropic", "openai", "xai", "openrouter"]
         );
     }
 

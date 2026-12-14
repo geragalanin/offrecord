@@ -546,7 +546,7 @@ each step Offrecord builds an ordered list of candidates
 (`offrecord_core::providers`):
 
 - **Auto**: the best provider the user has a key for, then the rest
-  (transcription: xAI, OpenAI, OpenRouter; notes: Anthropic, OpenAI, xAI,
+  (transcription: OpenRouter, xAI, OpenAI; notes: Anthropic, OpenAI, xAI,
   Gemini, OpenRouter).
 - **Explicit** provider and model: tried first; every other provider with a
   key follows, with its default model, unless the user turned fallback off
@@ -554,6 +554,26 @@ each step Offrecord builds an ordered list of candidates
 - Local servers (Ollama, LM Studio) are used only when chosen. With fallback
   on, a local server that fails hands the transcript to the cloud providers
   that have keys.
+
+OpenRouter comes first for transcription because its default model,
+ElevenLabs Scribe v2, makes the fewest mistakes in public benchmarks (checked
+in December 2026):
+
+- Wrong words: 2.2%, against 2.3% for Grok Voice Transcribe 2.0 and 4.0% for
+  GPT-4o Transcribe ([Artificial
+  Analysis](https://artificialanalysis.ai/speech-to-text/non-streaming)).
+- Words that are wrong or given to the wrong speaker (cpWER): 26.4%, against
+  36.0% for Grok STT ([AssemblyAI's
+  benchmark](https://www.assemblyai.com/benchmarks) of hard recordings:
+  meetings, phone calls, dinner parties).
+
+OpenAI is last: it is the slowest and most expensive of the three, and its
+speaker-labeling model, which neither benchmark covers, shuts down on
+2027-02-26. The order has a price: the audio passes through one more company,
+Scribe writes down fillers ("um", "mm hmm") that OpenAI leaves out, and parts
+of 10 minutes at most give a long call more seams, where someone who is silent
+may come out as two speakers (see [Long recordings](#long-recordings)). xAI
+costs about half as much as Scribe and can be chosen in Settings.
 
 OpenRouter transcribes through its `/audio/transcriptions` endpoint with a
 JSON body (base64 audio, `diarize`, and the provider's own option under

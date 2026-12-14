@@ -19,10 +19,11 @@ Offrecord has no servers and no telemetry.
 Only to the providers you have API keys for. Once you add a key, new
 recordings and imports are transcribed and summarized automatically (both on
 by default; Settings → General turns them off). Each step goes to the
-provider you chose, or under **Auto** to the best one you have a key for. If
-it fails, the audio or transcript goes to the next provider you have a key
-for, unless you turn off **Use another provider if this one fails** (Settings
-→ Transcription and Settings → AI notes).
+provider you chose, or under **Auto** to the first one you have a key for
+(audio: OpenRouter, xAI, OpenAI; transcripts: Anthropic, OpenAI, xAI, Gemini,
+OpenRouter). If it fails, the audio or transcript goes to the next provider
+you have a key for, unless you turn off **Use another provider if this one
+fails** (Settings → Transcription and Settings → AI notes).
 
 - **Speech-to-text:** the meeting audio is sent to the provider (for example
   xAI, OpenAI, or OpenRouter, which passes it to the model's own provider such

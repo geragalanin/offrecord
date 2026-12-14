@@ -63,10 +63,11 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
         return;
     };
     secrets::init_mock();
-    for p in ["xai", "openai", "anthropic"] {
+    for p in ["openrouter", "xai", "openai", "anthropic"] {
         secrets::set_api_key(p, "k").unwrap();
     }
 
+    let openrouter = out_of_balance().await;
     let xai = out_of_balance().await;
     let anthropic = out_of_balance().await;
     let openai = MockServer::start().await;
@@ -98,6 +99,7 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
         .await;
 
     let mut cfg = Config::default();
+    cfg.endpoints.insert("openrouter".into(), openrouter.uri());
     cfg.endpoints.insert("xai".into(), xai.uri());
     cfg.endpoints.insert("openai".into(), openai.uri());
     cfg.endpoints.insert("anthropic".into(), anthropic.uri());
@@ -106,7 +108,7 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     let dir = tmp.path().join("m");
     audio_meeting(&ff, &dir);
 
-    // Auto: xAI first (out of balance), then OpenAI.
+    // Auto: OpenRouter, then xAI (both out of balance), then OpenAI.
     let stt_usage = transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
     assert_eq!(stt_usage.provider, "openai");
     let audio_ms = stt_usage.audio_ms.unwrap();
@@ -116,9 +118,11 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     let m = Meeting::load(&dir).unwrap();
     let info = m.transcription.unwrap();
     assert_eq!(info.provider, "openai");
-    assert_eq!(info.failed.len(), 1);
-    assert_eq!(info.failed[0].provider, "xai");
-    assert!(info.failed[0].error.contains("Insufficient balance"));
+    let failed: Vec<&str> = info.failed.iter().map(|f| f.provider.as_str()).collect();
+    assert_eq!(failed, ["openrouter", "xai"]);
+    for f in &info.failed {
+        assert!(f.error.contains("Insufficient balance"), "{}", f.error);
+    }
 
     // Auto: Claude first (out of balance), then OpenAI.
     let (notes, records) = summarize_meeting(&dir, &cfg, None).await;

@@ -133,6 +133,10 @@ are missing from later recordings. An empty call is enough to check it:
 `apps/extension/tests/platforms.test.ts` holds a cut-down copy of the page.
 When Meet changes, bring it up to date, with made-up names.
 
+Look at the recording pill too, in a wide and in a narrow window: it should be
+in the bottom left corner or above the bar, and cover neither a button nor a
+name. `apps/extension/tests/place.test.ts` has the positions of Meet's buttons.
+
 ## Building from source
 
 No certificate or account is needed:

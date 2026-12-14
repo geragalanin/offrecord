@@ -9,11 +9,14 @@ import {
   type HostStatus,
   type OffscreenCommand,
   type OffscreenEvent,
+  type PageMessage,
   type RecorderState,
   type RecordOptions,
+  type StartHint,
   type StartResult,
 } from "@/lib/messages";
-import { CALL_PAGE_MATCHES, platformForUrl } from "@/lib/platforms";
+import { platformForUrl } from "@/lib/platforms";
+import { TOGGLE_COMMAND, toggleShortcut } from "@/lib/shortcut";
 
 const HOST = import.meta.env.MODE === "development" ? HOST_NAME_DEV : HOST_NAME;
 const STATE_KEY = "recorder";
@@ -27,6 +30,9 @@ export default defineBackground(() => {
   // Tracks whether the recorded tab was seen inside a call, so leaving the
   // call can stop the recording.
   let sawInCall = false;
+  // A start takes a second or two. Another click or key press in that time
+  // must not begin a second one, whose failure would end the first.
+  let starting = false;
 
   async function getState(): Promise<RecorderState> {
     const stored = await browser.storage.session.get(STATE_KEY);
@@ -35,12 +41,28 @@ export default defineBackground(() => {
 
   async function setState(state: RecorderState): Promise<void> {
     await browser.storage.session.set({ [STATE_KEY]: state });
-    const message = { type: "state", state };
+    const message: PageMessage = { type: "state", state };
     browser.runtime.sendMessage(message).catch(() => {});
-    const tabs = await browser.tabs.query({ url: CALL_PAGE_MATCHES });
-    for (const tab of tabs) {
+    // To every tab: Chrome tells the address only of those where the user
+    // clicked the extension, so call pages can't be picked out.
+    for (const tab of await browser.tabs.query({})) {
       if (tab.id !== undefined) browser.tabs.sendMessage(tab.id, message).catch(() => {});
     }
+  }
+
+  /**
+   * Nothing is recorded any more. The page in `tabId` says how it ended, unless
+   * the popup is open and shows an error itself.
+   */
+  async function setIdle(
+    tabId: number | undefined,
+    result: Pick<RecorderState, "error" | "lastSavedAt">,
+  ): Promise<void> {
+    const popups = await browser.runtime.getContexts({
+      contextTypes: [browser.runtime.ContextType.POPUP],
+    });
+    const inPopup = result.error !== undefined && popups.length > 0;
+    await setState({ status: "idle", tabId: inPopup ? undefined : tabId, ...result });
   }
 
   async function getOptions(): Promise<RecordOptions> {
@@ -113,19 +135,45 @@ export default defineBackground(() => {
     return browser.runtime.sendMessage(command) as Promise<T>;
   }
 
-  /**
-   * Records the tab. `serviceDefault`: no picker was shown (the keyboard
-   * shortcut), so video or audio comes from the app's choice for the service.
-   */
-  async function start(
-    tabId: number,
-    requested: RecordOptions,
-    serviceDefault = false,
-  ): Promise<StartResult> {
-    const current = await getState();
-    if (current.status !== "idle") {
-      return { ok: false, code: "busy", message: "Offrecord is already recording." };
+  async function startHint(): Promise<StartHint> {
+    const { isOnToolbar } = await browser.action.getUserSettings();
+    return { shortcut: await toggleShortcut(), pinned: isOnToolbar };
+  }
+
+  /** What in the app keeps a recording from being saved. */
+  function hostProblem(host: HostStatus): string | null {
+    if (!host.ok) {
+      return "Can't reach the Offrecord app. Install it and open it once, then try again.";
     }
+    if (!host.libraryConfigured) return "Choose a library folder in the Offrecord app first.";
+    if (typeof host.freeBytes === "number" && host.freeBytes < MIN_FREE_BYTES) {
+      return "Less than 1 GB of disk space is free.";
+    }
+    return null;
+  }
+
+  /**
+   * Records the tab. Without `requested` there was no picker (the button on a
+   * call page, the keyboard shortcut): the last microphone and language apply,
+   * and video or audio comes from the app's choice for the service.
+   */
+  async function start(tabId: number, requested?: RecordOptions): Promise<StartResult> {
+    const busy = { ok: false, code: "busy", message: "Offrecord is already recording." } as const;
+    if (starting) return busy;
+    starting = true;
+    try {
+      if ((await getState()).status !== "idle") return busy;
+      return await capture(tabId, requested);
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function capture(tabId: number, requested?: RecordOptions): Promise<StartResult> {
+    const fail = async (code: "tab-in-use" | "host" | "error", message: string) => {
+      await setIdle(tabId, { error: message });
+      return { ok: false, code, message } as const;
+    };
     // Ask Chrome first, while the click that invoked the extension still counts;
     // the stream id stays valid for a few seconds.
     let streamId: string;
@@ -133,62 +181,55 @@ export default defineBackground(() => {
       streamId = await browser.tabCapture.getMediaStreamId({ targetTabId: tabId });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      if (isTabInUse(message)) {
-        return { ok: false, code: "tab-in-use", message: TAB_IN_USE_MESSAGE };
-      }
+      if (isTabInUse(message)) return fail("tab-in-use", TAB_IN_USE_MESSAGE);
       if (/invoked|activeTab|permission/i.test(message)) {
+        // The popup and the shortcut are an invocation: there it means a page
+        // no extension may record, like Chrome's own.
         return {
           ok: false,
           code: "needs-invocation",
-          message:
-            "Chrome needs one click on the Offrecord icon in the toolbar before it can record this tab.",
+          message: "This page can't be recorded.",
+          hint: await startHint(),
         };
       }
-      return { ok: false, code: "error", message };
+      return fail("error", message);
     }
 
-    const host = await hostStatus();
-    if (!host.ok) {
-      return {
-        ok: false,
-        code: "host",
-        message: "Can't reach the Offrecord app. Install it and open it once, then try again.",
-      };
-    }
-    if (!host.libraryConfigured) {
-      return {
-        ok: false,
-        code: "host",
-        message: "Choose a library folder in the Offrecord app first.",
-      };
-    }
-    if (typeof host.freeBytes === "number" && host.freeBytes < MIN_FREE_BYTES) {
-      return { ok: false, code: "host", message: "Less than 1 GB of disk space is free." };
-    }
-
-    const tab = await browser.tabs.get(tabId);
-    const stored = await browser.storage.session.get(`${CALL_PREFIX}${tabId}`);
-    const platform = platformForUrl(tab.url);
-    // Call pages report the mute state; until they do, the microphone stays
-    // out. Other tabs have no mute button to follow, so the microphone is
-    // recorded the whole time (the popup says so).
-    const meeting: CallState = (stored[`${CALL_PREFIX}${tabId}`] as CallState | undefined) ?? {
-      platform: platform?.id ?? "browser-tab",
-      inCall: true,
-      muted: platform ? null : false,
-      title: tab.title ?? null,
-      code: null,
-      url: tab.url ?? "",
-    };
-    const options: RecordOptions = serviceDefault
-      ? { ...requested, mode: defaultMode(host, meeting.platform, requested.mode) }
-      : requested;
     const sessionId = newSessionId();
-    sawInCall = meeting.inCall;
-    await setState({ status: "starting", tabId, sessionId, mode: options.mode });
-    await browser.storage.local.set({ [OPTIONS_KEY]: options });
-
     try {
+      // Shown at once: asking the app alone can take seconds.
+      await setState({ status: "starting", tabId, sessionId });
+      const host = await hostStatus();
+      const problem = hostProblem(host);
+      if (problem) return fail("host", problem);
+
+      const tab = await browser.tabs.get(tabId);
+      const platform = platformForUrl(tab.url);
+      const key = `${CALL_PREFIX}${tabId}`;
+      const reported = (await browser.storage.session.get(key))[key] as CallState | undefined;
+      // Call pages report the mute state; until they do, the microphone stays
+      // out. Other tabs have no mute button to follow, so the microphone is
+      // recorded the whole time (the popup says so). A report from a call page
+      // that was open in this tab earlier doesn't count.
+      const meeting: CallState =
+        reported && reported.platform === platform?.id
+          ? reported
+          : {
+              platform: platform?.id ?? "browser-tab",
+              inCall: true,
+              muted: platform ? null : false,
+              title: tab.title ?? null,
+              code: null,
+              url: tab.url ?? "",
+            };
+      const last = await getOptions();
+      const options = requested ?? {
+        ...last,
+        mode: defaultMode(host, meeting.platform, last.mode),
+      };
+      sawInCall = meeting.inCall;
+      await browser.storage.local.set({ [OPTIONS_KEY]: options });
+
       await ensureOffscreen();
       const reply = await toOffscreen<
         { ok: true; startedAt: number; micCaptured: boolean } | { ok: false; error: string }
@@ -214,10 +255,8 @@ export default defineBackground(() => {
       });
       return { ok: true };
     } catch (e) {
-      const message = captureErrorMessage(e instanceof Error ? e.message : String(e));
       await closeOffscreen();
-      await setState({ status: "idle", error: message });
-      return { ok: false, code: "error", message };
+      return fail("error", captureErrorMessage(e instanceof Error ? e.message : String(e)));
     }
   }
 
@@ -225,7 +264,7 @@ export default defineBackground(() => {
     const state = await getState();
     if (state.status !== "recording" && state.status !== "starting") return;
     if (!(await hasOffscreen())) {
-      await setState({ status: "idle", error: "The recording was interrupted." });
+      await setIdle(state.tabId, { error: "The recording was interrupted." });
       return;
     }
     await setState({ ...state, status: "stopping" });
@@ -237,8 +276,7 @@ export default defineBackground(() => {
     switch (event.type) {
       case "recording-stopped":
         await closeOffscreen();
-        await setState({
-          status: "idle",
+        await setIdle(state.tabId, {
           lastSavedAt: event.saved ? Date.now() : state.lastSavedAt,
           error: event.saved
             ? event.error
@@ -286,18 +324,16 @@ export default defineBackground(() => {
           sendResponse({ ok: false, code: "error", message: "No tab to record." });
           return;
         }
-        return respond(
-          start(target, msg.options).then(async (result) => {
-            // From the page button: open the popup so one click there grants access.
-            if (!result.ok && result.code === "needs-invocation" && msg.tabId === undefined) {
-              await browser.action.openPopup().catch(() => {});
-            }
-            return result;
-          }),
-        );
+        return respond(start(target, msg.options));
       }
       case "stop":
         return respond(stop(msg.reason));
+      case "error-seen":
+        void getState().then((state) => {
+          // A start under way clears it, and has a state of its own by now.
+          if (state.error && !starting) void setState({ ...state, error: undefined });
+        });
+        return;
       case "call-state":
         if (tabId !== undefined) void onCallState(tabId, msg.state);
         return;
@@ -343,14 +379,10 @@ export default defineBackground(() => {
   });
 
   browser.commands.onCommand.addListener(async (command, tab) => {
-    if (command !== "toggle-recording") return;
+    if (command !== TOGGLE_COMMAND) return;
     const state = await getState();
-    if (state.status === "recording") {
-      await stop("user");
-    } else if (tab?.id !== undefined) {
-      const result = await start(tab.id, await getOptions(), true);
-      if (!result.ok) await setState({ status: "idle", error: result.message });
-    }
+    if (state.status === "recording") await stop("user");
+    else if (tab?.id !== undefined) await start(tab.id);
   });
 
   browser.tabs.onRemoved.addListener(async (tabId) => {
@@ -370,7 +402,7 @@ export default defineBackground(() => {
   void (async () => {
     const state = await getState();
     if (state.status !== "idle" && !(await hasOffscreen())) {
-      await setState({ status: "idle", error: "The recording was interrupted." });
+      await setIdle(state.tabId, { error: "The recording was interrupted." });
     }
   })();
 });

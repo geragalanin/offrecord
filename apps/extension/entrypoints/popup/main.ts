@@ -7,12 +7,14 @@ import {
   DEFAULT_OPTIONS,
   defaultMode,
   type HostStatus,
+  type PageMessage,
   type RecorderState,
   type RecordOptions,
   type StartResult,
   type StateReply,
 } from "@/lib/messages";
 import { platformForUrl } from "@/lib/platforms";
+import { toggleShortcut } from "@/lib/shortcut";
 
 const app = document.getElementById("app") as HTMLElement;
 
@@ -27,8 +29,22 @@ let options: RecordOptions = DEFAULT_OPTIONS;
 /** The user picked video or audio here; the app's default no longer applies. */
 let modeChosen = false;
 let tab: Browser.tabs.Tab | undefined;
-let notice: { text: string; error: boolean } | null = null;
-let busy = false;
+let shortcut: string | null = null;
+/** The call page answers, so it shows the recording itself. */
+let onPage = false;
+/** It doesn't: Offrecord was installed or updated after the page was opened. */
+let pageSilent = false;
+let error: string | null = null;
+let asking = false;
+
+/** "Last recording saved" is news for this long, about what processing a call takes. */
+const SAVED_NEWS_MS = 2 * 60_000;
+
+function saveOptions(changes: Partial<RecordOptions>): void {
+  options = { ...options, ...changes };
+  // The button on the call page and the shortcut use them without asking.
+  void browser.storage.local.set({ options });
+}
 
 function statusLine(): HTMLElement {
   if (!host) return h("div", { class: "status" }, h("span", { class: "dot" }), "Checking…");
@@ -41,11 +57,11 @@ function statusLine(): HTMLElement {
 function recordingCard(): HTMLElement {
   const elapsed = formatDuration(Date.now() - (state.startedAt ?? Date.now()));
   const label =
-    state.status === "recording"
-      ? "Recording"
-      : state.status === "stopping"
-        ? "Saving…"
-        : "Starting…";
+    state.status === "stopping"
+      ? "Saving…"
+      : state.tabId === tab?.id
+        ? "Recording"
+        : "Recording another tab";
   return h(
     "section",
     { class: "start" },
@@ -84,13 +100,20 @@ function recordingCard(): HTMLElement {
 
 async function start(): Promise<void> {
   if (tab?.id === undefined) return;
-  busy = true;
-  notice = null;
+  asking = true;
+  error = null;
   render();
   const result = await send<StartResult>({ type: "start", tabId: tab.id, options });
-  busy = false;
-  if (!result.ok) notice = { text: result.message, error: true };
+  asking = false;
+  if (result.ok && onPage) window.close();
+  if (!result.ok) showError(result.message);
   render();
+}
+
+/** Shows the last error once: the next time the popup opens it is old news. */
+function showError(message: string): void {
+  error = message;
+  void send({ type: "error-seen" });
 }
 
 function startCard(): HTMLElement {
@@ -111,7 +134,8 @@ function startCard(): HTMLElement {
       icon(glyph),
       label,
     );
-  const canStart = Boolean(host?.ok && host.libraryConfigured) && !busy;
+  const starting = asking || state.status === "starting";
+  const canStart = Boolean(host?.ok && host.libraryConfigured) && !starting;
   return h(
     "section",
     { class: "start" },
@@ -153,7 +177,7 @@ function startCard(): HTMLElement {
           role: "switch",
           checked: options.mic,
           onchange: (e) => {
-            options = { ...options, mic: (e.target as HTMLInputElement).checked };
+            saveOptions({ mic: (e.target as HTMLInputElement).checked });
             render();
           },
         }),
@@ -171,7 +195,7 @@ function startCard(): HTMLElement {
             {
               onchange: (e) => {
                 const v = (e.target as HTMLSelectElement).value;
-                options = { ...options, language: v === "auto" ? null : v };
+                saveOptions({ language: v === "auto" ? null : v });
               },
             },
             ...LANGUAGES.map(([code, label]) =>
@@ -186,7 +210,8 @@ function startCard(): HTMLElement {
       "button",
       { class: "primary", type: "button", disabled: !canStart, onclick: () => void start() },
       h("span", { class: "rec-dot" }),
-      busy ? "Starting…" : "Start recording",
+      starting ? "Starting…" : "Start recording",
+      shortcut && !starting ? h("kbd", {}, shortcut) : null,
     ),
   );
 }
@@ -204,6 +229,15 @@ function setupNotices(): (HTMLElement | null)[] {
   } else if (host?.ok && !host.libraryConfigured) {
     out.push(h("div", { class: "notice error" }, "Choose a library folder in the Offrecord app."));
   }
+  if (pageSilent && state.status === "idle") {
+    out.push(
+      h(
+        "div",
+        { class: "notice" },
+        "Reload the call page first. Offrecord can't read it yet, so it would miss your voice and the end of the call.",
+      ),
+    );
+  }
   if (options.mic && micPermission !== "granted" && micPermission !== "unknown") {
     out.push(
       h(
@@ -218,34 +252,47 @@ function setupNotices(): (HTMLElement | null)[] {
 }
 
 function render(): void {
-  const recordingHere = state.status !== "idle";
+  const recording = state.status === "recording" || state.status === "stopping";
+  const savedNow = Date.now() - (state.lastSavedAt ?? 0) < SAVED_NEWS_MS;
   const children: (HTMLElement | null)[] = [
     h("div", { class: "header" }, h("div", { class: "brand" }, "Offrecord"), statusLine()),
     ...setupNotices(),
-    notice ? h("div", { class: `notice${notice.error ? " error" : ""}` }, notice.text) : null,
-    !notice && state.error && !recordingHere
-      ? h("div", { class: "notice error" }, state.error)
-      : null,
-    !recordingHere && state.lastSavedAt && !state.error
+    error ? h("div", { class: "notice error" }, error) : null,
+    !recording && !error && savedNow
       ? h("div", { class: "notice" }, "Last recording saved. The Offrecord app is processing it.")
       : null,
-    recordingHere ? recordingCard() : startCard(),
+    recording ? recordingCard() : startCard(),
   ];
   app.replaceChildren(...children.filter((c): c is HTMLElement => c !== null));
 }
 
-browser.runtime.onMessage.addListener((msg) => {
+function setState(next: RecorderState): void {
+  state = next;
+  if (state.status !== "idle") error = null;
+  else if (state.error) showError(state.error);
+}
+
+browser.runtime.onMessage.addListener((msg: PageMessage) => {
   if (msg?.type === "state") {
-    state = msg.state as RecorderState;
+    setState(msg.state);
     render();
   }
 });
 
+/** Tells the call page that its hint on how to get here has done its job. */
+async function greetPage(tabId: number): Promise<void> {
+  const message: PageMessage = { type: "popup-opened" };
+  onPage = await browser.tabs.sendMessage(tabId, message).then(Boolean, () => false);
+}
+
 async function init(): Promise<void> {
   [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  const callTab = platformForUrl(tab?.url) ? tab?.id : undefined;
+  const greeted = callTab === undefined ? undefined : greetPage(callTab);
   const stored = await browser.storage.local.get("options");
   options = { ...DEFAULT_OPTIONS, ...(stored.options as Partial<RecordOptions> | undefined) };
-  state = (await send<StateReply>({ type: "get-state" })).state;
+  shortcut = await toggleShortcut();
+  setState((await send<StateReply>({ type: "get-state" })).state);
   render();
   try {
     micPermission = (await navigator.permissions.query({ name: "microphone" as PermissionName }))
@@ -264,6 +311,14 @@ async function init(): Promise<void> {
   setInterval(() => {
     if (state.status === "recording") render();
   }, 1000);
+  await greeted;
+  if (callTab !== undefined && !onPage) {
+    // A page that has just opened may need a moment longer.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await greetPage(callTab);
+    pageSilent = !onPage;
+    render();
+  }
 }
 
 void init();

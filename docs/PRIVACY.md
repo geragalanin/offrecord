@@ -71,10 +71,10 @@ source never check.
 On Google Meet and Microsoft Teams pages the extension records your microphone
 only while you are unmuted. It reads the mute button once a second, so up to
 about a second after you mute can still be recorded. If Offrecord cannot read
-the mute state, it does not record your microphone and shows "mic off" next to
-the timer. On any other tab there is no mute button to follow, so the
-microphone (if you include it) is recorded the whole time; the extension says
-so before you start.
+the mute state, it does not record your microphone. Whenever your voice is not
+being recorded, "mic off" stands next to the timer on the call page. On any
+other tab there is no mute button to follow, so the microphone (if you include
+it) is recorded the whole time; the extension says so before you start.
 
 Calls in desktop apps (Microsoft Teams and others) are different: Offrecord
 cannot read the app's mute button, so it records your microphone for the

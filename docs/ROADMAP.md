@@ -3,8 +3,9 @@
 ## v1 — Meet and Teams in Chrome, local library, BYO keys
 
 - Chrome extension: record Google Meet and Microsoft Teams on the web (video +
-  audio or audio only) with a confirmation popover, mute-aware microphone
-  capture, speaker hints. Any other tab can be recorded from the toolbar.
+  audio or audio only) from the toolbar, with a shortcut or from the call page,
+  with mute-aware microphone capture and speaker hints. Any other tab can be
+  recorded too.
 - Native messaging host with crash-safe chunked writes.
 - Library folder chosen by the user (changeable in Settings); recorded and
   imported meetings side by side; import of any audio/video file.

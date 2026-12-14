@@ -403,7 +403,7 @@ after about an hour the one of the sound is bigger than 1000 KB, so the video
 played without sound, and an audio file of more than an hour and a half didn't
 open. A request that names its end now gets all of it, whatever the length of
 the recording. One without an end still gets 1000 KB at a time, so hours of
-video video stay out of memory. The asset protocol scope still decides which files
+video stay out of memory. The asset protocol scope still decides which files
 can be read: those in the library folder. On Linux Tauri's GStreamer plugin
 reads the media itself; this handler serves the thumbnails there.
 

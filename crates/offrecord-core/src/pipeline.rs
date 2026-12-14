@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 use futures_util::{StreamExt, stream};
@@ -12,7 +13,6 @@ use crate::audio::{self, PartRange, UploadLimits, UploadPart};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
-use crate::language;
 use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
 use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
@@ -101,6 +101,39 @@ impl PartJob {
     }
 }
 
+/// Runs `run` on every item, several at a time, and returns the results in
+/// order. After an error no further item is started: the results are lost
+/// anyway, and each request costs money and time. Those under way finish, so
+/// nothing still writes to the work folder when the next provider starts.
+async fn until_error<T, R, E, F>(
+    items: Vec<T>,
+    at_once: usize,
+    run: impl Fn(T) -> F,
+) -> Result<Vec<R>, E>
+where
+    F: Future<Output = Result<R, E>>,
+{
+    let failed = AtomicBool::new(false);
+    let results: Vec<Option<Result<R, E>>> = stream::iter(items)
+        .map(|item| {
+            let (failed, run) = (&failed, &run);
+            async move {
+                if failed.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let result = run(item).await;
+                if result.is_err() {
+                    failed.store(true, Ordering::Relaxed);
+                }
+                Some(result)
+            }
+        })
+        .buffered(at_once)
+        .collect()
+        .await;
+    results.into_iter().flatten().collect()
+}
+
 /// Transcribes one file. Audio longer or larger than the provider takes in
 /// one request goes in overlapping parts cut in pauses; each part is sent
 /// as soon as it is encoded, several at a time, and their transcripts are
@@ -139,28 +172,25 @@ async fn transcribe_file(
         kbps,
         envelope: Arc::new(envelope),
     };
-    let results: Vec<Result<Vec<(UploadPart, SttResult)>, PipelineError>> =
-        stream::iter(planned.into_iter().enumerate())
-            .map(|(i, range)| {
-                tracing::info!(
-                    part = i + 1,
-                    of = count,
-                    from_ms = range.start_ms,
-                    to_ms = range.end_ms,
-                    "transcribing"
-                );
-                transcribe_part(stt, req, &job, range, 0)
-            })
-            .buffered(PARALLEL_PARTS)
-            .collect()
-            .await;
+    let planned: Vec<_> = planned.into_iter().enumerate().collect();
+    let results = until_error(planned, PARALLEL_PARTS, |(i, range)| {
+        tracing::info!(
+            part = i + 1,
+            of = count,
+            from_ms = range.start_ms,
+            to_ms = range.end_ms,
+            "transcribing"
+        );
+        transcribe_part(stt, req, &job, range, 0)
+    })
+    .await?;
 
     let mut parts: Vec<PartTranscript> = Vec::new();
     let mut language = None;
     let mut raws = Vec::new();
     for result in results {
-        for (part, r) in result? {
-            language = language.or(r.language.map(|l| language::hint(&l).unwrap_or(l)));
+        for (part, r) in result {
+            language = language.or(r.language);
             raws.push(r.raw);
             let mut segments = r.segments;
             for s in &mut segments {
@@ -324,11 +354,14 @@ async fn run_transcription(
         .as_ref()
         .map(|t| (dir.join(&t.mic), dir.join(&t.remote)))
         .filter(|(m, r)| m.is_file() && r.is_file());
+    // The language picked for this recording, until it has a transcript: from
+    // then on the meeting holds what the provider heard, which may be wrong,
+    // and only Settings tell what to ask for.
     let language = meeting
         .language
         .clone()
-        .or(cfg.transcription.language.clone())
-        .and_then(|l| language::hint(&l));
+        .filter(|_| meeting.transcription.is_none())
+        .or(cfg.transcription.language.clone());
     let work = dir.join(".work");
     // Loudness of the two tracks: tells the user's voice from the others in
     // every part of a long recording and when naming speakers.
@@ -453,8 +486,8 @@ async fn run_transcription(
         if m.participants.is_empty() {
             m.participants = participants;
         }
-        if m.language.is_none() {
-            m.language = detected;
+        if m.language.is_none() || m.transcription.is_some() {
+            m.language = detected.or(m.language.take());
         }
         let record = UsageRecord {
             at: Utc::now(),
@@ -510,6 +543,30 @@ pub fn estimate_stt_cost(provider: &str, duration_ms: u64, strategy: Strategy) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_part_is_started_after_one_failed() {
+        let started = std::sync::Mutex::new(Vec::new());
+        let result: Result<Vec<u32>, String> = until_error((0..10).collect(), 2, |i: u32| {
+            started.lock().unwrap().push(i);
+            async move {
+                tokio::task::yield_now().await;
+                if i == 2 {
+                    Err(format!("part {i}"))
+                } else {
+                    Ok(i)
+                }
+            }
+        })
+        .await;
+        assert_eq!(result, Err("part 2".into()));
+        let started = started.into_inner().unwrap();
+        assert!(started.len() <= 4, "{started:?}");
+
+        let all: Result<Vec<u32>, String> =
+            until_error((0..5).collect(), 2, |i: u32| async move { Ok(i * 2) }).await;
+        assert_eq!(all, Ok(vec![0, 2, 4, 6, 8]));
+    }
 
     #[test]
     fn cost_estimates() {

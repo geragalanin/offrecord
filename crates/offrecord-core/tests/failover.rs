@@ -82,7 +82,6 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     Mock::given(method("POST"))
         .and(path("/audio/transcriptions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "language": "eng",
             "segments": [
                 {"speaker": "A", "start": 0.0, "end": 1.0, "text": "We ship on Friday."},
                 {"speaker": "B", "start": 1.2, "end": 1.9, "text": "I'll write the release notes."}
@@ -126,8 +125,6 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     let expected = 0.36 * audio_ms as f64 / 3_600_000.0;
     assert!((stt_usage.cost_usd.unwrap() - expected).abs() < 1e-9);
     let m = Meeting::load(&dir).unwrap();
-    // Sent as the hint the next time, so it has to be a code providers take.
-    assert_eq!(m.language.as_deref(), Some("en"));
     let info = m.transcription.unwrap();
     assert_eq!(info.provider, "openai");
     let failed: Vec<&str> = info.failed.iter().map(|f| f.provider.as_str()).collect();
@@ -163,6 +160,50 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
         2,
         "both requests are recorded on the meeting"
     );
+}
+
+#[tokio::test]
+async fn transcribing_again_asks_for_the_language_in_settings() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openrouter", "k").unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "language": "eng",
+            "words": [{"word": "Hi", "start": 0.0, "end": 0.5, "speaker": 0}]
+        })))
+        .mount(&server)
+        .await;
+    let mut cfg = Config::default();
+    cfg.transcription.provider = Some("openrouter".into());
+    cfg.transcription.fallback = false;
+    cfg.endpoints.insert("openrouter".into(), server.uri());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    audio_meeting(&ff, &dir);
+    // Picked for this recording.
+    Meeting::update(&dir, |m| m.language = Some("de".into())).unwrap();
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    // From here on "eng" is only what the provider heard.
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.language.as_deref(), Some("eng"));
+    cfg.transcription.language = Some("ru".into());
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+
+    let asked: Vec<Option<String>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.body_json::<serde_json::Value>().unwrap())
+        .map(|b| b["language"].as_str().map(String::from))
+        .collect();
+    assert_eq!(asked, [Some("de".into()), None, Some("ru".into())]);
 }
 
 #[tokio::test]

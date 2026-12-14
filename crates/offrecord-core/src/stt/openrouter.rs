@@ -21,7 +21,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::json;
 
-use super::{SpeakerIds, SttError, SttRequest, SttResult, error_message, secs_to_ms};
+use super::{SpeakerIds, SttError, SttRequest, SttResult, answer_body, error_message, secs_to_ms};
 use crate::transcript::{Segment, SpeakerWord, segments_from_words};
 
 /// Models that label speakers, each with the option its provider reads
@@ -143,16 +143,7 @@ impl Client {
             .json(&body)
             .send()
             .await?;
-        let status = resp.status();
-        let body = resp.text().await?;
-        if !status.is_success() {
-            return Err(SttError::Api {
-                provider: "openrouter",
-                status: status.as_u16(),
-                message: error_message(&body),
-            });
-        }
-        parse(&body)
+        parse(&answer_body("openrouter", resp).await?)
     }
 }
 
@@ -170,6 +161,7 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
             provider: "openrouter",
             status: code.and_then(|c| u16::try_from(c).ok()).unwrap_or(502),
             message: error_message(body),
+            retry_after: None,
         });
     }
     let resp: Response = serde_json::from_value(raw.clone()).map_err(parse_error)?;

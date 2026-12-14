@@ -2,9 +2,11 @@
 //!
 //! - **Auto** (no provider configured): the best provider the user has a key
 //!   for, then the others as fallbacks.
-//! - **Explicit** provider (and optionally model): that provider first; the
-//!   other providers with keys follow as fallbacks unless the user turned
-//!   fallback off.
+//! - **Explicit** provider (and optionally model): that provider first, then
+//!   the other providers with keys as fallbacks.
+//!
+//! With fallback turned off only the first of them is used, in Auto too: the
+//! recording then goes to one company and no other.
 //!
 //! Every provider works on its own: with only an OpenAI, xAI or OpenRouter
 //! key, that provider does both transcription and notes. Anthropic, Gemini
@@ -225,9 +227,6 @@ pub fn stt_candidates(
                 .unwrap_or_else(|| p.stt_default().unwrap_or_default().to_string()),
             base_url: t.base_url.clone().unwrap_or_else(|| endpoint(cfg, p)),
         });
-        if !t.fallback {
-            return Ok(out);
-        }
     }
     for p in STT_ORDER.iter().filter_map(|id| spec(id)) {
         if usable(p, has_key) && !out.iter().any(|r| r.provider == p) {
@@ -240,6 +239,9 @@ pub fn stt_candidates(
     }
     if out.is_empty() {
         return Err(ResolveError::NoSttProvider);
+    }
+    if !t.fallback {
+        out.truncate(1);
     }
     Ok(out)
 }
@@ -269,9 +271,6 @@ pub fn llm_candidates(
             model,
             base_url: s.base_url.clone().unwrap_or_else(|| endpoint(cfg, p)),
         });
-        if !s.fallback {
-            return Ok(out);
-        }
     }
     for p in LLM_ORDER.iter().filter_map(|id| spec(id)) {
         if usable(p, has_key) && !out.iter().any(|r| r.provider == p) {
@@ -284,6 +283,9 @@ pub fn llm_candidates(
     }
     if out.is_empty() {
         return Err(ResolveError::NoLlmProvider);
+    }
+    if !s.fallback {
+        out.truncate(1);
     }
     Ok(out)
 }
@@ -354,6 +356,16 @@ mod tests {
             ids(&llm_candidates(&cfg, &has).unwrap()),
             ["anthropic", "openai", "xai", "openrouter"]
         );
+    }
+
+    #[test]
+    fn auto_without_fallback_uses_only_the_best() {
+        let mut cfg = Config::default();
+        cfg.transcription.fallback = false;
+        cfg.summary.fallback = false;
+        let has = keys(&["openai", "xai", "anthropic", "openrouter"]);
+        assert_eq!(ids(&stt_candidates(&cfg, &has).unwrap()), ["openrouter"]);
+        assert_eq!(ids(&llm_candidates(&cfg, &has).unwrap()), ["anthropic"]);
     }
 
     #[test]

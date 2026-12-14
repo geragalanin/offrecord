@@ -414,11 +414,11 @@ the largest upload and the longest audio per request.
   can be split; imported files, and recordings without the microphone, go to
   such providers as one file and come back without speakers.
 
-The language a provider hears is kept with the meeting and sent as the hint
-when it is transcribed again. Providers ask for an ISO 639-1 code there, but
-Scribe answers `eng` and Whisper `english`, so the language is stored and sent
-as a two-letter code (`offrecord_core::language`). One without such a code is
-left for the provider to detect.
+The first transcription asks for the language picked for the recording, or the
+one in Settings. After it the meeting holds the language the provider heard,
+which is only shown: transcribing again asks for the one in Settings. What was
+heard can be wrong, and providers write it in ways others may not accept
+(Scribe answers `eng` where `en` is asked for).
 
 Attribution compares microphone and remote loudness per segment to find the
 user (named as on the call page, else "Me"; further voices heard mostly on the
@@ -555,16 +555,17 @@ each step Offrecord builds an ordered list of candidates
   (transcription: OpenRouter, xAI, OpenAI; notes: Anthropic, OpenAI, xAI,
   Gemini, OpenRouter).
 - **Explicit** provider and model: tried first; every other provider with a
-  key follows, with its default model, unless the user turned fallback off
-  (it is on by default).
+  key follows, with its default model.
+- **Fallback off** (it is on by default): only the first of the list is used,
+  also under Auto, so the recording goes to one company and no other.
 - Local servers (Ollama, LM Studio) are used only when chosen. With fallback
   on, a local server that fails hands the transcript to the cloud providers
   that have keys.
 
-The transcription order follows [Artificial
+Where the transcription order comes from: [Artificial
 Analysis](https://artificialanalysis.ai/speech-to-text/non-streaming), an
 independent benchmark, as of December 2026 (lower is better; the speaker tests
-are English conversations of 2 to 8 people):
+are short English conversations of 2 to 8 people):
 
 | Default model | Wrong words | Words not under their speaker (WDER) | Both together (cpWER) |
 | --- | --- | --- | --- |
@@ -575,9 +576,9 @@ are English conversations of 2 to 8 people):
 OpenRouter comes first because Scribe v2 has the fewest errors when words and
 speakers are counted together, which is what a meeting transcript needs. Its
 lead over OpenAI there is within the margin of error, and so are the three
-models' results for speakers alone. OpenAI is last for other reasons: it is
-the slowest and the most expensive of the three, and its model shuts down on
-2027-02-26.
+models' results for speakers alone. xAI comes before OpenAI although it makes
+more errors with words and speakers together: OpenAI is the slowest and the
+most expensive of the three, and its model shuts down on 2027-02-26.
 
 The order has a price. The audio passes through one more company, and parts of
 10 minutes at most give a long call more seams, where someone who is silent
@@ -596,9 +597,9 @@ endpoints, so neither is offered; any other model id can still be typed in,
 and is then used without speaker labels (split tracks for recordings).
 
 A transcription provider that is busy or down for a moment (HTTP 429, 500,
-502, 503, 529) is asked twice more, since one failed part would discard a long
-recording's other parts. After that, any error it answers with hands over to
-the next candidate, "bad request" included: what one provider turns down
+502, 503, 529) is asked twice more, after the time it names in `Retry-After`,
+since one failed part discards a long recording's other parts. Any error left
+after that stops the remaining parts and hands over to the next candidate, "bad request" included: what one provider turns down
 (a language, an option, a size) another may take. For notes, a key, balance,
 quota, outage, refusal or malformed-answer error hands over. OpenRouter can
 also put an error inside a 200 answer; it counts as a failure, not as a

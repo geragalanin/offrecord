@@ -18,6 +18,8 @@ pub enum SttError {
         provider: &'static str,
         status: u16,
         message: String,
+        /// The `Retry-After` header: how long to wait before asking again.
+        retry_after: Option<String>,
     },
     #[error("network error: {0}")]
     Http(#[from] reqwest::Error),
@@ -169,7 +171,11 @@ impl Transcriber {
                 Err(e) if e.is_transient() && retries < MAX_RETRIES => {
                     retries += 1;
                     tracing::warn!("transcription failed, trying again: {e}");
-                    tokio::time::sleep(retry_delay(retries, None)).await;
+                    let wait = match &e {
+                        SttError::Api { retry_after, .. } => retry_after.as_deref(),
+                        _ => None,
+                    };
+                    tokio::time::sleep(retry_delay(retries, wait)).await;
                 }
                 result => return result,
             }
@@ -229,6 +235,29 @@ pub(crate) async fn audio_part(path: &Path) -> Result<reqwest::multipart::Part, 
         .mime_str(mime)?)
 }
 
+/// The body of a provider's answer, or the error it reports.
+pub(crate) async fn answer_body(
+    provider: &'static str,
+    resp: reqwest::Response,
+) -> Result<String, SttError> {
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let body = resp.text().await?;
+    if status.is_success() {
+        return Ok(body);
+    }
+    Err(SttError::Api {
+        provider,
+        status: status.as_u16(),
+        message: error_message(&body),
+        retry_after,
+    })
+}
+
 /// Extracts a readable error message from a provider error body.
 pub(crate) fn error_message(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
@@ -254,6 +283,7 @@ mod tests {
             provider: "openrouter",
             status,
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -282,7 +312,7 @@ mod tests {
     async fn a_busy_provider_is_asked_again() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(503))
+            .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "0"))
             .up_to_n_times(1)
             .with_priority(1)
             .expect(1)
@@ -300,10 +330,13 @@ mod tests {
         std::fs::write(&audio, b"OggS").unwrap();
         let stt =
             Transcriber::new("openrouter", "elevenlabs/scribe-v2", &server.uri(), "k").unwrap();
+        let started = std::time::Instant::now();
         let r = stt
             .transcribe(&audio, &SttRequest::default())
             .await
             .unwrap();
         assert_eq!(r.segments[0].text, "Hi");
+        // Our own first wait is 2 s; the provider said not to wait.
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

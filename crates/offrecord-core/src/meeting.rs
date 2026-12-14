@@ -220,7 +220,8 @@ pub struct Meeting {
     /// Set when the video was removed and only the audio kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_removed: Option<VideoRemoved>,
-    /// Requested transcription language (`None` = auto-detect).
+    /// The language asked for when the call was recorded (`None` =
+    /// auto-detect); once transcribed, the one the provider heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

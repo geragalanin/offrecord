@@ -11,7 +11,6 @@ pub mod finalize;
 pub mod fsutil;
 pub mod import;
 pub mod index;
-pub mod language;
 pub mod library;
 pub mod llm;
 pub mod mcp_clients;

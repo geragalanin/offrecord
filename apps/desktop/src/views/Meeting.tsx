@@ -1131,14 +1131,14 @@ export function MeetingView({
               {meeting.recording && meeting.recording.mic_captured === false ? (
                 <Badge>Without your microphone</Badge>
               ) : null}
+              <MeetingTags
+                meetingId={meeting.id}
+                tags={meeting.tags ?? []}
+                library={libraryTags}
+                onOpenTag={(tag) => router.go({ view: "library", filter: { tag } })}
+                onError={setActionError}
+              />
             </div>
-            <MeetingTags
-              meetingId={meeting.id}
-              tags={meeting.tags ?? []}
-              library={libraryTags}
-              onOpenTag={(tag) => router.go({ view: "library", filter: { tag } })}
-              onError={setActionError}
-            />
           </div>
 
           {actionError ? (

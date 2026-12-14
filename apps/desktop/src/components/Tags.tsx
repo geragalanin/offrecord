@@ -224,7 +224,7 @@ export function MeetingTags({
   };
   const shown = uniqueTags(tags);
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
       {shown.map((t) => (
         <TagChip key={t} tag={t} onOpen={() => onOpenTag(t)} onRemove={() => void remove(t)} />
       ))}

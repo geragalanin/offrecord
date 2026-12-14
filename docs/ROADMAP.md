@@ -10,7 +10,7 @@
   imported meetings side by side; import of any audio/video file.
 - Transcription with speaker separation: xAI and OpenRouter (ElevenLabs
   Scribe v2), long recordings in parallel parts; OpenAI, which returns only
-  text, line by line: the user and everyone else.
+  text, line by line: the user and everyone else, told apart by the video.
 - AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama,
   LM Studio. Auto picks the best provider for each step and falls back when
   one fails.
@@ -18,10 +18,12 @@
   text, SRT or WebVTT.
 - Speakers named from the video: frames taken while one voice talks go to
   the notes provider, which reads the name the call app marks as talking;
-  speakers the frames show as one person are merged (and can be separated).
+  speakers the frames show as one person are merged (and can be separated),
+  and one they show as several people is split line by line.
   For older meetings, and when asked from a meeting, the names are read in
   the background and wait for review: before and after, with the frames,
-  each change kept or dropped, names corrected, notes rewritten if asked.
+  each change kept or dropped, names corrected, speakers the video doesn't
+  settle matched by hand, notes rewritten if asked.
 - Full-text search across titles, notes and transcripts.
 - Tags: add and remove them on a meeting, browse and search a tag from the
   sidebar, rename, merge and delete tags; agents can filter by tag and add
@@ -62,8 +64,8 @@
 - Inbox folder with automatic import.
 - Command palette (⌘K).
 - Local transcription (Parakeet v3 / whisper.cpp + local diarization). The
-  diarization alone would also tell the others apart in group calls that
-  OpenAI transcribes, which returns no speakers.
+  diarization alone would also tell the others apart in group calls without
+  video that OpenAI transcribes, which returns no speakers.
 - More speech-to-text providers with their own keys: ElevenLabs (Scribe
   already works through OpenRouter), Deepgram, AssemblyAI, Soniox, Gladia,
   Mistral.
@@ -71,9 +73,9 @@
   tags with the AI notes.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
-- Speakers from the video, next: split a speaker the transcript joined
-  wrongly (frames that keep showing two names; needs each line's part and
-  the provider's own label from stitching); show the frame a name was read
+- Speakers from the video, next: read the frames with a small model of the
+  same provider (a fraction of the price, once its reading is checked); speakers
+  for imported calls that OpenAI transcribes; show the frame a name was read
   from; check the reading on real Meet, Teams and Zoom layouts with each
   provider, screen sharing included.
 - Long recordings: keep each part's offset with the raw responses.

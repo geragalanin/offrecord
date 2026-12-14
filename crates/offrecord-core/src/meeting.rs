@@ -200,10 +200,62 @@ pub struct NamesReview {
     /// How many frames the model looked at.
     pub frames_read: usize,
     pub changes: Vec<NameChange>,
+    /// Voices that are several people. A change for one of these ids gives
+    /// its lines that speaker first; without one they stay where they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<VoiceSplit>,
+    /// Voices the video did not settle, for the user to decide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unclear: Vec<Unclear>,
     /// Participants seen in the frames, for a meeting whose call page listed
     /// none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub participants: Vec<Participant>,
+}
+
+impl NamesReview {
+    /// Every frame it shows; some more than once.
+    pub fn frames(&self) -> impl Iterator<Item = &ReviewFrame> {
+        let changes = self.changes.iter().flat_map(|c| match c {
+            NameChange::Rename { frames, .. }
+            | NameChange::Merge { frames, .. }
+            | NameChange::Me { frames, .. } => frames,
+        });
+        changes.chain(self.unclear.iter().flat_map(|u| &u.frames))
+    }
+}
+
+/// Lines of one speaker that are another person's: the transcript put both
+/// under one voice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceSplit {
+    pub from: String,
+    /// The speaker those lines get.
+    pub id: String,
+    /// When they start.
+    pub lines: Vec<u64>,
+}
+
+/// A voice that keeps its name although its frames were looked at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unclear {
+    pub speaker: String,
+    pub why: Why,
+    /// Some of its frames, for the user to see who it is.
+    #[serde(default)]
+    pub frames: Vec<ReviewFrame>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// Never talks long enough to be caught in a frame.
+    Short,
+    /// Its frames don't agree on a name that can be read.
+    Unread,
+    /// Its frames mark the user: somebody in the same room, who talks into
+    /// the user's microphone.
+    Room,
 }
 
 /// One change the video suggests, with the frames that show it.

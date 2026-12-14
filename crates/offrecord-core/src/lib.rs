@@ -35,4 +35,5 @@ pub mod tags;
 pub mod templates;
 pub mod transcript;
 pub mod usage;
+mod voices;
 pub mod waveform;

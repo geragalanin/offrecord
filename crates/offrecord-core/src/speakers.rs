@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::Utc;
 
 use crate::attribution::{ME, REMOTE};
-use crate::meeting::{ChosenBy, Meeting, Participant, Speaker, SpeakerMerge};
+use crate::meeting::{ChosenBy, Meeting, Participant, Speaker, SpeakerMerge, VoiceSplit};
 use crate::naming::typed_by_user;
 use crate::transcript::{Segment, Transcript};
 
@@ -49,6 +49,19 @@ pub fn merge(
         by,
         at: Utc::now(),
     });
+    moved
+}
+
+/// Gives the lines of a voice that are another person's a speaker of their
+/// own, called like the voice until somebody names it. Returns how many lines
+/// moved. Merging the two undoes it.
+pub fn split(meeting: &mut Meeting, transcript: &mut Transcript, split: &VoiceSplit) -> usize {
+    let moved = transcript.split_speaker(&split.from, &split.lines, &split.id);
+    if moved > 0
+        && let Some(voice) = meeting.speakers.get(&split.from).cloned()
+    {
+        meeting.speakers.entry(split.id.clone()).or_insert(voice);
+    }
     moved
 }
 
@@ -196,7 +209,7 @@ pub fn is_pair(pair: &[String; 2], a: &str, b: &str) -> bool {
 
 /// The speaker whose lines `id`'s are now: `id`, or whoever it was merged
 /// into, followed to the end.
-fn holder(meeting: &Meeting, id: &str) -> String {
+pub(crate) fn holder(meeting: &Meeting, id: &str) -> String {
     let mut id = id.to_string();
     // Merges never form a cycle (a merged id has no lines left to give),
     // but stop after as many steps as there are merges all the same.

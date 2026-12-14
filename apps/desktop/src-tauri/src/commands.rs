@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
-use offrecord_core::meeting::{ChosenBy, Meeting, NameChange, StageStatus};
+use offrecord_core::meeting::{ChosenBy, Meeting, StageStatus};
 use offrecord_core::native_host::EXTENSION_ID;
 use offrecord_core::notes::{NOTES_JSON, Notes};
 use offrecord_core::pipeline;
@@ -750,27 +750,20 @@ pub fn names_review_frames(app: AppHandle, id: String) -> CmdResult<Vec<ReviewFr
         return Ok(Vec::new());
     };
     let frames_dir = naming::review_frames_dir(&id);
-    let mut out = Vec::new();
-    for change in &review.changes {
-        let (NameChange::Rename { frames, .. }
-        | NameChange::Merge { frames, .. }
-        | NameChange::Me { frames, .. }) = change;
-        for f in frames {
-            // Only plain file names: the review comes from a file on disk.
-            if f.file.contains(['/', '\\'])
-                || out.iter().any(|o: &ReviewFrameImage| o.file == f.file)
-            {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(frames_dir.join(&f.file)) {
-                out.push(ReviewFrameImage {
-                    file: f.file.clone(),
-                    url: format!(
-                        "data:image/jpeg;base64,{}",
-                        base64::engine::general_purpose::STANDARD.encode(bytes)
-                    ),
-                });
-            }
+    let mut out: Vec<ReviewFrameImage> = Vec::new();
+    for f in review.frames() {
+        // Only plain file names: the review comes from a file on disk.
+        if f.file.contains(['/', '\\']) || out.iter().any(|o| o.file == f.file) {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(frames_dir.join(&f.file)) {
+            out.push(ReviewFrameImage {
+                file: f.file.clone(),
+                url: format!(
+                    "data:image/jpeg;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                ),
+            });
         }
     }
     Ok(out)

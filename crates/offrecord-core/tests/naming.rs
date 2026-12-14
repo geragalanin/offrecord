@@ -7,7 +7,7 @@ use chrono::Utc;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{
-    ChosenBy, Media, MediaKind, Meeting, NameChange, Source, StageStatus,
+    ChosenBy, Media, MediaKind, Meeting, NameChange, Source, StageStatus, Why,
 };
 use offrecord_core::naming::{Choice, Mode, RAW_FILE, apply_review, name_speakers, wants_names};
 use offrecord_core::pipeline::transcribe_meeting;
@@ -16,7 +16,7 @@ use offrecord_core::transcript::{SCHEMA_VERSION, Segment, Transcript};
 use offrecord_core::usage::UsageKind;
 use serde_json::json;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 fn seg(start_s: u64, end_s: u64, speaker: &str, text: &str) -> Segment {
     Segment {
@@ -244,9 +244,9 @@ async fn the_other_side_is_named_when_the_video_shows_one_person() {
     secrets::set_api_key("openai", "k").unwrap();
     // Frames in time order: the user, them, the user, them, them, the
     // user, them. The user's own tile says "Georgy G.".
-    let frames = |third: &str| {
-        let own = json!({"speaker": "Georgy G.", "is_self": false, "names": ["Anna", "Georgy G."]});
-        let anna = json!({"speaker": "Anna", "is_self": false, "names": ["Anna", "Georgy G."]});
+    let frames = |third: &str, names: &[&str]| {
+        let own = json!({"speaker": "Georgy G.", "is_self": false, "names": names});
+        let anna = json!({"speaker": "Anna", "is_self": false, "names": names});
         let third = json!({"speaker": third, "is_self": false, "names": [third, "Georgy G."]});
         let all = [&own, &anna, &own, &third, &anna, &own, &anna];
         let numbered = all.iter().enumerate().map(|(i, f)| {
@@ -256,11 +256,18 @@ async fn the_other_side_is_named_when_the_video_shows_one_person() {
         });
         answer(numbered.collect())
     };
-    for (third, name) in [("Anna", "Anna"), ("Boris", "Others")] {
+    let two: &[&str] = &["Anna", "Georgy G."];
+    let three: &[&str] = &["Anna", "Boris", "Georgy G."];
+    for (third, names, expected) in [
+        ("Anna", two, &["Anna", "Me"][..]),
+        // Somebody no other frame shows: misread, or a second person.
+        ("Boris", two, &["Me", "Others"]),
+        ("Boris", three, &["Anna", "Boris", "Me"]),
+    ] {
         let openai = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
-            .respond_with(frames(third))
+            .respond_with(frames(third, names))
             .expect(1)
             .mount(&openai)
             .await;
@@ -275,11 +282,206 @@ async fn the_other_side_is_named_when_the_video_shows_one_person() {
         let (result, _) = name_speakers(&dir, &cfg, &ff, &Mode::Apply).await;
         assert_eq!(result.unwrap().frames, 7);
         let m = Meeting::load(&dir).unwrap();
-        assert_eq!(m.speakers["remote"].name, name);
+        let mut speakers: Vec<&str> = m.speakers.values().map(|s| s.name.as_str()).collect();
+        speakers.sort();
+        assert_eq!(speakers, expected);
+        let t = Transcript::load(&dir).unwrap();
+        let of = |name: &str| {
+            let theirs = t.segments.iter().filter(|s| {
+                let id = s.speaker.as_deref().unwrap();
+                m.speakers[id].name == name
+            });
+            theirs.map(|s| s.start_ms / 1000).collect::<Vec<_>>()
+        };
+        if expected.contains(&"Boris") {
+            assert_eq!((of("Anna"), of("Boris")), (vec![8, 32, 48], vec![24]));
+        }
         // Frames never rename the user.
         assert_eq!(m.speakers["me"].name, "Me");
         assert!(m.speakers["me"].is_me);
     }
+}
+
+/// A model that reads who talks off the captions' times. It refuses requests
+/// with more than `most` frames.
+fn reader(
+    who: impl Fn(u64) -> &'static str + Send + Sync + 'static,
+    most: usize,
+) -> impl Fn(&Request) -> ResponseTemplate + Send + Sync {
+    move |req: &Request| {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+        let parts = body["messages"][1]["content"].as_array().unwrap();
+        let times: Vec<u64> = parts
+            .iter()
+            .filter_map(|p| p["text"].as_str()?.strip_prefix("Frame "))
+            .map(|t| t[t.len() - 2..].parse().unwrap())
+            .collect();
+        if times.len() > most {
+            return ResponseTemplate::new(400).set_body_json(json!({
+                "error": {"message": "too many images"}
+            }));
+        }
+        let frames = times.iter().enumerate().map(|(i, t)| {
+            json!({
+                "frame": i + 1, "speaker": who(*t), "is_self": false,
+                "names": ["Anna", "Boris", "Clara"]
+            })
+        });
+        answer(frames.collect())
+    }
+}
+
+/// Anna (s1), then Clara and Boris in turns under one speaker (s2), and a
+/// word of somebody the frames don't mark (s3).
+fn glued_transcript(dir: &Path) {
+    let mut t = Transcript::load(dir).unwrap();
+    t.segments = vec![seg(0, 4, "s1", "Hello.")];
+    t.segments
+        .extend((1..11).map(|i| seg(i * 5, i * 5 + 4, "s2", "Words.")));
+    t.segments.push(seg(57, 58, "s3", "Bye."));
+    t.save(dir).unwrap();
+}
+
+fn who_talks(at: u64) -> &'static str {
+    match at {
+        0..5 => "Anna",
+        20..40 => "Boris",
+        5..55 => "Clara",
+        _ => "",
+    }
+}
+
+#[tokio::test]
+async fn a_voice_that_is_two_people_gets_one_more_look_and_is_split() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let openai = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(reader(who_talks, 40))
+        .mount(&openai)
+        .await;
+    let mut cfg = Config::default();
+    cfg.summary.provider = Some("openai".into());
+    cfg.summary.fallback = false;
+    cfg.endpoints.insert("openai".into(), openai.uri());
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Right after transcription everything goes in at once.
+    let dir = tmp.path().join("new");
+    video_meeting(&ff, &dir);
+    glued_transcript(&dir);
+    let (result, records) = name_speakers(&dir, &cfg, &ff, &Mode::Apply).await;
+    let outcome = result.unwrap();
+    // s1, s2 and s3 have 1, 3 and 1 frames; then s2's other seven lines.
+    assert_eq!((outcome.frames, outcome.named, outcome.split), (12, 3, 1));
+    assert_eq!(openai.received_requests().await.unwrap().len(), 2);
+    assert_eq!(records.len(), 2, "both requests are paid for");
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.usage.len(), 2);
+    let name = |id: &str| m.speakers[id].name.as_str();
+    assert_eq!(
+        [name("s1"), name("s2"), name("s2-2"), name("s3")],
+        ["Anna", "Clara", "Boris", "Speaker 3"]
+    );
+    let t = Transcript::load(&dir).unwrap();
+    let boris = t
+        .segments
+        .iter()
+        .filter(|s| s.speaker.as_deref() == Some("s2-2"));
+    let boris: Vec<u64> = boris.map(|s| s.start_ms / 1000).collect();
+    assert_eq!(boris, [20, 25, 30, 35]);
+    let md = std::fs::read_to_string(dir.join("transcript.md")).unwrap();
+    assert!(md.contains("**Boris** [00:20]"), "{md}");
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join(RAW_FILE)).unwrap()).unwrap();
+    let looks: Vec<u64> = raw["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["look"].as_u64().unwrap())
+        .collect();
+    assert_eq!(looks.iter().filter(|l| **l == 2).count(), 7);
+
+    // An existing meeting waits for the user, with the frames of both.
+    let dir = tmp.path().join("old");
+    video_meeting(&ff, &dir);
+    glued_transcript(&dir);
+    let before = Transcript::load(&dir).unwrap();
+    let frames_dir = tmp.path().join("review-frames");
+    let mode = Mode::Review {
+        frames_dir: frames_dir.clone(),
+    };
+    let (result, _) = name_speakers(&dir, &cfg, &ff, &mode).await;
+    assert_eq!(result.unwrap().review, 3);
+    assert_eq!(Transcript::load(&dir).unwrap(), before);
+    let mut m = Meeting::load(&dir).unwrap();
+    assert!(!m.speakers.contains_key("s2-2"));
+    let review = m.names_review.clone().unwrap();
+    assert_eq!(review.splits[0].id, "s2-2");
+    assert_eq!(review.splits[0].lines.len(), 4);
+    for change in &review.changes {
+        let NameChange::Rename {
+            speaker, frames, ..
+        } = change
+        else {
+            panic!("{change:?}");
+        };
+        assert!(!frames.is_empty());
+        for f in frames {
+            assert!(frames_dir.join(&f.file).is_file());
+            assert_eq!(speaker == "s2-2", who_talks(f.at_ms / 1000) == "Boris");
+        }
+    }
+    let unclear = &review.unclear[0];
+    assert_eq!((unclear.speaker.as_str(), unclear.why), ("s3", Why::Unread));
+    assert!(frames_dir.join(&unclear.frames[0].file).is_file());
+    // The user knows whose "Bye" it was.
+    let mut t = before;
+    let choice = Choice {
+        names: [("s1", "Anna"), ("s2", "Clara"), ("s2-2", "Boris")]
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .into(),
+        same: [("s3".to_string(), "s2-2".to_string())].into(),
+        ..Choice::default()
+    };
+    assert_eq!(apply_review(&mut m, &mut t, &choice), Some((3, 1)));
+    assert_eq!(t.speaker_ids(), ["s1", "s2", "s2-2"]);
+}
+
+#[tokio::test]
+async fn the_first_look_counts_when_the_second_fails() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let openai = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(reader(who_talks, 5))
+        .mount(&openai)
+        .await;
+    let mut cfg = Config::default();
+    cfg.summary.provider = Some("openai".into());
+    cfg.summary.fallback = false;
+    cfg.endpoints.insert("openai".into(), openai.uri());
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    video_meeting(&ff, &dir);
+    glued_transcript(&dir);
+    let (result, records) = name_speakers(&dir, &cfg, &ff, &Mode::Apply).await;
+    assert_eq!(result.unwrap().frames, 5);
+    assert_eq!(records.len(), 1);
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.stages.speakers.status, StageStatus::Done);
+    assert_eq!(m.speakers["s1"].name, "Anna");
+    // Its frames show two people, too few to tell whose each line is.
+    assert_eq!(m.speakers["s2"].name, "Speaker 2");
+    assert_eq!(m.speakers.len(), 3);
 }
 
 #[tokio::test]
@@ -438,7 +640,7 @@ async fn an_existing_meeting_gets_a_review_and_only_what_the_user_picks_changes(
             ("s2".to_string(), "Boris I.".to_string()),
         ]
         .into(),
-        me: false,
+        ..Choice::default()
     };
     assert_eq!(apply_review(&mut m, &mut t, &choice), Some((2, 0)));
     assert_eq!(m.speakers["s1"].named_by, Some(ChosenBy::Video));

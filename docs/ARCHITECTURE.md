@@ -512,11 +512,11 @@ about a second, a clip of 0.15 s too, and noise comes back as empty text.
 
 **Several people on the other side can't be told apart this way**: they are
 one speaker, "Others", unless the call page listed only one other person or
-[the video shows it is one](#one-person-on-the-other-side). Imports and
+[the video shows who talks](#several-people-in-one-voice). Imports and
 recordings without the microphone have times but no speakers. The meeting page
 and Settings → Transcription say so and name the providers that label
-speakers, since a key for one of them is the real fix. Such a transcript
-shows each line with its time instead of "Unknown".
+speakers, since a key for one of them is the real fix for calls without
+video. Such a transcript shows each line with its time instead of "Unknown".
 
 A config that names a retired model uses `gpt-transcribe` instead, and the
 app forgets the old choice at launch (`providers::forget_retired_models`).
@@ -627,11 +627,14 @@ for review (below).
    else cuts in don't count), at least 2.5 s long. A frame is taken in the
    middle, but at least 1.5 s in (apps mark a speaker after a moment of
    speech and keep the mark a moment after) and, when the provider gave
-   word times, inside a word (a pause can take the mark away). The longest
-   stretches first, a minute apart where the talk allows: three per
-   speaker, 24 in all, those who talk most first. Left out: the user
-   (found by the microphone) and speakers the user named. Everyone else as
-   one speaker has rules of its own (below).
+   word times, inside a word (a pause can take the mark away). Three per
+   speaker, 24 in all, those who talk most first: the longest stretch in each
+   third of the speaker's talk, since people joined into one voice by mistake
+   often talk in different parts of the call. Someone who never talks alone
+   that long is looked at as their lines end, if they last a second: in a real
+   call the mark was right there for 34 of 35 such lines, and for 6 of 10
+   shorter ones. Left out: the user (found by the microphone) and speakers the
+   user named. Everyone else as one speaker has rules of its own (below).
 2. **Frames.** ffmpeg reads each frame (at most 1280 wide, enough for the
    names on small tiles) into `.work-names/`, deleted afterwards. A frame
    that takes over 30 s means few keyframes (ffmpeg decodes from the last
@@ -650,7 +653,9 @@ for review (below).
    model that can't see images, but doesn't refuse them, may answer anyway.
    A name something covers in part is copied as far as it can be read
    ("…lena Ivanova") and completed in code, when exactly one name that another
-   frame or the call page shows whole fits it. Apps shorten long names, and
+   frame or the call page shows whole fits it. Not a name that some frame
+   shows whole next to such a part: those are two people ("Anna Petrova" and
+   "…rova", who is Elena Sidorova). Apps shorten long names, and
    the extension's own recording pill used to lie over the name on Meet's
    bottom left tile, which left three of five voices unnamed in a real call.
    New recordings have the pill in Meet's bottom bar, where the window is
@@ -660,7 +665,15 @@ for review (below).
    one misread frame doesn't name anyone. Telling the model which frames
    belong together would make it force them to agree, and hide exactly
    the disagreements the tally needs.
-5. **Plan.** Speakers whose frames agree on the same person (names compared
+5. **One second look**, for speakers these frames leave open: nobody could be
+   read (six more frames each), or they show different people (sixteen, see
+   [Several people in one voice](#several-people-in-one-voice)). It takes
+   other moments, spread over the speaker's talk, in one more request to the
+   model that answered the first, 36 frames at most and never a third time, so
+   the cost has a ceiling: 60 frames, $0.40 with Claude Opus, and usually 10 to
+   20. If it fails, the first frames count, but a speaker they disagree on
+   keeps its automatic name.
+6. **Plan.** Speakers whose frames agree on the same person (names compared
    without case and spacing) are one person the transcript split in two:
    a long recording is transcribed in parts and someone silent where two
    parts meet gets a new id (see [Long recordings](#long-recordings)), and
@@ -677,40 +690,51 @@ for review (below).
    (desktop calls, imports) get the names read in the frames, for the
    rename dialog and the notes.
 
-#### One person on the other side
+#### Several people in one voice
 
-A model that doesn't tell voices apart leaves everyone but the user under one
-speaker, "Others" (see [Models without times or
-speakers](#models-without-times-or-speakers-openai)). The video names them
-only when it shows that they are one person, which makes a one-on-one call
-complete:
+A transcript can put two people under one speaker. Some diarizers glue voices
+together (in a real call of 90 minutes a third of what one of
+`gpt-4o-transcribe-diarize`'s speakers said was somebody else's), and a model
+that doesn't tell voices apart leaves everyone but the user under "Others" (see
+[Models without times or speakers](#models-without-times-or-speakers-openai)).
+The frames tell who it is line by line (`offrecord_core::voices`):
 
-- Up to twelve frames of theirs: the longest and the shortest line in each
-  sixth of the call, since someone who only puts in a sentence now and then is
-  never in the longest ones.
-- Every frame that names anyone must name the same person, and at least three
-  must.
-- No frame may show another participant but the user. Up to five more frames,
-  of the user talking, tell which name is on the user's own tile: the one
-  marked in every one of them that marks anybody, three at least, and not a
-  name the others' frames show talking (some layouts keep showing whoever
-  spoke last). The call page or the user's name in Offrecord may say it too. A
-  name nobody can place may be a second person, so the side stays "Others".
+- **Who is in it.** For a diarized speaker, everyone with two of its frames and
+  15% of those that name anybody; less is a mark that came late. For "Others",
+  everyone marked whose name another frame shows too (one that no other frame
+  has was misread).
+- **Whose a line is.** Whoever is marked in the frame nearest to it in time.
+  People talk in runs, a question and the answers to it, so a frame speaks for
+  the lines around it and not every line needs one.
+- **The result.** Whoever talks most keeps the speaker, the others get one of
+  their own ("s5-2"), and the plan names and merges them like any other. Merging
+  the two undoes it.
 
-A wrong name on a whole side of a call is worse than "Others", so any doubt
-leaves it. When the call page listed the participants, no frames are read: one
-other person is named already, and several can't be. What remains is a layout
-that only ever shows whoever talks, with a second person who said a few words
-between the frames.
+Measured on that call with a program that reads the outline of the active tile
+off the video in place of the model: 99% of the others' talk got the right
+name, against 88% if every label had got the name it fits best. With everyone
+but the user as one voice, as OpenAI leaves them, 97%. When a third of the
+frames can't be read it is 96% and 91%. One call is not many, and people who
+interrupt each other all the time will come out worse, so a key for a provider
+that labels speakers stays the better way to a group call, and the app says so
+while anybody is "Others".
 
-Frames don't split a group, although each shows who talks. They show it at
-one moment, and the apps move the mark about a second late, so short replies
-never get one; and where a line passes from one person to the next stays
-unknown, with no word times to cut the text at. Naming line by line would take
-a frame for each: at the price of a real run (15 frames, $0.10) that is about
-a dollar for a 90-minute call, three times what a transcription with speaker
-labels costs. So a group call gets "Others", and the app says which keys would
-tell them apart.
+**The user's own tile** is marked while they talk too, and must not become one
+of the others. Five frames of the user talking show the name on it: marked in
+three of them at least (one more for each that marks somebody else) and seldom
+in anybody else's frames, since some layouts keep showing whoever spoke last.
+The call page, the user's name in Offrecord or a tile labeled "You" may say it
+too.
+
+**One person on the other side** needs fewer frames, which completes a
+one-on-one call. Up to twelve are taken: the longest and the shortest line in
+each sixth of the call, since someone who only puts in a sentence now and then
+is never in the longest ones. If at least three name the same person, none names
+another, and nobody else is in sight but the user, that is who "Others" is.
+Somebody else in sight may just listen: then 24 frames must name that one
+person, which takes the second look. Anything less stays "Others": a wrong
+name on a whole side of a call is worse. No frames are read when the call page
+listed one other person, who is named already.
 
 **Review for meetings that already had speakers.** Right after
 transcription the changes go in at once (`naming::Mode::Apply`): every name
@@ -725,8 +749,9 @@ queues them all, one at a time).
   **Naming speakers…**, the Speakers block **Reading names from the
   video…**, and the user can go anywhere meanwhile.
 - **When it is ready.** The changes go into `meeting.json`
-  (`names_review`: who read them, how many frames, and each change with
-  the frames that show it) and the index marks the meeting `review`. Three
+  (`names_review`: who read them, how many frames, each change with the frames
+  that show it, the lines of split speakers, and the speakers nobody could
+  name, with why) and the index marks the meeting `review`. Three
   places say so: **Names to review** at the bottom of the sidebar (any
   page; it opens the newest meeting's review), a **Names to review** badge
   on the library card, and a banner in the Speakers block with
@@ -737,17 +762,24 @@ queues them all, one at a time).
   becomes (a name field with the name read, "Same person as Anna" for a
   merge, "You" for the user), when they talk (a bar, which a kept merge
   colors as the person it joins), and up to three frames where the name was
-  read; a frame opens large below its row. Speakers with no change say why
-  they stay: the microphone found the user, the user named them, or the
-  video was not clear. Each change has a checkbox, a name can be corrected
+  read; a frame opens large below its row. A split speaker has a row for each
+  person, with their lines. Each change has a checkbox, a name can be corrected
   (it then counts as typed by the user), and a line shows the result
   ("After: 3 speakers (now 4): …"). With notes, **Write the notes again
   with the new names** (on) queues them with the same template.
-- **Applying** (`naming::apply_review`, command `apply_names`) makes the
-  kept merges (marked `by: video`, so **Separate** still works), gives the
+- **What the video doesn't settle** stays, and the row says why: too little
+  talk for a frame (with the line itself), not clear in the video (with its
+  frames) or someone in the user's room. The user often knows better, so
+  instead of "Stays" they can pick **Same person as** anyone in the list, or
+  **Someone else…** and type a name; the same goes for a change they untick.
+  What they decide is kept apart from the screen (`lib/review.ts`).
+- **Applying** (`naming::apply_review`, command `apply_names`) splits the
+  speakers whose parts were kept, makes the kept merges (marked `by: video`)
+  and the user's own (`by: user`; **Separate** works for both), gives the
   names and marks the user, against the meeting as it is then: a change
-  that no longer fits (a speaker merged or gone since) is left out. A merge
-  left unticked is kept apart (`kept_apart`): the user said they are two
+  that no longer fits (a speaker merged or gone since) is left out. A part
+  left unticked stays with its speaker. A merge left unticked is kept apart
+  (`kept_apart`): the user said they are two
   people. With nothing ticked the button reads **Keep everything as is**;
   **Later** (or closing) keeps the review for another time. A new
   transcript drops the review.
@@ -771,7 +803,8 @@ participant's when the page listed only one), and stays: a participant
 picked from the rename dialog's list counts as typed. A name a speaker
 already has is no change.
 
-The answers are kept in `raw/names-video.json`, the request is counted in
+The answers are kept in `raw/names-video.json` (`look` says which of the two
+requests a frame was in), the requests are counted in
 usage (`speaker_names`, with notes in the totals). Naming that fails leaves
 the automatic names and an error in the Speakers block; notes run either
 way. Joining speakers after the parts are stitched, not during, keeps the

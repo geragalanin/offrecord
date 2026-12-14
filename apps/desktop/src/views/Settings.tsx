@@ -264,7 +264,7 @@ function General({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
       </Field>
       <Field
         label="Name speakers from the video"
-        hint="After a video meeting is transcribed, a few frames go to your AI notes provider to read who is talking. Speakers it shows as one person are merged; you can separate them."
+        hint="After a video meeting is transcribed, a few frames go to your AI notes provider to read who is talking. Speakers it shows as one person are merged, and one it shows as several is split."
       >
         <Switch
           checked={c.name_speakers_from_video}
@@ -543,6 +543,7 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
   const first = info.stt_chain[0];
   const able = info.providers.filter((p) => p.labels_speakers && p.id !== first?.provider);
   const ready = able.filter((p) => p.has_key);
+  const byVideo = info.config.name_speakers_from_video && !info.llm_error;
   return (
     <Section
       title="Transcription"
@@ -597,9 +598,10 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
       </Field>
       {first && !first.labels_speakers ? (
         <Notice className="mt-4">
-          {first.name} writes down what is said but doesn't tell voices apart. Offrecord finds your
-          own lines by the microphone; with several people on the call everyone else is “Others”,
-          and imported files get times but no speakers. For separate speakers,{" "}
+          {first.name} writes down what is said but doesn't tell voices apart.{" "}
+          {byVideo
+            ? "Offrecord finds your own lines by the microphone and the others' by who is marked as talking in the video. Without video, several people on the call are all “Others”, and imported files get times but no speakers. For separate speakers there, "
+            : "Offrecord finds your own lines by the microphone. Several people on the call are all “Others”, and imported files get times but no speakers. For separate speakers, "}
           {ready.length
             ? `choose ${either(ready.map((p) => p.name))} above`
             : `add a key for ${either(able.map((p) => p.name))}`}

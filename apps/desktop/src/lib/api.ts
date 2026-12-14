@@ -284,10 +284,29 @@ export type NameChange =
   | { kind: "merge"; from: string; into: string; frames: ReviewFrame[] }
   | { kind: "me"; speaker: string; name?: string; frames: ReviewFrame[] };
 
+/** Lines of one speaker that are another person's. */
+export interface VoiceSplit {
+  from: string;
+  /** The speaker those lines get once a change for it is kept. */
+  id: string;
+  /** When they start. */
+  lines: number[];
+}
+
+/** A speaker the video did not settle. */
+export interface UnclearVoice {
+  speaker: string;
+  /** Too little talk for a frame, nobody to read in the frames, or somebody in the user's room. */
+  why: "short" | "unread" | "room";
+  frames: ReviewFrame[];
+}
+
 export interface NamesReview {
   info: ProviderInfo;
   frames_read: number;
   changes: NameChange[];
+  splits?: VoiceSplit[];
+  unclear?: UnclearVoice[];
   participants?: { name: string; id?: string; is_self?: boolean }[];
 }
 
@@ -295,9 +314,11 @@ export interface NamesReview {
 export interface NamesChoice {
   /** Merges to make, by the speaker whose lines move; the rest stay apart. */
   merges: string[];
-  /** Names to give, as read or corrected. */
+  /** Names to give, as read or typed. */
   names: Record<string, string>;
   me: boolean;
+  /** Speakers the user recognized, each with the one they are the same person as. */
+  same: Record<string, string>;
 }
 
 export interface Segment {

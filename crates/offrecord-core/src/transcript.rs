@@ -102,6 +102,19 @@ impl Transcript {
         moved
     }
 
+    /// Gives the lines of `from` that start at `starts` a speaker of their
+    /// own. Returns how many lines moved.
+    pub fn split_speaker(&mut self, from: &str, starts: &[u64], id: &str) -> usize {
+        let mut moved = 0;
+        for s in &mut self.segments {
+            if s.speaker.as_deref() == Some(from) && starts.contains(&s.start_ms) {
+                s.speaker = Some(id.to_string());
+                moved += 1;
+            }
+        }
+        moved
+    }
+
     /// Speaker ids in order of first appearance.
     pub fn speaker_ids(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();

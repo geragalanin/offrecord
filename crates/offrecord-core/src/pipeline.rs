@@ -304,7 +304,7 @@ fn billed_ms(raw: &serde_json::Value) -> Option<u64> {
 /// lines go first; the languages heard in them are hints for the short ones.
 /// Lines that got no answer are asked for once more at the end: a service
 /// that was away for a moment loses all the lines under way then, a gap in
-/// one place of the call.
+/// one place of the call. Only lines lost twice count as failures.
 async fn transcribe_lines(
     stt: &Transcriber,
     req: &SttRequest,
@@ -330,6 +330,7 @@ async fn transcribe_lines(
     let lost = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let allowed = failures_allowed(queue.len());
+    let mut refused = None;
     // Every line names its own language: the one spoken longest is the
     // meeting's.
     let mut languages: BTreeMap<String, u64> = BTreeMap::new();
@@ -346,13 +347,15 @@ async fn transcribe_lines(
             let (req, lost, failed) = (&req, &lost, &failed);
             async move {
                 match transcribe_line(stt, req, &side.job, line.audio, failed).await {
-                    Ok(answer) => Ok((i, Some(answer))),
+                    Ok(answer) => Ok((i, Ok(answer))),
                     Err(PipelineError::Stt(e))
                         if !e.stops_everything()
-                            && (again || lost.fetch_add(1, Ordering::Relaxed) < allowed) =>
+                            && (again
+                                || lost.fetch_add(1, Ordering::Relaxed)
+                                    < allowed + PARALLEL_LINES) =>
                     {
                         tracing::warn!(at_ms = line.start_ms, "a line is missing: {e}");
-                        Ok((i, None))
+                        Ok((i, Err(e)))
                     }
                     Err(e) => Err(e),
                 }
@@ -360,13 +363,21 @@ async fn transcribe_lines(
         })
         .await?;
         for (i, answer) in replies {
-            if let Some(a) = &answer
-                && let Some(code) = a.language.as_ref().filter(|_| !is_silent(a))
-            {
-                *languages.entry(code.clone()).or_insert(0) += length(&i);
+            match answer {
+                Ok(a) => {
+                    if let Some(code) = a.language.as_ref().filter(|_| !is_silent(&a)) {
+                        *languages.entry(code.clone()).or_insert(0) += length(&i);
+                    }
+                    answers[i] = Some(a);
+                }
+                Err(e) => refused = Some(e),
             }
-            answers[i] = answer;
         }
+    }
+    if answers.iter().filter(|a| a.is_none()).count() > allowed
+        && let Some(e) = refused
+    {
+        return Err(e.into());
     }
 
     let mut heard = Heard::default();

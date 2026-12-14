@@ -473,7 +473,8 @@ and sends it one line per request; the line's time is the text's time.
   echo. Levels are compared by their logarithms: by the levels themselves a
   few loud words of the user outweighed minutes of a quiet echo, and in a
   quarter of simulated laptop calls the others came out a second time as "Me"
-  (now in none). Chosen on tens of thousands of simulated calls (loudness,
+  (now in none). The echo of a sound too short to be talk ("mm", a cup) is
+  recognized by its length. Chosen on tens of thousands of simulated calls (loudness,
   noise on either side, echo and its delay). An echo that comes over 0.4 s
   late, as from some wireless speakers, is still taken for the user.
 - **Lines.** A pause of a second starts a new line, and a shorter one does
@@ -493,7 +494,8 @@ and sends it one line per request; the line's time is the text's time.
   dropped connection, no answer in a minute) is sent again up to three times.
   Those that still fail are asked for once more at the end: a service away for
   twenty seconds loses all the lines under way, a gap in one place of the
-  call. What fails then too shows as "[not transcribed]" at its time, as long
+  call. (When more are lost than can be under way, it is not coming back.) What
+  fails then too shows as "[not transcribed]" at its time, as long
   as that is one line in fifty or fewer (one in all from ten lines on); more, a
   spent quota or a bad key fail the attempt and stop the rest at once. Only
   the speech is paid for, each line rounded up to a second by OpenAI, and

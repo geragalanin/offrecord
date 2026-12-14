@@ -394,14 +394,15 @@ async fn one_lost_line_does_not_lose_the_others() {
     }
 }
 
-/// Away while the line that starts at 6 s is asked for, until every retry of
-/// it has failed.
-struct Away(AtomicUsize);
+/// Away for a while: until the lines under way have used up their retries.
+struct Away {
+    asked: AtomicUsize,
+    until: usize,
+}
 
 impl Respond for Away {
     fn respond(&self, request: &Request) -> ResponseTemplate {
-        let line = file_name(request).starts_with("mix-57");
-        if line && self.0.fetch_add(1, Ordering::SeqCst) < 4 {
+        if self.asked.fetch_add(1, Ordering::SeqCst) < self.until {
             return ResponseTemplate::new(503).insert_header("retry-after", "0");
         }
         Echo { unclear: "" }.respond(request)
@@ -409,30 +410,39 @@ impl Respond for Away {
 }
 
 #[tokio::test]
-async fn a_line_lost_while_the_service_was_away_is_asked_for_again() {
+async fn lines_lost_while_the_service_was_away_are_asked_for_again() {
     let Ok(ff) = Ffmpeg::locate() else {
         return;
     };
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(Away(AtomicUsize::new(0)))
-        .expect(12 + 4)
-        .mount(&server)
-        .await;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
-    let talk: Vec<(f64, f64)> = (0..12)
+    let talk: Vec<(f64, f64)> = (0..40)
         .map(|i| (i as f64 * 3.0, i as f64 * 3.0 + 1.0))
         .collect();
-    talking(&ff, &dir.join("audio.m4a"), 36, &talk);
-    meeting(&dir, Source::Imported, false);
-    transcribe_meeting(&dir, &config(&server), &ff)
-        .await
-        .unwrap();
+    talking(&ff, &dir.join("audio.m4a"), 120, &talk);
+    let run = async |until: usize| {
+        let server = MockServer::start().await;
+        let asked = AtomicUsize::new(0);
+        Mock::given(method("POST"))
+            .respond_with(Away { asked, until })
+            .mount(&server)
+            .await;
+        meeting(&dir, Source::Imported, false);
+        let result = transcribe_meeting(&dir, &config(&server), &ff).await;
+        (result, server.received_requests().await.unwrap().len())
+    };
+    // Sixteen lines at a time, four requests each: far more than the one line
+    // in fifty that may be missing in the end.
+    let (result, _) = run(16 * 4).await;
+    result.unwrap();
     let t = Transcript::load(&dir).unwrap();
     let heard = t.segments.iter().filter(|s| s.text.starts_with("mix-"));
-    assert_eq!(heard.count(), 12, "{:?}", t.segments);
+    assert_eq!(heard.count(), 40, "{:?}", t.segments);
+    // Away for good: given up before every line was tried.
+    let (result, asked) = run(usize::MAX).await;
+    assert!(result.is_err());
+    assert!(asked < 40 * 4, "{asked} requests");
 }
 
 /// The key stops working at the first request; the others are told to wait.

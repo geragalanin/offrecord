@@ -60,6 +60,9 @@ const LOUDEST_ECHO: f32 = 4.0;
 /// The echo of a sound arrives up to this much later (0.4 s: wireless
 /// speakers take their time).
 const ECHO_TAIL_FRAMES: usize = 8;
+/// The echo of a sound too short to be talk ("mm", a cup on the table) is no
+/// longer than this.
+const SHORT_ECHO_FRAMES: usize = 14;
 /// Pauses within a word or between two.
 const WORD_GAP_FRAMES: usize = 5;
 /// A sound shorter than this is a click or a knock, not a word.
@@ -159,6 +162,18 @@ fn own_voice(mic: &[f32], remote: &[f32], others: &[Span], level: f32) -> Vec<bo
         for i in start.saturating_sub(1)..(end + ECHO_TAIL_FRAMES).min(mic.len()) {
             let theirs = around(i);
             own[i] &= theirs < level || mic[i] > needed * theirs;
+        }
+    }
+    // Their shortest sounds echo too, and a room makes them longer. A long
+    // sound of the user is not an echo of a short one.
+    let echo = |i: usize| {
+        let theirs = around(i);
+        theirs >= level && mic[i] <= needed * theirs
+    };
+    for (start, end) in bursts(&own) {
+        let sound = (start..end).filter(|i| own[*i]);
+        if end - start <= SHORT_ECHO_FRAMES && sound.clone().all(echo) {
+            own[start..end].fill(false);
         }
     }
     own
@@ -597,6 +612,32 @@ mod tests {
         remote[1200..1260].copy_from_slice(&words);
         let kept = sent(&user, 0.05, &call_lines(&user, &remote).0);
         assert!(kept > 0.95, "{kept}");
+    }
+
+    #[test]
+    fn the_echo_of_a_short_sound_is_not_the_user() {
+        // Between the others' lines somebody on their side says "mm" or puts
+        // down a cup, which takes the room a moment to swallow.
+        let mut remote = vec![0.001; 2400];
+        let talk = chatter(400, 0.1, 1);
+        for start in [100, 900, 1700] {
+            remote[start..start + 400].copy_from_slice(&talk);
+        }
+        let cups: Vec<usize> = [550, 650, 1350, 1450, 2150, 2250].into();
+        for at in &cups {
+            remote[*at..at + 3].fill(0.08);
+        }
+        let mut mic = vec![0.001; 2400];
+        for i in 8..mic.len() {
+            let fading = (0..6).map(|k| remote[i - 2 - k] * 0.3 * 0.5f32.powi(k as i32));
+            mic[i] += fading.fold(0.0, f32::max);
+        }
+        assert_eq!(times(&call_lines(&mic, &remote).0), []);
+        // The user's own short answer at that moment is louder.
+        for at in &cups {
+            mic[at + 1..at + 9].fill(0.15);
+        }
+        assert_eq!(call_lines(&mic, &remote).0.len(), cups.len());
     }
 
     #[test]

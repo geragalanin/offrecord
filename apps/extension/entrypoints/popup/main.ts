@@ -211,7 +211,8 @@ function startCard(): HTMLElement {
       { class: "primary", type: "button", disabled: !canStart, onclick: () => void start() },
       h("span", { class: "rec-dot" }),
       starting ? "Starting…" : "Start recording",
-      shortcut && !starting ? h("kbd", {}, shortcut) : null,
+      // The shortcut records what is set for the service, not what was picked here.
+      shortcut && !starting && !modeChosen ? h("kbd", {}, shortcut) : null,
     ),
   );
 }
@@ -312,11 +313,13 @@ async function init(): Promise<void> {
     if (state.status === "recording") render();
   }, 1000);
   await greeted;
-  if (callTab !== undefined && !onPage) {
-    // A page that has just opened may need a moment longer.
+  // A page that is still loading answers later, one without our script never.
+  while (callTab !== undefined && !onPage) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     await greetPage(callTab);
-    pageSilent = !onPage;
+    const silent = !onPage && (await browser.tabs.get(callTab)).status === "complete";
+    if (silent === pageSilent) continue;
+    pageSilent = silent;
     render();
   }
 }

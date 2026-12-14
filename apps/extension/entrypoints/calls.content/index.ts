@@ -67,11 +67,11 @@ export default defineContentScript({
       const result = await send<StartResult>({ type: "start" }).finally(() => {
         asking = false;
       });
-      if (!result.ok) {
-        card =
-          result.code === "needs-invocation"
-            ? { kind: "hint", hint: result.hint }
-            : { kind: "error", text: result.message };
+      // Any other error comes with the state, unless the popup shows it.
+      if (!result.ok && result.code === "needs-invocation") {
+        card = { kind: "hint", hint: result.hint };
+      } else if (!result.ok && result.code === "busy") {
+        card = { kind: "error", text: result.message };
       }
       render();
     }
@@ -82,33 +82,42 @@ export default defineContentScript({
       render();
     }
 
-    let shown = "";
+    // What is on the page, rebuilt only when it changes: a button built anew
+    // every second loses the focus, and the dot starts its pulse over.
+    let shownPill = "null";
+    let shownCard = "null";
+    let pillEl: HTMLElement | undefined;
+    let cardEl: HTMLElement | undefined;
     let clock: HTMLElement | undefined;
 
     function render(): void {
       const pill = pillFor(call, recorder, ownTabId, Date.now() < savedUntil);
       // The hint belongs to the Record button: the call may be over by now.
       if (pill?.kind !== "record" && card?.kind === "hint") card = null;
-      const next = JSON.stringify([pill, card]);
-      if (next !== shown) {
-        // Only on a change: a button built anew every second loses the focus,
-        // and the dot starts its pulse over.
-        shown = next;
+      if (JSON.stringify(pill) !== shownPill) {
+        shownPill = JSON.stringify(pill);
+        pillEl?.remove();
         const view =
           pill &&
-          pillView(pill, card !== null, {
+          pillView(pill, {
             record: () => void record(),
             stop: () => void send({ type: "stop", reason: "user" }),
           });
+        pillEl = view?.el;
         clock = view?.clock;
-        root.replaceChildren(
-          ...[card && cardView(card, closeCard), view?.el].filter((el) => el instanceof Node),
-        );
-        root.hidden = !pill && !card;
+        if (pillEl) root.append(pillEl);
       }
+      if (JSON.stringify(card) !== shownCard) {
+        shownCard = JSON.stringify(card);
+        cardEl?.remove();
+        cardEl = card ? cardView(card, closeCard) : undefined;
+        if (cardEl) root.prepend(cardEl);
+      }
+      if (pill?.kind === "record") pillEl?.setAttribute("aria-expanded", String(card !== null));
       if (clock && pill?.kind === "recording") {
         clock.textContent = formatDuration(Date.now() - pill.startedAt);
       }
+      root.hidden = !pill && !card;
       place();
     }
 
@@ -132,6 +141,8 @@ export default defineContentScript({
         if (recorder.status !== "idle") card = null;
         else if (recorder.tabId === ownTabId) {
           if (recorder.error) card = { kind: "error", text: recorder.error };
+          // Seen in the popup, over another tab.
+          else if (before.error && card?.kind === "error") card = null;
           else if (before.status !== "idle") savedUntil = Date.now() + SAVED_MS;
         }
         render();

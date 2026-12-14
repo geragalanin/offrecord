@@ -99,7 +99,6 @@ export interface PillActions {
 /** `clock` is the element whose text follows the running time. */
 export function pillView(
   pill: Pill,
-  expanded: boolean,
   actions: PillActions,
 ): { el: HTMLElement; clock?: HTMLElement } {
   switch (pill.kind) {
@@ -107,12 +106,7 @@ export function pillView(
       return {
         el: h(
           "button",
-          {
-            class: "pill",
-            type: "button",
-            "aria-expanded": String(expanded),
-            onclick: actions.record,
-          },
+          { class: "pill", type: "button", onclick: actions.record },
           h("span", { class: "dot" }),
           "Record",
         ),

@@ -28,8 +28,11 @@ const call: CallState = {
 const getMediaStreamId = vi.fn();
 /** What the recorder in the offscreen document was told. */
 let commands: OffscreenCommand[];
+/** Runs while the recorder is starting. */
+let whileStarting: () => unknown;
 let host: Record<string, unknown>;
-let tabUrl: string;
+/** `null` once the tab is closed. */
+let tabUrl: string | null;
 let popupOpen: boolean;
 let pressShortcut: (command: string, tab: { id: number }) => Promise<void>;
 
@@ -48,6 +51,7 @@ const started = () => commands.filter((c) => c.type === "start");
 beforeEach(async () => {
   fakeBrowser.reset();
   commands = [];
+  whileStarting = () => {};
   host = { library_configured: true };
   tabUrl = MEET;
   popupOpen = false;
@@ -90,7 +94,10 @@ beforeEach(async () => {
     },
   });
   Object.assign(fakeBrowser.tabs, {
-    get: async (id: number) => ({ id, url: tabUrl, title: "A page" }),
+    get: async (id: number) => {
+      if (tabUrl === null) throw new Error(`No tab with id: ${id}.`);
+      return { id, url: tabUrl, title: "A page" };
+    },
     query: async () => [{ id: TAB }],
     sendMessage: async () => {},
   });
@@ -100,7 +107,9 @@ beforeEach(async () => {
     if (message?.target !== "offscreen") return;
     commands.push(message);
     if (message.type !== "start") return;
-    sendResponse({ ok: true, startedAt: 1000, micCaptured: true });
+    void Promise.resolve(whileStarting()).then(() =>
+      sendResponse({ ok: true, startedAt: 1000, micCaptured: true }),
+    );
     return true;
   });
 });
@@ -159,6 +168,33 @@ describe("starting a recording", () => {
     await ask<StartResult>({ type: "start", tabId: TAB, options: picked });
     expect(started()).toMatchObject([{ platform: "google-meet", meeting: call }]);
   });
+
+  it("does not miss a mute or the end of the call while it starts", async () => {
+    const report = async (change: Partial<CallState>) => {
+      void ask({ type: "call-state", state: { ...call, muted: false, ...change } }, TAB);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    await report({});
+    whileStarting = () => report({ muted: true });
+    await ask<StartResult>({ type: "start" }, TAB);
+    expect(commands.slice(1)).toMatchObject([{ type: "mute", muted: true }]);
+
+    await fakeBrowser.storage.session.remove("recorder");
+    commands = [];
+    await report({});
+    whileStarting = () => report({ inCall: false });
+    await ask<StartResult>({ type: "start" }, TAB);
+    expect(commands.at(-1)).toMatchObject({ type: "stop", reason: "call-ended" });
+  });
+
+  it("goes on when the first report comes from the page before the call", async () => {
+    whileStarting = async () => {
+      void ask({ type: "call-state", state: { ...call, inCall: false, muted: false } }, TAB);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    await ask<StartResult>({ type: "start" }, TAB);
+    expect(commands.map((c) => c.type)).toEqual(["start", "mute"]);
+  });
 });
 
 describe("an error", () => {
@@ -180,6 +216,15 @@ describe("an error", () => {
     const result = await ask<StartResult>({ type: "start", tabId: TAB, options: picked });
     expect(result).toMatchObject({ ok: false, code: "host" });
     expect((await state()).tabId).toBeUndefined();
+  });
+
+  it("is not kept when the tab was closed meanwhile", async () => {
+    getMediaStreamId.mockImplementation(async () => {
+      tabUrl = null;
+      return "stream";
+    });
+    await ask<StartResult>({ type: "start", tabId: TAB, options: picked });
+    expect((await state()).error).toBeUndefined();
   });
 
   it("is not brought up again once it was seen", async () => {

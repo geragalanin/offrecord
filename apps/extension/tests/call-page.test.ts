@@ -47,13 +47,9 @@ describe("the pill on a call page", () => {
 
   it("starts and stops", () => {
     const actions = { record: vi.fn(), stop: vi.fn() };
-    pillView({ kind: "record" }, false, actions).el.click();
+    pillView({ kind: "record" }, actions).el.click();
     expect(actions.record).toHaveBeenCalledOnce();
-    const { el, clock } = pillView(
-      { kind: "recording", startedAt: 0, micOff: false },
-      false,
-      actions,
-    );
+    const { el, clock } = pillView({ kind: "recording", startedAt: 0, micOff: false }, actions);
     el.querySelector("button")?.click();
     expect(actions.stop).toHaveBeenCalledOnce();
     expect(el.contains(clock ?? null)).toBe(true);

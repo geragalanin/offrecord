@@ -286,12 +286,13 @@ people chose twice and still could not record. Now:
   call page it is about, or in the popup when it is opened next.
 - One start at a time. A second click or key press in the second or two that a
   start takes is refused: its failure would close the recorder the first one
-  needs.
+  needs. What the call page reports in that time (it reports only changes) is
+  read again once the recorder runs, so that a mute is never missed.
 
-The popup also asks the call page whether it is there. A page that was open
-before the extension was installed or updated doesn't answer, and neither its
-mute button nor the end of the call can be read, so the popup says to reload
-it first.
+The popup also asks the call page whether it is there. A loaded page that was
+open before the extension was installed or updated doesn't answer, and neither
+its mute button nor the end of the call can be read, so the popup says to
+reload it first.
 
 ### The pill on the call page
 
@@ -304,7 +305,7 @@ controls. Once a second it looks at where the page's buttons are
 
 - Some calls have a Gemini button in that corner. The pill goes next to it.
 - Where the call controls leave no room (in windows narrower than about
-  1,080 px), it goes above the bar, and above the name at the bottom of the tile
+  1,070 px), it goes above the bar, and above the name at the bottom of the tile
   there.
 
 The room is measured for the pill at its widest, so it doesn't jump when the

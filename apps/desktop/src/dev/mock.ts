@@ -194,7 +194,7 @@ const info: AppInfo = {
     {
       id: "openrouter",
       name: "OpenRouter",
-      has_key: false,
+      has_key: true,
       needs_key: true,
       key_url: "",
       stt_models: ["elevenlabs/scribe-v2"],
@@ -216,6 +216,12 @@ const info: AppInfo = {
   ],
   stt_chain: [
     {
+      provider: "openrouter",
+      name: "OpenRouter",
+      model: "elevenlabs/scribe-v2",
+      labels_speakers: true,
+    },
+    {
       provider: "xai",
       name: "xAI (Grok)",
       model: "grok-voice-transcribe-2.0",
@@ -233,6 +239,12 @@ const info: AppInfo = {
     },
     { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol", labels_speakers: false },
     { provider: "xai", name: "xAI (Grok)", model: "grok-4.7", labels_speakers: false },
+    {
+      provider: "openrouter",
+      name: "OpenRouter",
+      model: "openrouter/auto",
+      labels_speakers: false,
+    },
   ],
   llm_error: null,
   templates: [
@@ -456,8 +468,8 @@ const detail: MeetingDetail = {
     "# Weekly product sync\n\nThe team confirmed the Friday release and agreed to start the onboarding redesign next sprint.\n\n## Key points\n\n- QA signed off; the release stays on Friday [00:09].\n- Analytics events for the new signup flow are the only blocker [00:20].\n- Onboarding mockups are final; the checklist moves into the sidebar [00:44].\n\n## Decisions\n\n- Ship the release first, start onboarding next sprint [01:02].\n\n## Action items\n\n- [ ] Merge the signup analytics events — **Sergey Ivanov** (due Wednesday) [00:31]\n- [ ] Write and share the release notes — **Anna Petrova** (due Thursday) [01:11]\n",
   busy: false,
   naming_queued: false,
-  estimated_cost_usd: 0.08,
-  stt_provider: "xAI (Grok)",
+  estimated_cost_usd: 0.17,
+  stt_provider: "OpenRouter",
   labels_speakers: true,
 };
 

@@ -2,9 +2,11 @@
 //!
 //! - **Auto** (no provider configured): the best provider the user has a key
 //!   for, then the others as fallbacks.
-//! - **Explicit** provider (and optionally model): that provider first; the
-//!   other providers with keys follow as fallbacks unless the user turned
-//!   fallback off.
+//! - **Explicit** provider (and optionally model): that provider first, then
+//!   the other providers with keys as fallbacks.
+//!
+//! With fallback turned off only the first of them is used, in Auto too: the
+//! recording then goes to one company and no other.
 //!
 //! Every provider works on its own: with only an OpenAI, xAI or OpenRouter
 //! key, that provider does both transcription and notes. Anthropic, Gemini
@@ -149,8 +151,10 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     },
 ];
 
-/// Auto order for transcription (best first).
-pub const STT_ORDER: &[&str] = &["xai", "openai", "openrouter"];
+/// Auto order for transcription (best first). OpenRouter runs ElevenLabs
+/// Scribe v2, which has the fewest errors of the three when words and speakers
+/// count together; docs/ARCHITECTURE.md ("Choosing providers") has the numbers.
+pub const STT_ORDER: &[&str] = &["openrouter", "xai", "openai"];
 /// Auto order for notes (best first). Local servers are used only when chosen.
 pub const LLM_ORDER: &[&str] = &["anthropic", "openai", "xai", "gemini", "openrouter"];
 
@@ -261,9 +265,6 @@ pub fn stt_candidates(
             model,
             base_url,
         });
-        if !t.fallback {
-            return Ok(out);
-        }
     }
     for p in STT_ORDER.iter().filter_map(|id| spec(id)) {
         if usable(p, has_key) && !out.iter().any(|r| r.provider == p) {
@@ -276,6 +277,9 @@ pub fn stt_candidates(
     }
     if out.is_empty() {
         return Err(ResolveError::NoSttProvider);
+    }
+    if !t.fallback {
+        out.truncate(1);
     }
     Ok(out)
 }
@@ -305,9 +309,6 @@ pub fn llm_candidates(
             model,
             base_url: s.base_url.clone().unwrap_or_else(|| endpoint(cfg, p)),
         });
-        if !s.fallback {
-            return Ok(out);
-        }
     }
     for p in LLM_ORDER.iter().filter_map(|id| spec(id)) {
         if usable(p, has_key) && !out.iter().any(|r| r.provider == p) {
@@ -320,6 +321,9 @@ pub fn llm_candidates(
     }
     if out.is_empty() {
         return Err(ResolveError::NoLlmProvider);
+    }
+    if !s.fallback {
+        out.truncate(1);
     }
     Ok(out)
 }
@@ -334,8 +338,9 @@ pub fn resolve_llm(cfg: &Config, has_key: &dyn Fn(&str) -> bool) -> Result<Resol
     llm_candidates(cfg, has_key).map(|mut v| v.remove(0))
 }
 
-/// Whether an HTTP status means "try another provider": bad or missing key,
-/// no balance/quota, rate limits that outlived retries, outages.
+/// Whether an HTTP status means "try another provider" for notes: bad or
+/// missing key, no balance/quota, rate limits that outlived retries, outages.
+/// Transcription hands over on any status (`SttError::should_failover`).
 pub fn is_failover_status(status: u16) -> bool {
     matches!(status, 401 | 402 | 403 | 404 | 408 | 429) || status >= 500
 }
@@ -381,12 +386,24 @@ mod tests {
     #[test]
     fn auto_picks_the_best_and_keeps_the_rest_as_fallbacks() {
         let cfg = Config::default();
-        let has = keys(&["openai", "xai", "anthropic"]);
-        assert_eq!(ids(&stt_candidates(&cfg, &has).unwrap()), ["xai", "openai"]);
+        let has = keys(&["openai", "xai", "anthropic", "openrouter"]);
+        let stt = stt_candidates(&cfg, &has).unwrap();
+        assert_eq!(ids(&stt), ["openrouter", "xai", "openai"]);
+        assert_eq!(stt[0].model, "elevenlabs/scribe-v2");
         assert_eq!(
             ids(&llm_candidates(&cfg, &has).unwrap()),
-            ["anthropic", "openai", "xai"]
+            ["anthropic", "openai", "xai", "openrouter"]
         );
+    }
+
+    #[test]
+    fn auto_without_fallback_uses_only_the_best() {
+        let mut cfg = Config::default();
+        cfg.transcription.fallback = false;
+        cfg.summary.fallback = false;
+        let has = keys(&["openai", "xai", "anthropic", "openrouter"]);
+        assert_eq!(ids(&stt_candidates(&cfg, &has).unwrap()), ["openrouter"]);
+        assert_eq!(ids(&llm_candidates(&cfg, &has).unwrap()), ["anthropic"]);
     }
 
     #[test]

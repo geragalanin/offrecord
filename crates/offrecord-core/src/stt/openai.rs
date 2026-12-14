@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{Capabilities, SttError, SttRequest, SttResult, audio_part, error_message, secs_to_ms};
+use super::{Capabilities, SttError, SttRequest, SttResult, answer_body, audio_part, secs_to_ms};
 use crate::transcript::Segment;
 
 pub struct Client {
@@ -109,16 +109,7 @@ impl Client {
             .multipart(form)
             .send()
             .await?;
-        let status = resp.status();
-        let body = resp.text().await?;
-        if !status.is_success() {
-            return Err(SttError::Api {
-                provider: "openai",
-                status: status.as_u16(),
-                message: error_message(&body),
-            });
-        }
-        parse(&body)
+        parse(&answer_body("openai", resp).await?)
     }
 }
 
@@ -281,6 +272,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.to_string().contains("Invalid language code"), "{e}");
-        assert!(!e.should_failover());
+        assert!(e.is_refusal());
     }
 }

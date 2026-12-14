@@ -8,7 +8,14 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::llm::{MAX_RETRIES, retry_delay};
 use crate::transcript::Segment;
+
+/// How often one line of speech is asked again.
+const LINE_RETRIES: u32 = 3;
+/// A line is at most 45 s long and usually answered in a second or two. One
+/// request that hangs must not hold up the hundreds around it.
+const LINE_TIME_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SttError {
@@ -17,6 +24,8 @@ pub enum SttError {
         provider: &'static str,
         status: u16,
         message: String,
+        /// The `Retry-After` header: how long to wait before asking again.
+        retry_after: Option<String>,
     },
     #[error("network error: {0}")]
     Http(#[from] reqwest::Error),
@@ -34,27 +43,29 @@ pub enum SttError {
 }
 
 impl SttError {
-    /// Whether another provider might succeed where this one failed.
+    /// Whether another provider might succeed where this one failed. Any
+    /// answer from the provider counts, "bad request" included: each has its
+    /// own limits, formats and languages, so what one turns down another may
+    /// take. Only a file we cannot read stays unreadable.
     pub fn should_failover(&self) -> bool {
-        match self {
-            Self::Api { status, .. } => crate::providers::is_failover_status(*status),
-            Self::Http(_) | Self::Parse { .. } | Self::Unsupported(_) | Self::TimedOut(_) => true,
-            Self::Io(_) => false,
-        }
+        !matches!(self, Self::Io(_))
     }
 
-    /// Whether the same request may work a moment later. A spent quota comes
-    /// with the status of a rate limit but does not pass by itself.
-    pub fn is_transient(&self) -> bool {
+    /// Whether the same request may work in a moment. A spent quota comes
+    /// with the status of a rate limit but does not pass by itself. Running
+    /// out of time is no reason to ask again for a long recording, which has
+    /// to be shorter then (`is_too_long`); a line of speech is short already.
+    fn is_transient(&self, line: bool) -> bool {
         match self {
             Self::Api {
                 status, message, ..
             } => {
                 (matches!(*status, 408 | 429) || *status >= 500)
                     && !message.to_lowercase().contains("quota")
+                    && (line || !self.is_too_long())
             }
             // No connection, or one that broke off in the middle.
-            Self::Http(e) => !e.is_builder(),
+            Self::Http(e) => !e.is_builder() && (line || e.is_connect() || !e.is_timeout()),
             Self::TimedOut(_) => true,
             _ => false,
         }
@@ -173,7 +184,56 @@ impl Transcriber {
         }
     }
 
+    /// Sends one file. A long recording goes in many requests, and one that
+    /// fails discards the rest, so a busy provider is asked again first.
     pub async fn transcribe(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
+        self.send_patiently(audio, req, false).await
+    }
+
+    /// Sends one line of speech (see [`crate::speech`]). An hour's call is
+    /// hundreds of these, so one is asked again more often, also when it got
+    /// no answer in time.
+    pub async fn transcribe_line(
+        &self,
+        audio: &Path,
+        req: &SttRequest,
+    ) -> Result<SttResult, SttError> {
+        self.send_patiently(audio, req, true).await
+    }
+
+    /// The one place where a request is repeated.
+    async fn send_patiently(
+        &self,
+        audio: &Path,
+        req: &SttRequest,
+        line: bool,
+    ) -> Result<SttResult, SttError> {
+        let most = if line { LINE_RETRIES } else { MAX_RETRIES };
+        let mut retries = 0;
+        loop {
+            let answer = if line {
+                tokio::time::timeout(LINE_TIME_LIMIT, self.send(audio, req))
+                    .await
+                    .unwrap_or(Err(SttError::TimedOut(LINE_TIME_LIMIT.as_secs())))
+            } else {
+                self.send(audio, req).await
+            };
+            match answer {
+                Err(e) if e.is_transient(line) && retries < most => {
+                    retries += 1;
+                    tracing::warn!("transcription failed, trying again: {e}");
+                    let wait = match &e {
+                        SttError::Api { retry_after, .. } => retry_after.as_deref(),
+                        _ => None,
+                    };
+                    tokio::time::sleep(retry_delay(retries, wait)).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    async fn send(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
         match self {
             Self::Xai(c) => c.transcribe(audio, req).await,
             Self::OpenAi(c) => c.transcribe(audio, req).await,
@@ -237,6 +297,29 @@ pub(crate) async fn audio_part(path: &Path) -> Result<reqwest::multipart::Part, 
         .mime_str(mime)?)
 }
 
+/// The body of a provider's answer, or the error it reports.
+pub(crate) async fn answer_body(
+    provider: &'static str,
+    resp: reqwest::Response,
+) -> Result<String, SttError> {
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let body = resp.text().await?;
+    if status.is_success() {
+        return Ok(body);
+    }
+    Err(SttError::Api {
+        provider,
+        status: status.as_u16(),
+        message: error_message(&body),
+        retry_after,
+    })
+}
+
 /// Extracts a readable error message from a provider error body.
 pub(crate) fn error_message(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
@@ -253,33 +336,94 @@ pub(crate) fn error_message(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn answer(status: u16, message: &str) -> SttError {
+    fn api(status: u16, message: &str) -> SttError {
         SttError::Api {
-            provider: "openai",
+            provider: "openrouter",
             status,
             message: message.into(),
+            retry_after: None,
         }
     }
 
     #[test]
-    fn only_passing_troubles_are_tried_again() {
-        assert!(answer(429, "Rate limit reached for gpt-transcribe").is_transient());
-        for status in [408, 500, 503, 504, 520, 524, 529] {
-            assert!(answer(status, "overloaded").is_transient(), "{status}");
+    fn whatever_a_provider_turns_down_another_may_take() {
+        for status in [400, 401, 402, 404, 413, 422, 429, 500, 503] {
+            assert!(api(status, "no").should_failover(), "{status}");
         }
-        assert!(SttError::TimedOut(60).is_transient());
-        assert!(
-            !answer(
-                429,
-                "You exceeded your current quota, please check your plan and billing details."
-            )
-            .is_transient()
-        );
-        assert!(!answer(401, "bad key").is_transient());
-        let refused = answer(400, "unsupported file");
-        assert!(!refused.is_transient() && refused.is_refusal());
-        assert!(!answer(401, "bad key").is_refusal());
+        assert!(!SttError::Io(std::io::Error::other("gone")).should_failover());
+    }
+
+    #[test]
+    fn only_a_busy_provider_is_asked_again() {
+        for status in [429, 500, 502, 503, 520, 529] {
+            for line in [true, false] {
+                assert!(api(status, "busy").is_transient(line), "{status}");
+            }
+        }
+        // A bad request stays bad, and a spent quota stays spent.
+        let quota = "You exceeded your current quota, please check your plan and billing details.";
+        for e in [
+            api(400, "no"),
+            api(401, "no"),
+            api(402, "no"),
+            api(413, "no"),
+            api(429, quota),
+        ] {
+            assert!(!e.is_transient(true) && !e.is_transient(false), "{e}");
+        }
+        // Audio that took too long has to be shorter, unless it is a line.
+        for e in [
+            api(408, "no"),
+            api(504, "no"),
+            api(524, "no"),
+            api(502, "Upstream request timed out"),
+        ] {
+            assert!(e.is_transient(true) && !e.is_transient(false), "{e}");
+        }
+        assert!(SttError::TimedOut(60).is_transient(true));
+    }
+
+    #[test]
+    fn a_refusal_is_about_the_request() {
+        assert!(api(400, "unsupported file").is_refusal());
+        assert!(!api(401, "bad key").is_refusal());
+        assert!(!api(429, "busy").is_refusal());
+    }
+
+    #[tokio::test]
+    async fn a_busy_provider_is_asked_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "0"))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "words": [{"word": "Hi", "start": 0.0, "end": 0.5, "speaker": 0}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let audio = tmp.path().join("a.ogg");
+        std::fs::write(&audio, b"OggS").unwrap();
+        let stt =
+            Transcriber::new("openrouter", "elevenlabs/scribe-v2", &server.uri(), "k").unwrap();
+        let started = std::time::Instant::now();
+        let r = stt
+            .transcribe(&audio, &SttRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(r.segments[0].text, "Hi");
+        // Our own first wait is 2 s; the provider said not to wait.
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

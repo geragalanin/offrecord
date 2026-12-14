@@ -553,7 +553,7 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
       </div>
       <Field
         label="Provider"
-        hint="Auto picks xAI, then OpenAI, then OpenRouter, from the keys you added. xAI and OpenRouter tell voices apart, OpenAI doesn't."
+        hint="Auto picks OpenRouter (ElevenLabs Scribe v2), then xAI, then OpenAI, from the keys you added. OpenAI comes last because it doesn't tell voices apart."
       >
         <Select
           ariaLabel="Transcription provider"

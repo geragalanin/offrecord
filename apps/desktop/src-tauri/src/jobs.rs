@@ -52,11 +52,7 @@ fn mark_running(
     dir: &Path,
     stage: fn(&mut Meeting) -> &mut Stage,
 ) {
-    let Ok(mut m) = Meeting::load(dir) else {
-        return;
-    };
-    stage(&mut m).set(StageStatus::Running, None);
-    if m.save(dir).is_ok() {
+    if Meeting::update(dir, |m| stage(m).set(StageStatus::Running, None)).is_ok() {
         state.reindex(dir);
         notify(app, Some(id.to_string()));
     }

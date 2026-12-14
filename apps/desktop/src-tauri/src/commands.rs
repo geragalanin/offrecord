@@ -554,10 +554,11 @@ pub fn rename_meeting(app: AppHandle, id: String, title: String) -> CmdResult<()
         return Err("The title is empty.".into());
     }
     let dir = meeting_dir(&state, &id)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    m.title = title.to_string();
-    m.title_is_custom = true;
-    m.save(&dir).map_err(err)?;
+    Meeting::update(&dir, |m| {
+        m.title = title.to_string();
+        m.title_is_custom = true;
+    })
+    .map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id));
@@ -572,16 +573,17 @@ pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String)
         return Err("The name is empty.".into());
     }
     let dir = meeting_dir(&state, &id)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    let entry = m
-        .speakers
-        .entry(speaker)
-        .or_insert(offrecord_core::meeting::Speaker {
-            name: String::new(),
-            is_me: false,
-        });
-    entry.name = name.to_string();
-    m.save(&dir).map_err(err)?;
+    Meeting::update(&dir, |m| {
+        let entry = m
+            .speakers
+            .entry(speaker)
+            .or_insert(offrecord_core::meeting::Speaker {
+                name: String::new(),
+                is_me: false,
+            });
+        entry.name = name.to_string();
+    })
+    .map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id));
@@ -600,12 +602,13 @@ pub fn merge_speakers(app: AppHandle, id: String, from: String, into: String) ->
         return Ok(());
     }
     t.save(&dir).map_err(err)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    if let Some(gone) = m.speakers.remove(&from) {
-        let kept = m.speakers.entry(into).or_insert_with(|| gone.clone());
-        kept.is_me |= gone.is_me;
-    }
-    m.save(&dir).map_err(err)?;
+    Meeting::update(&dir, |m| {
+        if let Some(gone) = m.speakers.remove(&from) {
+            let kept = m.speakers.entry(into).or_insert_with(|| gone.clone());
+            kept.is_me |= gone.is_me;
+        }
+    })
+    .map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id));
@@ -626,9 +629,8 @@ pub fn add_meeting_tag(app: AppHandle, id: String, tag: String) -> CmdResult<Str
         tags::canonical(existing.iter().map(|t| t.name.as_str()), &tag)
     };
     let dir = meeting_dir(&state, &id)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    if tags::add(&mut m.tags, &tag) {
-        m.save(&dir).map_err(err)?;
+    let (_, added) = tags::edit(&dir, std::slice::from_ref(&tag), &[]).map_err(err)?;
+    if added {
         state.reindex(&dir);
         changed(&app, Some(id));
     }
@@ -639,9 +641,8 @@ pub fn add_meeting_tag(app: AppHandle, id: String, tag: String) -> CmdResult<Str
 pub fn remove_meeting_tag(app: AppHandle, id: String, tag: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    if tags::remove(&mut m.tags, &tag) {
-        m.save(&dir).map_err(err)?;
+    let (_, removed) = tags::edit(&dir, &[], &[tag]).map_err(err)?;
+    if removed {
         state.reindex(&dir);
         changed(&app, Some(id));
     }
@@ -649,8 +650,7 @@ pub fn remove_meeting_tag(app: AppHandle, id: String, tag: String) -> CmdResult<
 }
 
 /// Rewrites a tag in every meeting that has it (`to` = `None` removes it)
-/// and re-indexes them. Jobs re-read `meeting.json` before they save, so a
-/// meeting being processed keeps the change.
+/// and re-indexes them.
 fn retag_library(app: &AppHandle, from: &str, to: Option<&str>) -> CmdResult<usize> {
     let state = app.state::<AppState>();
     let dirs = {
@@ -741,9 +741,10 @@ pub fn reveal_path(path: String) -> CmdResult<()> {
 pub fn transcribe(app: AppHandle, id: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    m.stages.transcribe.set(StageStatus::Pending, None);
-    m.save(&dir).map_err(err)?;
+    Meeting::update(&dir, |m| {
+        m.stages.transcribe.set(StageStatus::Pending, None);
+    })
+    .map_err(err)?;
     if !jobs::enqueue(
         &state,
         Job::Transcribe {
@@ -770,12 +771,18 @@ pub fn skip_transcription(app: AppHandle, id: String) -> CmdResult<()> {
         if busy.contains(&id) {
             return Err("Wait until processing finishes.".into());
         }
-        let mut m = Meeting::load(&dir).map_err(err)?;
-        if m.stages.transcribe.status == StageStatus::Done {
+        let (_, skipped) = Meeting::update(&dir, |m| {
+            let stage = &mut m.stages.transcribe;
+            let open = stage.status != StageStatus::Done;
+            if open {
+                stage.set(StageStatus::Skipped, None);
+            }
+            open
+        })
+        .map_err(err)?;
+        if !skipped {
             return Err("This meeting is already transcribed.".into());
         }
-        m.stages.transcribe.set(StageStatus::Skipped, None);
-        m.save(&dir).map_err(err)?;
     }
     state.reindex(&dir);
     changed(&app, Some(id));

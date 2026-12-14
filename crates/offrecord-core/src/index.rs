@@ -891,6 +891,10 @@ mod tests {
         rebuild(&mut conn, &lib).unwrap();
         let before = LibrarySnapshot::take(&lib);
         assert!(diff_snapshots(&before, &LibrarySnapshot::take(&lib)).is_empty());
+        // Taking the lock of a meeting is not a change.
+        Meeting::update(&kept, |_| ()).unwrap();
+        assert!(kept.join(crate::meeting::LOCK_FILE).is_file());
+        assert!(diff_snapshots(&before, &LibrarySnapshot::take(&lib)).is_empty());
 
         let added = make_meeting(&lib, "Added", &["four"]);
         let moved = lib.join("2026").join("Renamed by hand");

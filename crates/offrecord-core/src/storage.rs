@@ -172,20 +172,20 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
     fs::rename(&part, &audio_path)?;
     let video_bytes = fs::metadata(&video)?.len();
     let audio_bytes = fs::metadata(&audio_path)?.len();
-    // Re-read: the title or tags may have been edited while ffmpeg ran.
-    let mut meeting = Meeting::load(dir).unwrap_or(meeting);
-    meeting.media = Some(Media {
-        kind: MediaKind::Audio,
-        file: name.clone(),
-        width: None,
-        height: None,
+    let saved = Meeting::update_or(dir, meeting, |m| {
+        m.media = Some(Media {
+            kind: MediaKind::Audio,
+            file: name.clone(),
+            width: None,
+            height: None,
+        });
+        m.video_removed = Some(VideoRemoved {
+            at: Utc::now(),
+            file: video_file,
+            bytes: video_bytes,
+        });
     });
-    meeting.video_removed = Some(VideoRemoved {
-        at: Utc::now(),
-        file: video_file,
-        bytes: video_bytes,
-    });
-    if let Err(e) = meeting.save(dir) {
+    if let Err(e) = saved {
         let _ = fs::remove_file(&audio_path);
         return Err(e.into());
     }

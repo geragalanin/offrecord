@@ -84,6 +84,7 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
     2026-12-08 14.30 Weekly product sync/
       meeting.json          metadata, source (recorded|imported), stage statuses,
                             tags
+      .meeting.lock         empty, locked while meeting.json is changed
       video.mp4             or video.webm if it can't be made H.264, audio.m4a,
                             or the original imported file (audio.m4a, or
                             <name>.m4a for an import, after "Keep audio only")
@@ -114,6 +115,26 @@ Rules:
   written only by the app (or the CLI), and by the MCP server for tags, always
   via write-to-temp + rename (a temp file per write, so two threads saving one
   file never share one).
+- Every change to an existing `meeting.json` goes through `Meeting::update`,
+  which loads the file, applies the change and saves it while the other
+  writers of that meeting wait. Otherwise an agent adding a tag while the user
+  renames the meeting could save its older copy over the new title.
+  - Threads of one process queue for the folder first; then an advisory lock
+    on `.meeting.lock` (the standard library's `File::try_lock`, as for
+    staging sessions) keeps other processes out. `meeting.json` itself can't
+    be the lock: every save replaces it. The lock file stays empty and is
+    never deleted, so sync tools copy it once, and the library watcher
+    doesn't look at it.
+  - The lock is held for one load and save, never during a provider request or
+    an ffmpeg run. Jobs do the slow part first and then apply the result to
+    the meeting as it is by then.
+  - Where the folder can't be locked (some network drives) or another process
+    holds the lock for over 5 seconds, the change is saved without it and the
+    log says so: a rare lost edit is better than a library that can't be
+    edited or a window that hangs. For the next minute, changes of that
+    meeting don't wait for the lock again. A lock also doesn't reach another
+    computer through a synced folder; there the sync tool decides which copy
+    wins.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
 - Importing copies (or moves) the file as it is, with two exceptions. If
   either fails, the file is imported as it was; only a full disk fails the
@@ -182,9 +203,9 @@ arrive with a synced folder.
 - **Index.** `meeting_tags` (meeting, tag, key) is filled from `meeting.json`
   when a meeting is indexed and filters `list_meetings`, `search` and the MCP
   tools by key. Renaming or deleting a tag rewrites the `meeting.json` of each
-  meeting the index lists for it, then re-indexes them. Jobs re-read
-  `meeting.json` before they save (as for a renamed title), and **Keep audio
-  only** does too, so a tag changed meanwhile is kept.
+  meeting the index lists for it, then re-indexes them. Like every change to a
+  meeting it goes through `Meeting::update` ([Library](#library)), so a job, an
+  agent or another edit at the same moment doesn't undo it.
 
 ## Recording flow (calls in Chrome)
 
@@ -776,8 +797,9 @@ so clients that ask before a change ask only for these two.
   launch. The app's library watcher notices the changed files within 5
   seconds either way and refreshes the library.
 - Tool calls run concurrently (agents send several at once), so tag edits
-  take turns within the server. Against the app, the window is the one its
-  own commands have: jobs re-read `meeting.json` before they save.
+  take turns within the server: a new tag sent in two spellings gets one.
+  Edits by the app at the same moment are kept too, because both change
+  `meeting.json` through `Meeting::update` ([Library](#library)).
 - The tools the Claude extension's install window lists come from
   `offrecord_core::mcp_tools`, which a test keeps equal to the tools served.
 

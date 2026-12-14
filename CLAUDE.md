@@ -16,7 +16,9 @@ extension and Rust crates. Read these before changing behavior:
 - Local-first: no telemetry, no servers of our own. API keys live only in the
   OS keychain and never reach the webview or `config.json`.
 - Library files are the source of truth; `index.db` is a rebuildable cache.
-  Write files through write-to-temp + rename (`offrecord_core::fsutil`).
+  Write files through write-to-temp + rename (`offrecord_core::fsutil`), and
+  change an existing `meeting.json` only with `Meeting::update`, which keeps
+  the app, its jobs and the MCP server from undoing each other's edits.
 - `unsafe` is forbidden in the workspace except in `crates/offrecord-capture`
   (`src/macos/` plus one `pre_exec`). Platform code compiles stubs on other
   platforms, so the workspace builds and tests on Linux and Windows CI.

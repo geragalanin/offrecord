@@ -46,16 +46,17 @@ const FOLLOWS: f32 = 0.6;
 /// ...or somebody who talks on their own, the user.
 const UNRELATED: f32 = 0.25;
 /// Either takes enough of the others' talk to say: ten seconds, so that a tap
-/// on their line means nothing, and a minute.
+/// on their line means nothing, and twenty.
 const ENOUGH_FRAMES: usize = 200;
-const MINUTE_FRAMES: usize = 1_200;
+const UNRELATED_FRAMES: usize = 400;
 /// What an echo stays under when the microphone is unrelated to the others.
 const NO_ECHO: f32 = 0.3;
 /// A microphone never hears the others this much louder than the call
 /// itself. That is the user over the noise of a quiet line.
 const LOUDEST_ECHO: f32 = 4.0;
-/// The echo of a sound arrives up to this much later.
-const ECHO_TAIL_FRAMES: usize = 6;
+/// The echo of a sound arrives up to this much later (0.4 s: wireless
+/// speakers take their time).
+const ECHO_TAIL_FRAMES: usize = 8;
 /// Pauses within a word or between two.
 const WORD_GAP_FRAMES: usize = 5;
 /// A sound shorter than this is a click or a knock, not a word.
@@ -169,7 +170,7 @@ fn echo_limit(mut ratios: Vec<f32>, follows: f32) -> f32 {
     let needed = echo * OVER_ECHO;
     if ratios.len() >= ENOUGH_FRAMES && follows >= FOLLOWS && echo <= LOUDEST_ECHO {
         needed
-    } else if ratios.len() >= MINUTE_FRAMES && follows < UNRELATED {
+    } else if ratios.len() >= UNRELATED_FRAMES && follows < UNRELATED {
         needed.min(NO_ECHO)
     } else {
         // No stricter than what tells the user's voice elsewhere.

@@ -469,7 +469,7 @@ and sends it one line per request; the line's time is the text's time.
   sound counts as an echo only next to one of the others', and the limit goes
   over the one attribution uses only with proof: ten seconds of the others'
   talk whose syllables the microphone follows (a correlation). When it
-  doesn't follow them at all over a minute, there is no echo. Chosen on 27,000
+  doesn't follow them at all over twenty, there is no echo. Chosen on 27,000
   simulated calls (loudness, noise on either side, echo and its delay); an
   earlier rule lost everything the user said after one tap on a quiet line.
 - **Lines.** A pause of a second starts a new line, and a shorter one does

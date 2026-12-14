@@ -380,10 +380,11 @@ async fn main() -> Result<()> {
                     Ok(o) => {
                         reindex_one(&d)?;
                         println!(
-                            "{} frames: {} named, {} merged (see {})",
+                            "{} frames: {} named, {} merged, {} split (see {})",
                             o.frames,
                             o.named,
                             o.merged,
+                            o.split,
                             offrecord_core::naming::RAW_FILE
                         );
                     }

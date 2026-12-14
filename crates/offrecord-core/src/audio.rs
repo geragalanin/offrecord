@@ -57,6 +57,11 @@ fn secs(ms: u64) -> String {
     format!("{:.3}", ms as f64 / 1000.0)
 }
 
+/// A cut that starts this early is found by reading the file from its
+/// beginning. Seeking goes by the picture: when that starts after the sound,
+/// it skips the first words.
+const READ_FROM_START_MS: u64 = 30_000;
+
 /// Encodes `input`, or the `range_ms` of it, as a speech upload file (mono,
 /// 16 kHz) at `base` plus the codec's extension. Cuts are exact: the input
 /// is decoded from the cut, not copied from the nearest page.
@@ -70,10 +75,15 @@ fn encode_upload(
     let (ext, codec) = upload_codec(ff);
     let out = base.with_extension(ext);
     let mut args: Vec<String> = Vec::new();
-    if let Some((start, _)) = range_ms {
-        args.extend(["-ss".into(), secs(start)]);
+    let seek = range_ms.map(|(start, _)| ["-ss".into(), secs(start)]);
+    let early = range_ms.is_some_and(|(start, _)| start < READ_FROM_START_MS);
+    if let Some(seek) = seek.clone().filter(|_| !early) {
+        args.extend(seek);
     }
     args.extend(["-i".into(), input.display().to_string()]);
+    if let Some(seek) = seek.filter(|_| early) {
+        args.extend(seek);
+    }
     if let Some((start, end)) = range_ms {
         args.extend(["-t".into(), secs(end.saturating_sub(start))]);
     }
@@ -259,7 +269,10 @@ pub fn encode_part(
     })
 }
 
-/// RMS loudness per 50 ms frame (linear, 0..1) of the first audio stream.
+/// RMS loudness per 50 ms frame (linear, 0..1) of the first audio stream,
+/// from the start of the file: sound that starts later than the picture, or
+/// has a hole in it, gets silence there, so frames and cuts (`-ss`) mean the
+/// same moments.
 pub fn loudness_envelope(ff: &Ffmpeg, input: &Path) -> Result<Vec<f32>, FfmpegError> {
     let mut child = crate::ffmpeg::command(&ff.ffmpeg)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
@@ -267,6 +280,8 @@ pub fn loudness_envelope(ff: &Ffmpeg, input: &Path) -> Result<Vec<f32>, FfmpegEr
         .args([
             "-map",
             "0:a:0",
+            "-af",
+            "aresample=async=1:first_pts=0",
             "-ac",
             "1",
             "-ar",

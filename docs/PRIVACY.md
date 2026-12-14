@@ -35,14 +35,15 @@ fails** (Settings → Transcription and Settings → AI notes).
   OpenAI, xAI, Gemini, or OpenRouter, which passes it to the model it picks)
   or to a local model (Ollama, LM Studio). A local model keeps the notes on
   your computer only while fallback is off or no cloud keys are saved.
-- **Speaker names from the video:** after a video meeting is transcribed, up
-  to 24 still frames of the video, taken while someone talks, go to the same
+- **Speaker names from the video:** after a video meeting is transcribed,
+  still frames of the video, taken while someone talks, go to the same
   provider as the notes (and in the same order when one fails), with the
-  participant names the call page listed. The frames show what the video
+  participant names the call page listed: 24 at most, and once up to 36 more
+  when those don't show who talks. The frames show what the video
   shows: people's faces and names, and a shared screen if one was on.
   Offrecord keeps only the names read, except for a meeting whose names you
   review before they apply (an older meeting, or **Name from video**): up to
-  three frames per suggested change stay in the app data folder, to show you
+  three frames per speaker stay in the app data folder, to show you
   where each name was read, until you apply the review or the meeting is
   transcribed again or deleted. Turn off **Settings → General → Name
   speakers from the video** to send no frames from new recordings.

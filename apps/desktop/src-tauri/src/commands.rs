@@ -6,16 +6,16 @@ use chrono::{DateTime, Utc};
 use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
-use offrecord_core::meeting::{ChosenBy, Meeting, NameChange, StageStatus};
+use offrecord_core::meeting::{ChosenBy, Meeting, StageStatus};
 use offrecord_core::native_host::EXTENSION_ID;
 use offrecord_core::notes::{NOTES_JSON, Notes};
-use offrecord_core::pipeline::{self, Strategy};
+use offrecord_core::pipeline;
 use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::storage::{MeetingSize, meeting_size};
 use offrecord_core::templates::{self, Template};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{fsutil, naming, paths, secrets, speakers, tags};
+use offrecord_core::{fsutil, naming, paths, secrets, speakers, stt, tags};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -69,6 +69,8 @@ pub struct ProviderView {
     stt_models: &'static [&'static str],
     llm_models: &'static [&'static str],
     stt_usd_per_hour: Option<f64>,
+    /// Its transcription model tells voices apart.
+    labels_speakers: bool,
 }
 
 #[derive(Serialize)]
@@ -76,6 +78,8 @@ pub struct ChainItem {
     provider: &'static str,
     name: &'static str,
     model: String,
+    /// The model tells voices apart (transcription only).
+    labels_speakers: bool,
 }
 
 #[derive(Serialize)]
@@ -101,6 +105,11 @@ pub struct AppInfo {
     pending_recordings: Vec<crate::pending::PendingRecording>,
 }
 
+/// Whether a transcription model tells voices apart.
+fn labels_speakers(provider: &str, model: &str) -> bool {
+    stt::capabilities(provider, model).is_some_and(|c| c.diarization)
+}
+
 fn chain(
     r: Result<Vec<providers::Resolved>, providers::ResolveError>,
 ) -> (Vec<ChainItem>, Option<String>) {
@@ -110,6 +119,7 @@ fn chain(
                 .map(|r| ChainItem {
                     provider: r.provider.id,
                     name: r.provider.name,
+                    labels_speakers: labels_speakers(r.provider.id, &r.model),
                     model: r.model,
                 })
                 .collect(),
@@ -213,6 +223,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
                 stt_models: p.stt_models,
                 llm_models: p.llm_models,
                 stt_usd_per_hour: p.stt_usd_per_hour,
+                labels_speakers: p.stt_default().is_some_and(|m| labels_speakers(p.id, m)),
             })
             .collect(),
         stt_chain,
@@ -288,6 +299,7 @@ pub fn update_config(state: State<'_, AppState>, patch: ConfigPatch) -> CmdResul
     if let Some(v) = patch.transcription_model {
         config.transcription.model = empty_none(v);
     }
+    providers::forget_retired_models(&mut config);
     if let Some(v) = patch.transcription_language {
         config.transcription.language = empty_none(v);
     }
@@ -517,6 +529,9 @@ pub struct MeetingDetail {
     naming_queued: bool,
     estimated_cost_usd: Option<f64>,
     stt_provider: Option<String>,
+    /// The model that made the transcript tells voices apart; `None` without
+    /// a transcript or for a provider Offrecord no longer knows.
+    labels_speakers: Option<bool>,
 }
 
 #[tauri::command]
@@ -531,23 +546,21 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         .map(|p| p.display().to_string());
     let config = state.config();
     let stt = providers::resolve_stt(&config, &has_key).ok();
-    let strategy = if meeting.tracks.is_some()
-        && stt
-            .as_ref()
-            .is_some_and(|s| s.provider.id == "openai" && !s.model.contains("diarize"))
-    {
-        Strategy::Split
-    } else {
-        Strategy::Mixed
-    };
+    let transcript = Transcript::load(&dir).ok();
     Ok(MeetingDetail {
-        transcript: Transcript::load(&dir).ok(),
+        labels_speakers: transcript
+            .as_ref()
+            .and_then(|t| stt::capabilities(&t.provider, &t.model))
+            .map(|c| c.diarization),
+        transcript,
         notes: fsutil::read_json(&dir.join(NOTES_JSON)).ok(),
         summary_markdown: std::fs::read_to_string(dir.join(SUMMARY_MD)).ok(),
         busy: state.busy.lock().expect("lock").contains(&id),
         naming_queued: state.naming_queued.lock().expect("lock").contains(&id),
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
-            (Some(s), Some(d)) => pipeline::estimate_stt_cost(s.provider.id, d, strategy),
+            (Some(s), Some(d)) => {
+                pipeline::estimate_stt_cost(s.provider.id, &s.model, d, meeting.tracks.is_some())
+            }
             _ => None,
         },
         stt_provider: stt.map(|s| s.provider.name.to_string()),
@@ -737,27 +750,20 @@ pub fn names_review_frames(app: AppHandle, id: String) -> CmdResult<Vec<ReviewFr
         return Ok(Vec::new());
     };
     let frames_dir = naming::review_frames_dir(&id);
-    let mut out = Vec::new();
-    for change in &review.changes {
-        let (NameChange::Rename { frames, .. }
-        | NameChange::Merge { frames, .. }
-        | NameChange::Me { frames, .. }) = change;
-        for f in frames {
-            // Only plain file names: the review comes from a file on disk.
-            if f.file.contains(['/', '\\'])
-                || out.iter().any(|o: &ReviewFrameImage| o.file == f.file)
-            {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(frames_dir.join(&f.file)) {
-                out.push(ReviewFrameImage {
-                    file: f.file.clone(),
-                    url: format!(
-                        "data:image/jpeg;base64,{}",
-                        base64::engine::general_purpose::STANDARD.encode(bytes)
-                    ),
-                });
-            }
+    let mut out: Vec<ReviewFrameImage> = Vec::new();
+    for f in review.frames() {
+        // Only plain file names: the review comes from a file on disk.
+        if f.file.contains(['/', '\\']) || out.iter().any(|o| o.file == f.file) {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(frames_dir.join(&f.file)) {
+            out.push(ReviewFrameImage {
+                file: f.file.clone(),
+                url: format!(
+                    "data:image/jpeg;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                ),
+            });
         }
     }
     Ok(out)

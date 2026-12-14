@@ -1,16 +1,17 @@
 //! OpenAI speech-to-text: `POST /v1/audio/transcriptions`.
 //!
-//! `gpt-4o-transcribe-diarize` returns speaker-labeled segments
-//! (`diarized_json`); `whisper-1` returns timestamped segments
-//! (`verbose_json`) without speakers. OpenAI plans to shut both down on
-//! 2027-02-26; its replacement (`gpt-transcribe`) returns text without
-//! timestamps, so it is not used for meetings yet.
+//! `gpt-transcribe` returns text and the languages it heard, without times
+//! or speakers, so the pipeline sends it one stretch of speech at a time
+//! (see [`crate::speech`]). The models that returned either one
+//! (`gpt-4o-transcribe-diarize`, `whisper-1`) shut down on 2027-02-26.
+//! Servers of the user's own that speak this API run Whisper and the like,
+//! which return timed segments (`verbose_json`), so that answer is read too.
 
 use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{SpeakerIds, SttError, SttRequest, SttResult, answer_body, audio_part, secs_to_ms};
+use super::{Capabilities, SttError, SttRequest, SttResult, answer_body, audio_part, secs_to_ms};
 use crate::transcript::Segment;
 
 pub struct Client {
@@ -22,8 +23,12 @@ pub struct Client {
 
 #[derive(Deserialize)]
 struct Response {
+    /// Whisper's single language.
     #[serde(default)]
     language: Option<String>,
+    /// What `gpt-transcribe` heard; empty when it could not tell.
+    #[serde(default)]
+    languages: Vec<RawLanguage>,
     #[serde(default)]
     segments: Vec<RawSegment>,
     #[serde(default)]
@@ -33,12 +38,38 @@ struct Response {
 }
 
 #[derive(Deserialize)]
+struct RawLanguage {
+    code: String,
+}
+
+#[derive(Deserialize)]
 struct RawSegment {
-    #[serde(default)]
-    speaker: Option<String>,
     start: f64,
     end: f64,
     text: String,
+}
+
+/// A model's own name, without the service a proxy puts before it
+/// (`openai/gpt-transcribe`).
+fn own_name(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model)
+}
+
+/// OpenAI's own models since Whisper (`gpt-transcribe`...) return only text.
+/// Everything else here is a server of the user's own, whatever it calls its
+/// model (`whisper-1`, `large-v3`...).
+fn returns_only_text(model: &str) -> bool {
+    let name = own_name(model);
+    name.starts_with("gpt-") && name.contains("transcribe")
+}
+
+pub fn capabilities(model: &str) -> Capabilities {
+    Capabilities {
+        diarization: false,
+        timestamps: !returns_only_text(model),
+        max_upload_bytes: 24 * 1024 * 1024,
+        max_duration_ms: None,
+    }
 }
 
 impl Client {
@@ -51,33 +82,30 @@ impl Client {
         }
     }
 
-    pub fn diarizes(&self) -> bool {
-        self.model.contains("diarize")
-    }
-
-    /// The gpt-4o transcription models take at most 1400 s of audio per
-    /// request ("... longer than 1400 seconds which is the maximum for this
-    /// model"); Whisper is limited by file size only.
-    pub fn max_duration_ms(&self) -> Option<u64> {
-        (!self.model.starts_with("whisper")).then_some(1_400_000)
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     pub async fn transcribe(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
         let mut form = reqwest::multipart::Form::new().text("model", self.model.clone());
-        if self.diarizes() {
-            form = form
-                .text("response_format", "diarized_json")
-                .text("chunking_strategy", "auto");
+        form = if returns_only_text(&self.model) {
+            form.text("response_format", "json")
         } else {
-            form = form
-                .text("response_format", "verbose_json")
-                .text("timestamp_granularities[]", "segment");
-        }
-        if let Some(lang) = req.language.as_deref() {
-            form = form.text(
-                "language",
-                lang.split('-').next().unwrap_or(lang).to_string(),
-            );
+            form.text("response_format", "verbose_json")
+                .text("timestamp_granularities[]", "segment")
+        };
+        let language = req
+            .language
+            .as_deref()
+            .map(|lang| lang.split('-').next().unwrap_or(lang).to_string());
+        if own_name(&self.model).starts_with("gpt-transcribe") {
+            // A list instead of the single field, which it refuses.
+            let languages = language.map_or_else(|| req.expected.clone(), |l| vec![l]);
+            for lang in languages {
+                form = form.text("languages[]", lang);
+            }
+        } else if let Some(lang) = language {
+            form = form.text("language", lang);
         }
         form = form.part("file", audio_part(audio).await?);
 
@@ -93,15 +121,12 @@ impl Client {
 }
 
 fn parse(body: &str) -> Result<SttResult, SttError> {
-    let raw: serde_json::Value = serde_json::from_str(body).map_err(|e| SttError::Parse {
+    let parse_error = |e: serde_json::Error| SttError::Parse {
         provider: "openai",
         message: e.to_string(),
-    })?;
-    let resp: Response = serde_json::from_value(raw.clone()).map_err(|e| SttError::Parse {
-        provider: "openai",
-        message: e.to_string(),
-    })?;
-    let mut ids = SpeakerIds::new();
+    };
+    let raw: serde_json::Value = serde_json::from_str(body).map_err(parse_error)?;
+    let resp: Response = serde_json::from_value(raw.clone()).map_err(parse_error)?;
     let mut segments: Vec<Segment> = resp
         .segments
         .into_iter()
@@ -109,7 +134,7 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
         .map(|s| Segment {
             start_ms: secs_to_ms(s.start),
             end_ms: secs_to_ms(s.end),
-            speaker: s.speaker.map(|sp| ids.get(&sp)),
+            speaker: None,
             original_speaker: None,
             text: s.text.trim().to_string(),
             words: Vec::new(),
@@ -128,7 +153,9 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
         });
     }
     Ok(SttResult {
-        language: resp.language,
+        language: resp
+            .language
+            .or_else(|| resp.languages.into_iter().next().map(|l| l.code)),
         segments,
         raw,
     })
@@ -138,68 +165,120 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
 mod tests {
     use super::*;
     use wiremock::matchers::{body_string_contains, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-    const DIARIZED: &str = r#"{
-      "text": "Hello. Hi.",
-      "segments": [
-        {"type": "transcript.text.segment", "id": "seg_0", "speaker": "A", "start": 0.0, "end": 1.4, "text": " Hello."},
-        {"type": "transcript.text.segment", "id": "seg_1", "speaker": "B", "start": 1.6, "end": 2.2, "text": "Hi."},
-        {"type": "transcript.text.segment", "id": "seg_2", "speaker": "A", "start": 2.5, "end": 3.0, "text": "Bye."}
-      ]
+    /// The answer from OpenAI's guide.
+    const TEXT: &str = r#"{
+      "text": "Bonjour, pouvez-vous m'entendre ?",
+      "languages": [{"code": "fr"}]
     }"#;
 
-    #[test]
-    fn parses_diarized_segments() {
-        let r = parse(DIARIZED).unwrap();
-        let speakers: Vec<_> = r
-            .segments
-            .iter()
-            .map(|s| s.speaker.clone().unwrap())
-            .collect();
-        assert_eq!(speakers, ["s1", "s2", "s1"]);
-        assert_eq!(r.segments[0].text, "Hello.");
-        assert_eq!(r.segments[1].start_ms, 1600);
-    }
-
-    #[test]
-    fn falls_back_to_plain_text() {
-        let r = parse(r#"{"text":"Just text","duration":4.0}"#).unwrap();
-        assert_eq!(r.segments.len(), 1);
-        assert_eq!(r.segments[0].end_ms, 4000);
-    }
-
-    #[tokio::test]
-    async fn requests_diarized_json() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/audio/transcriptions"))
-            .and(body_string_contains("diarized_json"))
-            .and(body_string_contains("chunking_strategy"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(DIARIZED))
-            .expect(1)
-            .mount(&server)
-            .await;
+    async fn transcribe(
+        server: &MockServer,
+        model: &str,
+        language: Option<&str>,
+    ) -> Result<SttResult, SttError> {
         let dir = tempfile::tempdir().unwrap();
         let audio = dir.path().join("a.ogg");
         std::fs::write(&audio, b"OggS").unwrap();
-        let client = Client::new(
-            reqwest::Client::new(),
-            &server.uri(),
-            "k",
-            "gpt-4o-transcribe-diarize",
-        );
-        assert!(client.diarizes());
-        let r = client
+        Client::new(reqwest::Client::new(), &server.uri(), "k", model)
             .transcribe(
                 &audio,
                 &SttRequest {
-                    language: None,
-                    diarize: true,
+                    language: language.map(String::from),
+                    expected: vec!["de".into(), "it".into()],
+                    diarize: false,
                 },
             )
             .await
+    }
+
+    #[test]
+    fn text_comes_back_as_one_line_with_its_language() {
+        let r = parse(TEXT).unwrap();
+        assert_eq!(r.segments.len(), 1);
+        assert_eq!(r.segments[0].text, "Bonjour, pouvez-vous m'entendre ?");
+        assert_eq!(r.segments[0].speaker, None);
+        assert_eq!(r.language.as_deref(), Some("fr"));
+        // Nothing said, and no language it was sure of.
+        let r = parse(r#"{"text": " ", "languages": []}"#).unwrap();
+        assert!(r.segments.is_empty());
+        assert_eq!(r.language, None);
+    }
+
+    #[tokio::test]
+    async fn asks_for_text_with_a_list_of_languages() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/audio/transcriptions"))
+            .and(body_string_contains("gpt-transcribe"))
+            .and(body_string_contains("name=\"languages[]\""))
+            .respond_with(ResponseTemplate::new(200).set_body_string(TEXT))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let r = transcribe(&server, "gpt-transcribe", Some("fr-CA"))
+            .await
             .unwrap();
-        assert_eq!(r.segments.len(), 3);
+        assert_eq!(r.segments.len(), 1);
+        let sent: Vec<Request> = server.received_requests().await.unwrap();
+        let body = String::from_utf8_lossy(&sent[0].body);
+        // The single field and everything about times and speakers belong to
+        // the retired models.
+        for gone in [
+            "name=\"language\"",
+            "verbose_json",
+            "diarized_json",
+            "timestamp_granularities",
+            "chunking_strategy",
+            "fr-CA",
+        ] {
+            assert!(!body.contains(gone), "{gone}");
+        }
+        // The user chose the language, so what else was heard doesn't count.
+        assert_eq!(body.matches("name=\"languages[]\"").count(), 1);
+        transcribe(&server, "gpt-transcribe", None).await.unwrap();
+        let sent: Vec<Request> = server.received_requests().await.unwrap();
+        let body = String::from_utf8_lossy(&sent[1].body);
+        assert_eq!(body.matches("name=\"languages[]\"").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn whisper_on_the_users_own_server_returns_timed_segments() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/audio/transcriptions"))
+            .and(body_string_contains("verbose_json"))
+            .and(body_string_contains("name=\"language\""))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"language": "en", "duration": 3.0, "text": "Hello. Hi.", "segments": [
+                    {"id": 0, "start": 0.0, "end": 1.4, "text": " Hello."},
+                    {"id": 1, "start": 1.6, "end": 2.2, "text": " Hi."}
+                ]}"#,
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let r = transcribe(&server, "whisper-1", Some("en")).await.unwrap();
+        assert_eq!(r.segments.len(), 2);
+        assert_eq!(r.segments[1].start_ms, 1600);
+        assert_eq!(r.segments[1].text, "Hi.");
+        assert_eq!(r.language.as_deref(), Some("en"));
+    }
+
+    #[tokio::test]
+    async fn errors_carry_openais_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_string(
+                r#"{"error": {"message": "Invalid language code", "type": "invalid_request_error"}}"#,
+            ))
+            .mount(&server)
+            .await;
+        let e = transcribe(&server, "gpt-transcribe", None)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("Invalid language code"), "{e}");
+        assert!(e.is_refusal());
     }
 }

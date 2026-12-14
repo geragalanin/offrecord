@@ -73,12 +73,18 @@ app set to audio only) and `setup.html` for the first-launch permission setup.
 Settings → About and the sidebar take
 `?update=ready|password|downloading|installing|checking|failed|source|never`. The
 first meeting (Weekly product sync) shows names read from the video and a
-merge made from it (**Separate** works in the mock, and **Name from video**
-ends with "No new names in the video"); `?names=running|failed` shows
+merge made from it (**1 merged** unfolds it, **Separate** works in the mock, and
+**Read names again** ends with "No new names in the video");
+`?names=running|failed` shows
 naming in progress or failed, and `?names=stale` notes older than the
 names. Design review: onboarding has names waiting for review (**Names to
-review** in the sidebar opens it, with drawn frames, and **Apply** works).
+review** in the sidebar opens it, with drawn frames, and **Apply** works):
+two names, a merge, a speaker who is two people, and two the video doesn't
+settle.
 Settings → General lists seven older video meetings to name.
+`?stt=openai` is an app with only an OpenAI key, whose model doesn't tell
+voices apart: today's Microsoft Teams call has "Others", the imported Customer
+call no speakers. `?stt=openai-first` has another key too.
 
 ## Testing desktop call recording (macOS 14.2+)
 
@@ -429,11 +435,12 @@ cargo run -p offrecord-cli -- search budget
 ```
 
 `name-speakers` sends the meeting's frames to the notes provider and prints
-how many speakers it named and merged (`--pending`: every transcribed video
+how many speakers it named, merged and split (`--pending`: every transcribed video
 meeting not named yet). It applies the names at once; `--review` leaves
 them for review in the app instead, as **Name from video** does.
 `raw/names-video.json` in the meeting folder has each frame's time, the
-speaker it was taken for and what the model read.
+speaker it was taken for, what the model read and which look it was (the
+second one is for speakers the first left open).
 
 When the keychain has no key, the app and the CLI also read `XAI_API_KEY`,
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`

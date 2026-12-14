@@ -82,16 +82,24 @@ both:
 | Key | Transcription | Notes |
 | --- | --- | --- |
 | xAI | yes (with speaker separation) | yes (Grok) |
-| OpenAI | yes (with speaker separation) | yes (GPT) |
+| OpenAI | yes (you and everyone else, see below) | yes (GPT) |
 | Anthropic | no | yes (Claude) |
 | OpenRouter | yes (ElevenLabs Scribe v2, with speaker separation) | yes |
 | Gemini | no | yes |
+
+OpenAI's transcription returns only text, so Offrecord finds who talks from
+the recording: your lines are yours, and in a call with one other person the
+rest are theirs (named when the call page or the video shows the name). With
+several people on the call the video names those it clearly shows talking, and
+the rest is "Others"; without video it is all "Others", and imported files get
+times but no speakers. For separate speakers add an xAI or OpenRouter key.
 
 With several keys, **Auto** uses the best provider for each step and falls
 back to the next one if a provider fails (for example, out of balance). For
 transcription the order is OpenRouter, xAI, OpenAI.
 You can also pick the provider and model yourself in **Settings →
-Transcription** and **Settings → AI notes**. Local models (Ollama, LM
+Transcription** and **Settings → AI notes** (Claude writes notes with Sonnet
+unless you choose Opus there). Local models (Ollama, LM
 Studio) can write notes without any key.
 
 ## 4. Install the Chrome extension
@@ -145,12 +153,16 @@ can be recorded from the icon.
   done, **Names to review** appears in the sidebar and on the meeting. The
   review shows each speaker now and after, with the frames the names were
   read from: untick what is wrong, correct a name, then **Apply** (and, if
-  you like, have the notes written again with the new names). Nothing
-  changes before that.
+  you like, have the notes written again with the new names). For a speaker the
+  video doesn't settle, choose **Same person as…** or type a name if you know
+  who it is. Nothing changes before you apply.
+- When the video shows two people talking as one speaker, Offrecord splits
+  them: each gets the lines where they are marked as talking. Lines it can't
+  tell stay with the old speaker, and you can give them to somebody.
 - Long recordings are transcribed in parts, and one person can show up as
   two speakers. Use **Merge** next to their name on the meeting page; when
-  the video shows it is the same person, Offrecord merges them itself. A
-  merged speaker shows "Includes Speaker 3" with **Separate** to undo it.
+  the video shows it is the same person, Offrecord merges them itself. Click
+  **1 merged** next to a name to see who it includes; **Separate** undoes it.
 - **Transcribe again** (the ⋯ menu on a meeting) starts the speakers over:
   merges and names read from the video go, and with **Name speakers from the
   video** on the names are read from the video again. Names you typed stay

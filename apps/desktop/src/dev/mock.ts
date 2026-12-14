@@ -156,6 +156,7 @@ const info: AppInfo = {
       stt_models: ["grok-voice-transcribe-2.0"],
       llm_models: ["grok-4.7"],
       stt_usd_per_hour: 0.1,
+      labels_speakers: true,
     },
     {
       id: "openai",
@@ -163,9 +164,10 @@ const info: AppInfo = {
       has_key: true,
       needs_key: true,
       key_url: "",
-      stt_models: ["gpt-4o-transcribe-diarize", "whisper-1"],
+      stt_models: ["gpt-transcribe"],
       llm_models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"],
-      stt_usd_per_hour: 0.36,
+      stt_usd_per_hour: 0.27,
+      labels_speakers: false,
     },
     {
       id: "anthropic",
@@ -174,8 +176,9 @@ const info: AppInfo = {
       needs_key: true,
       key_url: "",
       stt_models: [],
-      llm_models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+      llm_models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
     {
       id: "gemini",
@@ -186,6 +189,7 @@ const info: AppInfo = {
       stt_models: [],
       llm_models: ["gemini-3.8-flash"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
     {
       id: "openrouter",
@@ -196,6 +200,7 @@ const info: AppInfo = {
       stt_models: ["elevenlabs/scribe-v2"],
       llm_models: ["openrouter/auto"],
       stt_usd_per_hour: 0.22,
+      labels_speakers: true,
     },
     {
       id: "ollama",
@@ -206,19 +211,40 @@ const info: AppInfo = {
       stt_models: [],
       llm_models: ["llama3.3"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
   ],
   stt_chain: [
-    { provider: "openrouter", name: "OpenRouter", model: "elevenlabs/scribe-v2" },
-    { provider: "xai", name: "xAI (Grok)", model: "grok-voice-transcribe-2.0" },
-    { provider: "openai", name: "OpenAI", model: "gpt-4o-transcribe-diarize" },
+    {
+      provider: "openrouter",
+      name: "OpenRouter",
+      model: "elevenlabs/scribe-v2",
+      labels_speakers: true,
+    },
+    {
+      provider: "xai",
+      name: "xAI (Grok)",
+      model: "grok-voice-transcribe-2.0",
+      labels_speakers: true,
+    },
+    { provider: "openai", name: "OpenAI", model: "gpt-transcribe", labels_speakers: false },
   ],
   stt_error: null,
   llm_chain: [
-    { provider: "anthropic", name: "Anthropic (Claude)", model: "claude-opus-5-5" },
-    { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol" },
-    { provider: "xai", name: "xAI (Grok)", model: "grok-4.7" },
-    { provider: "openrouter", name: "OpenRouter", model: "openrouter/auto" },
+    {
+      provider: "anthropic",
+      name: "Anthropic (Claude)",
+      model: "claude-sonnet-5-5",
+      labels_speakers: false,
+    },
+    { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol", labels_speakers: false },
+    { provider: "xai", name: "xAI (Grok)", model: "grok-4.7", labels_speakers: false },
+    {
+      provider: "openrouter",
+      name: "OpenRouter",
+      model: "openrouter/auto",
+      labels_speakers: false,
+    },
   ],
   llm_error: null,
   templates: [
@@ -444,7 +470,49 @@ const detail: MeetingDetail = {
   naming_queued: false,
   estimated_cost_usd: 0.17,
   stt_provider: "OpenRouter",
+  labels_speakers: true,
 };
+
+/**
+ * Transcripts by a model that doesn't tell voices apart, with `?stt=openai`
+ * (an OpenAI key only) or `?stt=openai-first` (chosen although another key
+ * is there): "Microsoft Teams call" has the user and everyone else,
+ * "Customer call — Acme", an import, has no speakers.
+ */
+const stt = new URLSearchParams(location.search).get("stt");
+if (stt) {
+  const openai = info.stt_chain.filter((c) => c.provider === "openai");
+  const others = info.stt_chain.filter((c) => c.provider !== "openai");
+  info.stt_chain = stt === "openai" ? openai : [...openai, ...others];
+  if (stt === "openai") {
+    for (const p of info.providers) p.has_key = p.id === "openai" || !p.needs_key;
+  } else {
+    info.config.transcription.provider = "openai";
+  }
+  const acme = cards.find((c) => c.id === "m3");
+  if (acme) acme.transcribe = "done";
+}
+
+/** A meeting as such a model leaves it. */
+function withoutVoices(d: MeetingDetail, tracks: boolean): MeetingDetail {
+  const out = structuredClone(d);
+  out.labels_speakers = false;
+  out.meeting.merges = undefined;
+  out.meeting.naming = undefined;
+  out.meeting.transcription = { provider: "openai", model: "gpt-transcribe", at: iso(H) };
+  out.meeting.speakers = tracks
+    ? { me: { name: "Georgy", is_me: true }, remote: { name: "Others" } }
+    : {};
+  if (out.transcript) {
+    out.transcript.provider = "openai";
+    out.transcript.model = "gpt-transcribe";
+  }
+  for (const s of out.transcript?.segments ?? []) {
+    s.speaker = tracks ? (s.speaker === "s1" ? "me" : "remote") : undefined;
+    s.original_speaker = undefined;
+  }
+  return out;
+}
 
 /** A call frame for the review: four tiles, one marked as talking. */
 function fakeFrame(names: string[], talking: number): string {
@@ -477,12 +545,20 @@ const reviewFrames: Record<string, string> = {
   "frame-02.jpg": fakeFrame(tiles, 2),
   "frame-05.jpg": fakeFrame(tiles, 2),
   "frame-07.jpg": fakeFrame(tiles, 1),
+  "frame-08.jpg": fakeFrame(tiles, 2),
+  "frame-09.jpg": fakeFrame(tiles, 1),
+  "frame-10.jpg": fakeFrame(tiles, -1),
+  "frame-11.jpg": fakeFrame(tiles, -1),
+  "frame-12.jpg": fakeFrame(tiles, -1),
 };
 
 /**
  * Design review: an older meeting whose names were read from the video in
  * the background and wait for review. The transcript gave Anna a second id
- * (s4) in its last part.
+ * (s4) in its last part and took her and Sergey for one voice (s5) in the
+ * middle, where the frames don't tell whose every line is (an earlier reading
+ * called all of it Anna); nobody is marked while s6 talks, and s7 says too
+ * little.
  */
 const reviewed: MeetingDetail = (() => {
   const d = structuredClone(detail);
@@ -497,6 +573,9 @@ const reviewed: MeetingDetail = (() => {
       s2: { name: "Speaker 1" },
       s3: { name: "Speaker 2" },
       s4: { name: "Speaker 3" },
+      s5: { name: "Anna Petrova", named_by: "video" },
+      s6: { name: "Speaker 5" },
+      s7: { name: "Speaker 6" },
     },
     merges: undefined,
     naming: undefined,
@@ -508,7 +587,7 @@ const reviewed: MeetingDetail = (() => {
     },
     names_review: {
       info: { provider: "anthropic", model: "claude-opus-5-5", at: iso(H / 4) },
-      frames_read: 9,
+      frames_read: 27,
       changes: [
         {
           kind: "rename",
@@ -534,12 +613,56 @@ const reviewed: MeetingDetail = (() => {
           into: "s2",
           frames: [{ file: "frame-07.jpg", at_ms: 497_000 }],
         },
+        {
+          kind: "merge",
+          from: "s5-2",
+          into: "s2",
+          frames: [{ file: "frame-09.jpg", at_ms: 252_000 }],
+        },
+        {
+          kind: "merge",
+          from: "s5-3",
+          into: "s3",
+          frames: [{ file: "frame-08.jpg", at_ms: 272_000 }],
+        },
+      ],
+      splits: [
+        { from: "s5", id: "s5-2", lines: [], rest: "Speaker 4" },
+        { from: "s5", id: "s5-3", lines: [], rest: "Speaker 4" },
+      ],
+      unclear: [
+        {
+          speaker: "s5",
+          why: "unsure",
+          frames: [{ file: "frame-12.jpg", at_ms: 262_000 }],
+        },
+        {
+          speaker: "s6",
+          why: "unread",
+          frames: [
+            { file: "frame-10.jpg", at_ms: 112_000 },
+            { file: "frame-11.jpg", at_ms: 135_000 },
+          ],
+        },
+        { speaker: "s7", why: "short", frames: [] },
       ],
     },
   };
   for (const s of d.transcript?.segments ?? []) {
     s.original_speaker = undefined;
-    if (s.speaker === "s2" && s.start_ms >= 6 * ROUND_MS) s.speaker = "s4";
+    const round = Math.floor(s.start_ms / ROUND_MS);
+    if (round === 1 && s.speaker === "s3") s.speaker = "s6";
+    if (round === 5 && s.speaker === "s3") {
+      s.speaker = "s7";
+      s.text = "Yeah, exactly.";
+    }
+    if (round === 3 || round === 4) {
+      const [anna, sergey] = d.meeting.names_review?.splits ?? [];
+      if (s.speaker === "s3") sergey?.lines.push(s.start_ms);
+      if (s.speaker === "s2" && s.start_ms % ROUND_MS > 25_000) anna?.lines.push(s.start_ms);
+      if (s.speaker !== "s1") s.speaker = "s5";
+    }
+    if (s.speaker === "s2" && round >= 6) s.speaker = "s4";
   }
   return d;
 })();
@@ -549,24 +672,30 @@ function applyReview(choice: NamesChoice) {
   const m = reviewed.meeting;
   const review = m.names_review;
   if (!review) return;
+  const segments = reviewed.transcript?.segments ?? [];
   const speakers = { ...m.speakers };
-  for (const c of review.changes) {
-    if (c.kind === "merge" && choice.merges.includes(c.from)) {
-      for (const s of reviewed.transcript?.segments ?? []) {
-        if (s.speaker === c.from) {
-          s.speaker = c.into;
-          s.original_speaker = c.from;
-        }
-      }
-      m.merges = [
-        ...(m.merges ?? []),
-        { from: c.from, into: c.into, speaker: speakers[c.from], by: "video", at: iso(0) },
-      ];
-      delete speakers[c.from];
-    } else if (c.kind === "rename" && choice.names[c.speaker]) {
-      const name = choice.names[c.speaker] ?? c.name;
-      speakers[c.speaker] = { name, named_by: name === c.name ? "video" : "user" };
+  for (const split of review.splits ?? []) {
+    if (!choice.splits.includes(split.id)) continue;
+    for (const s of segments) {
+      if (s.speaker === split.from && split.lines.includes(s.start_ms)) s.speaker = split.id;
     }
+    if (split.rest) speakers[split.from] = { name: split.rest };
+    speakers[split.id] = speakers[split.from] ?? { name: split.id };
+  }
+  for (const [from, into] of Object.entries(choice.merges)) {
+    for (const s of segments) {
+      if (s.speaker !== from) continue;
+      s.speaker = into;
+      s.original_speaker ??= from;
+    }
+    const suggested = review.changes.some((c) => c.kind === "merge" && c.from === from);
+    const by = suggested ? "video" : "user";
+    m.merges = [...(m.merges ?? []), { from, into, speaker: speakers[from], by, at: iso(0) }];
+    delete speakers[from];
+  }
+  for (const [id, name] of Object.entries(choice.names)) {
+    const read = review.changes.some((c) => c.kind === "rename" && c.name === name);
+    if (speakers[id]) speakers[id] = { name, named_by: read ? "video" : "user" };
   }
   m.speakers = speakers;
   m.naming = { ...review.info, at: iso(0) };
@@ -894,10 +1023,12 @@ export function install() {
             ...reviewed,
             meeting: { ...reviewed.meeting, tags: card.tags },
           });
+        const base =
+          stt && (a.id === "m6" || a.id === "m3") ? withoutVoices(detail, a.id === "m6") : detail;
         return {
-          ...detail,
+          ...base,
           meeting: {
-            ...detail.meeting,
+            ...base.meeting,
             id: card.id,
             title: card.title,
             source: card.source,
@@ -923,7 +1054,7 @@ export function install() {
             card.media_kind === "audio" ? { total_bytes: 21_400_000, video_bytes: 0 } : detail.size,
           media_path:
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
-          transcript: card.transcribe === "done" ? detail.transcript : null,
+          transcript: card.transcribe === "done" ? base.transcript : null,
           summary_markdown: card.summarize === "done" ? detail.summary_markdown : null,
         };
       }

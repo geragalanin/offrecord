@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
 
-use crate::meeting::{ChosenBy, Meeting, Participant, Speaker, SpeakerMerge};
+use crate::attribution::{ME, REMOTE};
+use crate::meeting::{ChosenBy, Meeting, Participant, Speaker, SpeakerMerge, VoiceSplit};
 use crate::naming::typed_by_user;
 use crate::transcript::{Segment, Transcript};
 
@@ -48,6 +49,35 @@ pub fn merge(
         by,
         at: Utc::now(),
     });
+    moved
+}
+
+/// Gives the lines of a voice that are another person's a speaker of their
+/// own, called like the voice until somebody names it. Returns how many lines
+/// moved. Merging the two undoes it. Lines that a merge had brought to the voice
+/// forget where they came from: separating that speaker, or this one, would
+/// otherwise take them back from the person they are now known to be.
+pub fn split(meeting: &mut Meeting, transcript: &mut Transcript, split: &VoiceSplit) -> usize {
+    let moved = transcript.split_speaker(&split.from, &split.lines, &split.id);
+    if moved > 0
+        && let Some(mut voice) = meeting.speakers.get(&split.from).cloned()
+    {
+        if let Some(name) = &split.rest
+            && voice.named_by == Some(ChosenBy::Video)
+        {
+            voice = Speaker::new(name, voice.is_me);
+            meeting.speakers.insert(split.from.clone(), voice.clone());
+        }
+        // Its other lines may have gone elsewhere since the frames were read.
+        if !voice.is_me && !transcript.speaker_ids().contains(&split.from) {
+            meeting.speakers.remove(&split.from);
+        }
+        let part = Speaker {
+            is_me: false,
+            ..voice
+        };
+        meeting.speakers.entry(split.id.clone()).or_insert(part);
+    }
     moved
 }
 
@@ -104,13 +134,21 @@ pub fn separate(meeting: &mut Meeting, transcript: &mut Transcript, from: &str) 
 /// the new speaker that shares the most talk time with its old speaker, if
 /// that is at least half of the new speaker's own talk time; each name and
 /// each new speaker once. Returns the names by new speaker id (marked as
-/// typed by the user, `is_me` left to attribution). Automatic names and
-/// names read from the video are not carried: they start over.
+/// typed by the user, `is_me` left to attribution, whose `new_speakers` say
+/// who that is). Automatic names and names read from the video are not
+/// carried: they start over.
+///
+/// A model that doesn't tell voices apart puts everyone but the user under
+/// [`REMOTE`]. That speaker takes a name only when nearly all of that talk
+/// was this one person's before (half a group is not "Anna"), and gives its
+/// own only to somebody who has nearly all of it now ("The client" is not
+/// one of three people).
 pub fn carry_typed_names(
     old: &[Segment],
     old_speakers: &BTreeMap<String, Speaker>,
     participants: &[Participant],
     new: &[Segment],
+    new_speakers: &BTreeMap<String, Speaker>,
 ) -> BTreeMap<String, Speaker> {
     let typed: BTreeMap<&str, &Speaker> = old_speakers
         .iter()
@@ -122,19 +160,34 @@ pub fn carry_typed_names(
     }
     let mut talk: BTreeMap<&str, u64> = BTreeMap::new();
     let mut shared: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+    // Talk of the mixed speaker, in the new transcript or the old, that is
+    // anybody's but the user's in the other one.
+    let (mut mixed_new, mut mixed_old) = (0, 0);
+    let is_user = |speakers: &BTreeMap<String, Speaker>, id: &str| {
+        id == ME || speakers.get(id).is_some_and(|s| s.is_me)
+    };
     for n in new {
         let Some(nid) = n.speaker.as_deref() else {
             continue;
         };
         *talk.entry(nid).or_insert(0) += n.end_ms.saturating_sub(n.start_ms);
         for o in old {
-            let Some(oid) = o.speaker.as_deref().filter(|id| typed.contains_key(id)) else {
+            let Some(oid) = o.speaker.as_deref() else {
                 continue;
             };
             let both = n
                 .end_ms
                 .min(o.end_ms)
                 .saturating_sub(n.start_ms.max(o.start_ms));
+            if nid == REMOTE && !is_user(old_speakers, oid) {
+                mixed_new += both;
+            }
+            if oid == REMOTE && !is_user(new_speakers, nid) {
+                mixed_old += both;
+            }
+            if !typed.contains_key(oid) {
+                continue;
+            }
             if both > 0 {
                 *shared.entry((nid, oid)).or_insert(0) += both;
             }
@@ -146,6 +199,10 @@ pub fn carry_typed_names(
     let mut used: BTreeSet<&str> = BTreeSet::new();
     for ((nid, oid), ms) in pairs {
         if out.contains_key(nid) || used.contains(oid) || ms * 2 < talk[nid] {
+            continue;
+        }
+        let nearly_all = |of: u64| ms * 10 >= of * 9;
+        if nid == REMOTE && !nearly_all(mixed_new) || oid == REMOTE && !nearly_all(mixed_old) {
             continue;
         }
         used.insert(oid);
@@ -168,7 +225,7 @@ pub fn is_pair(pair: &[String; 2], a: &str, b: &str) -> bool {
 
 /// The speaker whose lines `id`'s are now: `id`, or whoever it was merged
 /// into, followed to the end.
-fn holder(meeting: &Meeting, id: &str) -> String {
+pub(crate) fn holder(meeting: &Meeting, id: &str) -> String {
     let mut id = id.to_string();
     // Merges never form a cycle (a merged id has no lines left to give),
     // but stop after as many steps as there are merges all the same.
@@ -222,6 +279,40 @@ mod tests {
                 .insert(id.to_string(), Speaker::new(*name, false));
         }
         m
+    }
+
+    #[test]
+    fn a_split_voice_and_its_parts_can_be_separated() {
+        let lines = |t: &Transcript| {
+            t.segments
+                .iter()
+                .map(|s| s.speaker.clone().unwrap())
+                .collect::<Vec<_>>()
+        };
+        // s3 was merged into s2, the user's, before the video split it: s3's
+        // line and one of its own are somebody else's.
+        let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+        for id in ["s1", "s2", "s3", "s4"] {
+            m.speakers.insert(id.into(), Speaker::new(id, id == "s3"));
+        }
+        let mut t = transcript(&["s1", "s2", "s2", "s3", "s4"]);
+        merge(&mut m, &mut t, Some("s3"), "s2", ChosenBy::User);
+        let part = VoiceSplit {
+            from: "s2".into(),
+            id: "s2-2".into(),
+            lines: vec![2000, 3000],
+            rest: None,
+        };
+        assert_eq!(split(&mut m, &mut t, &part), 2);
+        // Only one of them is the user.
+        assert!(m.speakers["s2"].is_me && !m.speakers["s2-2"].is_me);
+        merge(&mut m, &mut t, Some("s2"), "s1", ChosenBy::Video);
+        merge(&mut m, &mut t, Some("s2-2"), "s4", ChosenBy::Video);
+        assert_eq!(lines(&t), ["s1", "s1", "s4", "s4", "s4"]);
+        assert!(separate(&mut m, &mut t, "s2-2"));
+        assert_eq!(lines(&t), ["s1", "s1", "s2-2", "s2-2", "s4"]);
+        assert!(separate(&mut m, &mut t, "s2"));
+        assert_eq!(lines(&t), ["s1", "s2", "s2-2", "s2-2", "s4"]);
     }
 
     #[test]
@@ -321,7 +412,7 @@ mod tests {
             seg(20, 28, "s1"),
             seg(28, 30, "s4"),
         ];
-        let carried = carry_typed_names(&old, &names, &[], &new);
+        let carried = carry_typed_names(&old, &names, &[], &new, &BTreeMap::new());
         assert_eq!(carried["s2"].name, "Anna");
         assert_eq!(carried["s1"].name, "Bob");
         assert_eq!(carried["s1"].named_by, Some(ChosenBy::User));
@@ -335,7 +426,45 @@ mod tests {
         let names = BTreeMap::from([("s1".to_string(), typed("Anna"))]);
         // s1 now talks 0-30 s: only a third of it is where Anna talked.
         let new = [seg(0, 30, "s1")];
-        assert!(carry_typed_names(&old, &names, &[], &new).is_empty());
+        assert!(carry_typed_names(&old, &names, &[], &new, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn one_persons_name_never_goes_to_a_whole_group() {
+        // Transcribed again by a model that doesn't tell voices apart.
+        let new = [seg(0, 10, "me"), seg(10, 70, REMOTE)];
+        let names = BTreeMap::from([
+            ("s1".to_string(), Speaker::new("Me", true)),
+            ("s2".to_string(), typed("Anna")),
+            ("s3".to_string(), Speaker::new("Speaker 2", false)),
+        ]);
+        // Anna talked most of the time, but not alone.
+        let group = [seg(0, 10, "s1"), seg(10, 50, "s2"), seg(50, 70, "s3")];
+        assert!(carry_typed_names(&group, &names, &[], &new, &BTreeMap::new()).is_empty());
+        // One on one, with a scrap the old transcript took for someone else
+        // and a line it took for the user.
+        let alone = [
+            seg(0, 10, "s1"),
+            seg(10, 55, "s2"),
+            seg(55, 57, "s3"),
+            seg(57, 70, "s1"),
+        ];
+        let carried = carry_typed_names(&alone, &names, &[], &new, &BTreeMap::new());
+        assert_eq!(carried[REMOTE].name, "Anna");
+        // A name the user gave to all of them stays with all of them.
+        let all = BTreeMap::from([(REMOTE.to_string(), typed("The client"))]);
+        let carried = carry_typed_names(&new, &all, &[], &new, &BTreeMap::new());
+        assert_eq!(carried[REMOTE].name, "The client");
+        // Told apart now, none of them is "The client"; one person is.
+        let told = [seg(0, 10, "s1"), seg(10, 50, "s2"), seg(50, 70, "s3")];
+        assert!(carry_typed_names(&new, &all, &[], &told, &BTreeMap::new()).is_empty());
+        // The user, found by the microphone, talks over them now and then.
+        let told = [seg(0, 10, "s1"), seg(10, 68, "s2"), seg(50, 70, "s1")];
+        let me = BTreeMap::from([("s1".to_string(), Speaker::new("Me", true))]);
+        assert_eq!(
+            carry_typed_names(&new, &all, &[], &told, &me)["s2"].name,
+            "The client"
+        );
     }
 
     #[test]

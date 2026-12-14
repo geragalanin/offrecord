@@ -242,7 +242,9 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
                 i as i64,
                 s.start_ms as i64,
                 s.end_ms as i64,
-                speaker_name(&meeting.speakers, s.speaker.as_deref()),
+                s.speaker
+                    .as_deref()
+                    .map(|id| speaker_name(&meeting.speakers, Some(id))),
                 s.text,
             ])?;
         }

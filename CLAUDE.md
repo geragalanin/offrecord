@@ -121,11 +121,12 @@ when it has nothing to say); pushes do not trigger it again, a
   `apps/desktop/src-tauri/Entitlements.plist`, or a notarized build is
   silently refused it; `scripts/sign-dev-app.sh` signs test builds the same
   way. Only release builds (`OFFRECORD_UPDATES=1`) update themselves.
-- **Providers declare capabilities** (diarization, size and length limits)
-  and the pipeline adapts: long audio is cut at pauses into overlapping
-  parts, rejected parts are halved, parts are stitched so a speaker keeps one
-  id (the user matched by the microphone track). No per-provider branches in
-  the pipeline.
+- **Providers declare capabilities** (diarization, times, size and length
+  limits) and the pipeline adapts: long audio is cut at pauses into
+  overlapping parts, rejected parts are halved, parts are stitched so a
+  speaker keeps one id (the user matched by the microphone track); a model
+  that returns text without times gets one line of speech per request
+  (`offrecord_core::speech`). No per-provider branches in the pipeline.
 - **Pure logic apart from I/O, unit-tested:** the detection state machine,
   the mixer, cut planning, stitching, attribution.
 - **Tauri:** commands that touch windows while holding app state are

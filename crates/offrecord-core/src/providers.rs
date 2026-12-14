@@ -73,8 +73,8 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec {
         id: "openai",
         name: "OpenAI",
-        stt_models: &["gpt-4o-transcribe-diarize", "whisper-1"],
-        stt_usd_per_hour: Some(0.36),
+        stt_models: &["gpt-transcribe"],
+        stt_usd_per_hour: Some(0.27),
         llm_models: &["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"],
         llm_api: Some(LlmApi::OpenAiCompatible),
         base_url: "https://api.openai.com/v1",
@@ -86,9 +86,11 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         name: "Anthropic (Claude)",
         stt_models: &[],
         stt_usd_per_hour: None,
+        // Sonnet first: notes and names from the video at half of Opus's
+        // price. Whoever wants Opus chooses it in Settings.
         llm_models: &[
-            "claude-opus-5-5",
             "claude-sonnet-5-5",
+            "claude-opus-5-5",
             "claude-haiku-5-5",
             "claude-fable-5-2",
         ],
@@ -200,6 +202,41 @@ fn endpoint(cfg: &Config, p: &ProviderSpec) -> String {
         .unwrap_or_else(|| p.base_url.to_string())
 }
 
+/// Transcription models their service shut down or is about to (OpenAI's on
+/// 2027-02-26). Servers of the user's own go on running models by the same
+/// names, so this is about the service's own address only.
+fn is_retired_stt(provider: &str, model: &str) -> bool {
+    provider == "openai"
+        && (model == "whisper-1" || (model.starts_with("gpt-4o-") && model.contains("transcribe")))
+}
+
+/// Whether an address is the provider's own service (OpenAI also has regional
+/// ones, such as `eu.api.openai.com`) and not a server of the user's.
+fn is_own_service(p: &ProviderSpec, address: &str) -> bool {
+    let host = |url: &str| {
+        let url = reqwest::Url::parse(url).ok()?;
+        url.host_str().map(str::to_string)
+    };
+    match (host(address), host(p.base_url)) {
+        (Some(host), Some(own)) => host == own || host.ends_with(&format!(".{own}")),
+        _ => false,
+    }
+}
+
+/// Forgets a retired transcription model the user once chose, so Settings
+/// shows the model that is really used. Returns whether the config changed.
+pub fn forget_retired_models(cfg: &mut Config) -> bool {
+    let t = &cfg.transcription;
+    let retired = t.provider.as_deref().and_then(spec).is_some_and(|p| {
+        let url = t.base_url.clone().unwrap_or_else(|| endpoint(cfg, p));
+        t.model.as_deref().is_some_and(|m| is_retired_stt(p.id, m)) && is_own_service(p, &url)
+    });
+    if retired {
+        cfg.transcription.model = None;
+    }
+    retired
+}
+
 fn usable(p: &ProviderSpec, has_key: &dyn Fn(&str) -> bool) -> bool {
     !p.needs_key || has_key(p.id)
 }
@@ -219,13 +256,16 @@ pub fn stt_candidates(
         if !usable(p, has_key) {
             return Err(ResolveError::MissingKey(p.name.into()));
         }
+        let base_url = t.base_url.clone().unwrap_or_else(|| endpoint(cfg, p));
+        let model = t
+            .model
+            .clone()
+            .filter(|m| !is_retired_stt(p.id, m) || !is_own_service(p, &base_url))
+            .unwrap_or_else(|| p.stt_default().unwrap_or_default().to_string());
         out.push(Resolved {
             provider: p,
-            model: t
-                .model
-                .clone()
-                .unwrap_or_else(|| p.stt_default().unwrap_or_default().to_string()),
-            base_url: t.base_url.clone().unwrap_or_else(|| endpoint(cfg, p)),
+            model,
+            base_url,
         });
     }
     for p in STT_ORDER.iter().filter_map(|id| spec(id)) {
@@ -342,6 +382,11 @@ mod tests {
         let cfg = Config::default();
         let has = keys(&["anthropic"]);
         assert_eq!(resolve_stt(&cfg, &has), Err(ResolveError::NoSttProvider));
+        assert_eq!(resolve_llm(&cfg, &has).unwrap().model, "claude-sonnet-5-5");
+        // Opus is a choice.
+        let mut cfg = cfg;
+        cfg.summary.provider = Some("anthropic".into());
+        cfg.summary.model = Some("claude-opus-5-5".into());
         assert_eq!(resolve_llm(&cfg, &has).unwrap().model, "claude-opus-5-5");
     }
 
@@ -379,7 +424,7 @@ mod tests {
         let llm = llm_candidates(&cfg, &has).unwrap();
         assert_eq!(ids(&llm), ["xai", "anthropic", "openai"]);
         assert_eq!(llm[0].model, "grok-custom");
-        assert_eq!(llm[1].model, "claude-opus-5-5");
+        assert_eq!(llm[1].model, "claude-sonnet-5-5");
 
         cfg.summary.fallback = false;
         assert_eq!(ids(&llm_candidates(&cfg, &has).unwrap()), ["xai"]);
@@ -406,6 +451,62 @@ mod tests {
         ));
         cfg.summary.model = Some("qwen3".into());
         assert_eq!(resolve_llm(&cfg, &has).unwrap().provider.id, "lmstudio");
+    }
+
+    #[test]
+    fn retired_transcription_models_give_way_to_the_default() {
+        let has = keys(&["openai"]);
+        let chosen = |model: &str| {
+            let mut cfg = Config::default();
+            cfg.transcription.provider = Some("openai".into());
+            cfg.transcription.model = Some(model.into());
+            cfg
+        };
+        for old in [
+            "whisper-1",
+            "gpt-4o-transcribe-diarize",
+            "gpt-4o-transcribe",
+            "gpt-4o-mini-transcribe-2025-12-15",
+        ] {
+            let mut cfg = chosen(old);
+            assert_eq!(resolve_stt(&cfg, &has).unwrap().model, "gpt-transcribe");
+            assert!(forget_retired_models(&mut cfg), "{old}");
+            assert_eq!(cfg.transcription.model, None);
+            assert_eq!(cfg.transcription.provider.as_deref(), Some("openai"));
+            assert!(!forget_retired_models(&mut cfg));
+        }
+
+        // A model typed in that is not retired stays.
+        let mut cfg = chosen("gpt-transcribe-2");
+        assert_eq!(resolve_stt(&cfg, &has).unwrap().model, "gpt-transcribe-2");
+        assert!(!forget_retired_models(&mut cfg));
+
+        // So does one a server of the user's own runs, however it is set.
+        let mut cfg = chosen("whisper-1");
+        cfg.transcription.base_url = Some("http://127.0.0.1:8000/v1".into());
+        assert_eq!(resolve_stt(&cfg, &has).unwrap().model, "whisper-1");
+        assert!(!forget_retired_models(&mut cfg));
+        let mut cfg = chosen("whisper-1");
+        cfg.endpoints
+            .insert("openai".into(), "http://127.0.0.1:8000/v1".into());
+        assert_eq!(resolve_stt(&cfg, &has).unwrap().model, "whisper-1");
+        assert!(!forget_retired_models(&mut cfg));
+        // OpenAI's own addresses written out are still OpenAI.
+        for own in [
+            "https://api.openai.com/v1/",
+            "https://API.openai.com/v1",
+            "https://eu.api.openai.com/v1",
+        ] {
+            let mut cfg = cfg.clone();
+            cfg.endpoints.insert("openai".into(), own.into());
+            assert_eq!(resolve_stt(&cfg, &has).unwrap().model, "gpt-transcribe");
+            assert!(forget_retired_models(&mut cfg), "{own}");
+        }
+        cfg.endpoints.insert(
+            "openai".into(),
+            "https://api.openai.com.example.org/v1".into(),
+        );
+        assert!(!forget_retired_models(&mut cfg));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::{Mutex, RwLock};
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::index::{self, Connection};
-use offrecord_core::paths;
+use offrecord_core::{paths, providers};
 use tokio::sync::mpsc;
 
 use crate::jobs::Job;
@@ -33,7 +33,12 @@ impl AppState {
         jobs: mpsc::UnboundedSender<Job>,
         extension_dir: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
-        let config = Config::load()?;
+        let mut config = Config::load()?;
+        if providers::forget_retired_models(&mut config)
+            && let Err(e) = config.save()
+        {
+            tracing::warn!("could not save the config without a retired model: {e}");
+        }
         let ffmpeg = match Ffmpeg::locate() {
             Ok(f) => Some(f),
             Err(e) => {

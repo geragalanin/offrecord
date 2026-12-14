@@ -44,12 +44,16 @@ export interface ProviderView {
   stt_models: string[];
   llm_models: string[];
   stt_usd_per_hour: number | null;
+  /** Its transcription model tells voices apart. */
+  labels_speakers: boolean;
 }
 
 export interface ChainItem {
   provider: string;
   name: string;
   model: string;
+  /** The model tells voices apart (transcription only). */
+  labels_speakers: boolean;
 }
 
 export interface Template {
@@ -280,20 +284,50 @@ export type NameChange =
   | { kind: "merge"; from: string; into: string; frames: ReviewFrame[] }
   | { kind: "me"; speaker: string; name?: string; frames: ReviewFrame[] };
 
+/** Lines of one speaker that are another person's. */
+export interface VoiceSplit {
+  from: string;
+  /** The speaker those lines get once a change for it is kept. */
+  id: string;
+  /** When they start. */
+  lines: number[];
+  /**
+   * What the voice is called from then on, if not as before: it keeps lines
+   * that may be anybody's, and its name was read for all of it.
+   */
+  rest?: string;
+}
+
+/** A speaker the video did not settle. */
+export interface UnclearVoice {
+  speaker: string;
+  /**
+   * Too little talk for a frame, nobody to read in the frames, somebody in the
+   * user's room, or lines left of several people that may be anybody's.
+   */
+  why: "short" | "unread" | "room" | "unsure";
+  frames: ReviewFrame[];
+}
+
 export interface NamesReview {
   info: ProviderInfo;
   frames_read: number;
   changes: NameChange[];
+  splits?: VoiceSplit[];
+  unclear?: UnclearVoice[];
   participants?: { name: string; id?: string; is_self?: boolean }[];
 }
 
-/** What the user keeps from a review. */
+/** What the user decided in a review, as it ends: nobody is merged into a speaker who is merged too. */
 export interface NamesChoice {
-  /** Merges to make, by the speaker whose lines move; the rest stay apart. */
-  merges: string[];
-  /** Names to give, as read or corrected. */
+  /** Parts of voices to split off. */
+  splits: string[];
+  /** Speakers who are somebody else in the list, each with who that is. */
+  merges: Record<string, string>;
+  /** Names to give, as read or typed. */
   names: Record<string, string>;
-  me: boolean;
+  /** The speaker who is the user. */
+  me?: string;
 }
 
 export interface Segment {
@@ -340,6 +374,8 @@ export interface MeetingDetail {
   naming_queued: boolean;
   estimated_cost_usd: number | null;
   stt_provider: string | null;
+  /** The model that made the transcript tells voices apart. */
+  labels_speakers: boolean | null;
 }
 
 export interface SearchHit {

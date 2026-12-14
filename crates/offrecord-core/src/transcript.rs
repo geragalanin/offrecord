@@ -102,6 +102,20 @@ impl Transcript {
         moved
     }
 
+    /// Gives the lines of `from` that start at `starts` a speaker of their
+    /// own. Returns how many lines moved.
+    pub fn split_speaker(&mut self, from: &str, starts: &[u64], id: &str) -> usize {
+        let mut moved = 0;
+        for s in &mut self.segments {
+            if s.speaker.as_deref() == Some(from) && starts.contains(&s.start_ms) {
+                s.speaker = Some(id.to_string());
+                s.original_speaker = None;
+                moved += 1;
+            }
+        }
+        moved
+    }
+
     /// Speaker ids in order of first appearance.
     pub fn speaker_ids(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -229,7 +243,7 @@ pub fn speaker_name(speakers: &BTreeMap<String, Speaker>, id: Option<&str>) -> S
 }
 
 /// Renders `transcript.md`; consecutive segments of the same speaker merge
-/// into one paragraph block.
+/// into one paragraph block, lines without a speaker stand alone.
 pub fn render_markdown(meeting: &Meeting, transcript: &Transcript) -> String {
     let mut md = String::new();
     let _ = writeln!(md, "# {}", meeting.title);
@@ -243,16 +257,24 @@ pub fn render_markdown(meeting: &Meeting, transcript: &Transcript) -> String {
     let mut last_speaker: Option<&str> = None;
     for seg in &transcript.segments {
         let speaker = seg.speaker.as_deref();
-        if last_speaker != Some(speaker.unwrap_or("")) || last_speaker.is_none() {
-            let _ = write!(
-                md,
-                "\n**{}** [{}]\n",
-                speaker_name(&meeting.speakers, speaker),
-                format_timestamp(seg.start_ms)
-            );
-            last_speaker = Some(speaker.unwrap_or(""));
+        match speaker {
+            // Nobody to name: every line keeps its time instead.
+            None => {
+                let _ = writeln!(md, "\n[{}] {}", format_timestamp(seg.start_ms), seg.text);
+            }
+            Some(_) => {
+                if last_speaker != speaker {
+                    let _ = write!(
+                        md,
+                        "\n**{}** [{}]\n",
+                        speaker_name(&meeting.speakers, speaker),
+                        format_timestamp(seg.start_ms)
+                    );
+                }
+                let _ = writeln!(md, "{}", seg.text);
+            }
         }
-        let _ = writeln!(md, "{}", seg.text);
+        last_speaker = speaker;
     }
     md
 }
@@ -327,6 +349,27 @@ mod tests {
         assert_eq!(segs[0].end_ms, 700);
         assert_eq!(segs[1].speaker.as_deref(), Some("s2"));
         assert_eq!(segs[2].start_ms, 5000);
+    }
+
+    #[test]
+    fn lines_without_a_speaker_keep_their_times() {
+        let line = |start_ms, text: &str| Segment {
+            start_ms,
+            end_ms: start_ms + 1000,
+            speaker: None,
+            original_speaker: None,
+            text: text.into(),
+            words: vec![],
+        };
+        let t = Transcript {
+            schema_version: SCHEMA_VERSION,
+            language: None,
+            provider: "openai".into(),
+            model: "gpt-transcribe".into(),
+            segments: vec![line(1_000, "One."), line(65_000, "Two.")],
+        };
+        let md = render_markdown(&Meeting::new("Import", Source::Imported, Utc::now()), &t);
+        assert!(md.ends_with("\n[00:01] One.\n\n[01:05] Two.\n"), "{md}");
     }
 
     #[test]

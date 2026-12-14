@@ -402,6 +402,16 @@ export interface StorageView {
   running: boolean;
 }
 
+/** Payload of the `import-progress` event; `null` when an import is over. */
+export interface ImportProgress {
+  file: string;
+  /** Counted from 1. */
+  number: number;
+  total: number;
+  /** The file is made playable first, which can take minutes. */
+  converting: boolean;
+}
+
 /** Payload of the `audio-only-progress` event. */
 export interface AudioOnlyProgress {
   done: number;

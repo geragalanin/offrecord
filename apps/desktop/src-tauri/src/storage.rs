@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
+use offrecord_core::import;
 use offrecord_core::storage::{self, Estimate, LibraryUsage, VideoMeeting};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -236,13 +237,18 @@ pub fn set_auto_audio_only(app: AppHandle, days: Option<u32>, run_now: bool) -> 
     }
 }
 
-/// Applies the automatic rule a little after launch and then a few times a day.
+/// Applies the automatic rule and deletes unfinished imports a little after
+/// launch and then a few times a day.
 pub fn spawn_auto(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(AUTO_FIRST_AFTER).await;
         let mut tick = tokio::time::interval(AUTO_EVERY);
         loop {
             tick.tick().await;
+            if let Some(library) = app.state::<AppState>().library() {
+                let _ =
+                    tauri::async_runtime::spawn_blocking(move || import::clean_up(&library)).await;
+            }
             let Some(days) = app.state::<AppState>().config().auto_audio_only_days else {
                 continue;
             };

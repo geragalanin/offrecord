@@ -4,6 +4,7 @@ mod applications;
 mod calls;
 mod claude_extension;
 mod commands;
+mod imports;
 mod jobs;
 mod media;
 mod pending;
@@ -216,7 +217,7 @@ pub fn run() {
             commands::transcribe,
             commands::skip_transcription,
             commands::summarize,
-            commands::import_files,
+            imports::import_files,
             commands::search,
             commands::export_transcript,
             commands::retry_failed_recordings,

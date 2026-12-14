@@ -1,7 +1,7 @@
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect } from "react";
-import { api } from "./api";
+import { useEffect, useState } from "react";
+import { api, type ImportProgress } from "./api";
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false, retry: false } },
@@ -37,6 +37,20 @@ export function useSearch(query: string) {
     enabled: q.length > 0,
     placeholderData: (prev) => prev,
   });
+}
+
+/** The file being imported right now, however the import was started. */
+export function useImportProgress(): ImportProgress | null {
+  const [progress, setProgress] = useState<ImportProgress | null>(null);
+  useEffect(() => {
+    const unlisten = listen<ImportProgress | null>("import-progress", (e) =>
+      setProgress(e.payload),
+    );
+    return () => {
+      void unlisten.then((f) => f());
+    };
+  }, []);
+  return progress;
 }
 
 /** Refreshes data whenever the backend reports a library change. */

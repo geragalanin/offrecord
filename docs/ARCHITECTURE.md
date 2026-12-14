@@ -491,8 +491,10 @@ and sends it one line per request; the line's time is the text's time.
 - **Requests.** An hour's call is several hundred lines, 16 in flight
   (`PARALLEL_LINES`). One that fails for a moment (a rate limit, an outage, a
   dropped connection, no answer in a minute) is sent again up to three times.
-  A line that still fails shows as "[not transcribed]" at its time, as long as
-  that is one line in fifty or fewer (one in all from ten lines on); more, a
+  Those that still fail are asked for once more at the end: a service away for
+  twenty seconds loses all the lines under way, a gap in one place of the
+  call. What fails then too shows as "[not transcribed]" at its time, as long
+  as that is one line in fifty or fewer (one in all from ten lines on); more, a
   spent quota or a bad key fail the attempt and stop the rest at once. Only
   the speech is paid for, each line rounded up to a second by OpenAI, and
   counted as it bills (`usage.seconds`). The raw file keeps which line each

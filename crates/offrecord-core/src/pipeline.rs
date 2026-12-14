@@ -252,6 +252,7 @@ async fn transcribe_part(
         Err(e)
             if e.is_too_long()
                 && halvings < MAX_HALVINGS
+                && !stop.load(Ordering::Relaxed)
                 && range.end_ms.saturating_sub(range.start_ms) >= 120_000 =>
         {
             tracing::warn!("the provider turned down a part, halving it: {e}");
@@ -301,6 +302,9 @@ fn billed_ms(raw: &serde_json::Value) -> Option<u64> {
 /// Transcribes lines of speech one request each, for models that return
 /// text without times: the line's own time is the time of its text. Long
 /// lines go first; the languages heard in them are hints for the short ones.
+/// Lines that got no answer are asked for once more at the end: a service
+/// that was away for a moment loses all the lines under way then, a gap in
+/// one place of the call.
 async fn transcribe_lines(
     stt: &Transcriber,
     req: &SttRequest,
@@ -329,7 +333,10 @@ async fn transcribe_lines(
     // Every line names its own language: the one spoken longest is the
     // meeting's.
     let mut languages: BTreeMap<String, u64> = BTreeMap::new();
-    for round in [first, rest] {
+    for round in [Some(first), Some(rest), None] {
+        let again = round.is_none();
+        let missing = || (0..queue.len()).filter(|i| answers[*i].is_none());
+        let round = round.unwrap_or_else(|| missing().collect());
         let req = SttRequest {
             expected: expected_languages(&languages),
             ..req.clone()
@@ -342,7 +349,7 @@ async fn transcribe_lines(
                     Ok(answer) => Ok((i, Some(answer))),
                     Err(PipelineError::Stt(e))
                         if !e.stops_everything()
-                            && lost.fetch_add(1, Ordering::Relaxed) < allowed =>
+                            && (again || lost.fetch_add(1, Ordering::Relaxed) < allowed) =>
                     {
                         tracing::warn!(at_ms = line.start_ms, "a line is missing: {e}");
                         Ok((i, None))

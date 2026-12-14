@@ -551,7 +551,7 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
       </div>
       <Field
         label="Provider"
-        hint="Auto picks xAI, then OpenAI, then OpenRouter, from the keys you added. For long calls with several speakers OpenRouter is the fastest; OpenAI takes about a third of the call's length."
+        hint="Auto picks OpenRouter (ElevenLabs Scribe v2), then xAI, then OpenAI, from the keys you added. OpenAI is the slowest: it takes about a third of the call's length."
       >
         <Select
           ariaLabel="Transcription provider"

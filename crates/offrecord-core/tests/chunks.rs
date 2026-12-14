@@ -144,6 +144,9 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
     );
 }
 
+/// How long the mocked provider takes to answer.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// Notes when each request arrives, then answers after a delay.
 struct Arrivals(std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>);
 
@@ -151,7 +154,7 @@ impl wiremock::Respond for Arrivals {
     fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
         self.0.lock().unwrap().push(std::time::Instant::now());
         ResponseTemplate::new(200)
-            .set_delay(std::time::Duration::from_secs(4))
+            .set_delay(ANSWER)
             .set_body_json(json!({
                 "segments": [{"speaker": "A", "start": 1.0, "end": 3.0, "text": "Hello."}]
             }))
@@ -195,7 +198,8 @@ async fn parts_are_sent_at_the_same_time() {
 
     let times = arrivals.lock().unwrap().clone();
     assert_eq!(times.len(), 2);
-    // Sent one after the other, the second would come 4 s (one answer) later.
+    // Sent one after the other, the second would come only after the first
+    // answer. Encoding a part alone takes seconds on a slow CI machine.
     let gap = times[1].duration_since(times[0]);
-    assert!(gap.as_secs_f64() < 2.0, "parts sent {gap:?} apart");
+    assert!(gap < ANSWER, "parts sent {gap:?} apart");
 }

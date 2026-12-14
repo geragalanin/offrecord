@@ -23,7 +23,8 @@ pub enum Theme {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TranscriptionConfig {
-    /// Provider id (`xai`, `openai`); `None` picks the first one with a key.
+    /// Provider id (`openrouter`, `xai`, `openai`); `None` picks the first one
+    /// with a key.
     pub provider: Option<String>,
     /// Model override; `None` uses the provider default.
     pub model: Option<String>,

@@ -421,6 +421,12 @@ the largest upload and the longest audio per request.
   can be split; imported files, and recordings without the microphone, go to
   such providers as one file and come back without speakers.
 
+The first transcription asks for the language picked for the recording, or the
+one in Settings. After it the meeting holds the language the provider heard,
+which is only shown: transcribing again asks for the one in Settings. What was
+heard can be wrong, and providers write it in ways others may not accept
+(Scribe answers `eng` where `en` is asked for).
+
 Attribution compares microphone and remote loudness per segment to find the
 user (named as on the call page, else "Me"; further voices heard mostly on the
 microphone are "Room 2", "Room 3"…). Remote voices take the other
@@ -713,14 +719,38 @@ each step Offrecord builds an ordered list of candidates
 (`offrecord_core::providers`):
 
 - **Auto**: the best provider the user has a key for, then the rest
-  (transcription: xAI, OpenAI, OpenRouter; notes: Anthropic, OpenAI, xAI,
+  (transcription: OpenRouter, xAI, OpenAI; notes: Anthropic, OpenAI, xAI,
   Gemini, OpenRouter).
 - **Explicit** provider and model: tried first; every other provider with a
-  key follows, with its default model, unless the user turned fallback off
-  (it is on by default).
+  key follows, with its default model.
+- **Fallback off** (it is on by default): only the first of the list is used,
+  also under Auto, so the recording goes to one company and no other.
 - Local servers (Ollama, LM Studio) are used only when chosen. With fallback
   on, a local server that fails hands the transcript to the cloud providers
   that have keys.
+
+Where the transcription order comes from: [Artificial
+Analysis](https://artificialanalysis.ai/speech-to-text/non-streaming), an
+independent benchmark, as of December 2026 (lower is better; the speaker tests
+are short English conversations of 2 to 8 people):
+
+| Default model | Wrong words | Words not under their speaker (WDER) | Both together (cpWER) |
+| --- | --- | --- | --- |
+| OpenRouter: ElevenLabs Scribe v2 | 2.2% | 11.5% | 8.4% |
+| xAI: Grok Voice Transcribe 2.0 | 2.3% | 12.2% | 19.5% |
+| OpenAI: GPT-4o Transcribe Diarize | 4.0% (GPT-4o Transcribe) | 10.5% | 11.6% |
+
+OpenRouter comes first because Scribe v2 has the fewest errors when words and
+speakers are counted together, which is what a meeting transcript needs. Its
+lead over OpenAI there is within the margin of error, and so are the three
+models' results for speakers alone. xAI comes before OpenAI although it makes
+more errors with words and speakers together: OpenAI is the slowest and the
+most expensive of the three, and its model shuts down on 2027-02-26.
+
+The order has a price. The audio passes through one more company, and parts of
+10 minutes at most give a long call more seams, where someone who is silent
+may come out as two speakers (see [Long recordings](#long-recordings)). xAI
+costs about half as much as Scribe and can be chosen in Settings.
 
 OpenRouter transcribes through its `/audio/transcriptions` endpoint with a
 JSON body (base64 audio, `diarize`, and the provider's own option under
@@ -733,9 +763,16 @@ through OpenRouter, and NVIDIA Nemotron diarizes on only one of its
 endpoints, so neither is offered; any other model id can still be typed in,
 and is then used without speaker labels (split tracks for recordings).
 
-A candidate that fails with a key, balance, quota, outage, refusal or
-malformed-answer error hands over to the next one. The provider that did the
-work and the failed attempts are recorded in `meeting.json`.
+A transcription provider that is busy or down for a moment (HTTP 429, 500, 502,
+503, 529) is asked twice more, after the time it names in `Retry-After`, since
+one failed part discards a long recording's other parts. Any error left after
+that stops the remaining parts and hands over to the next candidate, "bad
+request" included: what one provider turns down (a language, an option, a size)
+another may take. For notes, a key, balance, quota, outage, refusal or
+malformed-answer error hands over. OpenRouter can also put an error inside a
+200 answer; it counts as a failure, not as a recording without speech. The
+provider that did the work and the failed attempts are recorded in
+`meeting.json`.
 
 ## Notes (summaries)
 

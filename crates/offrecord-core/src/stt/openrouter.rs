@@ -21,7 +21,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::json;
 
-use super::{SpeakerIds, SttError, SttRequest, SttResult, error_message, secs_to_ms};
+use super::{SpeakerIds, SttError, SttRequest, SttResult, answer_body, error_message, secs_to_ms};
 use crate::transcript::{Segment, SpeakerWord, segments_from_words};
 
 /// Models that label speakers, each with the option its provider reads
@@ -143,16 +143,7 @@ impl Client {
             .json(&body)
             .send()
             .await?;
-        let status = resp.status();
-        let body = resp.text().await?;
-        if !status.is_success() {
-            return Err(SttError::Api {
-                provider: "openrouter",
-                status: status.as_u16(),
-                message: error_message(&body),
-            });
-        }
-        parse(&body)
+        parse(&answer_body("openrouter", resp).await?)
     }
 }
 
@@ -162,6 +153,17 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
         message: e.to_string(),
     };
     let raw: serde_json::Value = serde_json::from_str(body).map_err(parse_error)?;
+    // OpenRouter can report an upstream failure inside a 200 answer. Without
+    // this check it would read as a recording without speech.
+    if let Some(error) = raw.get("error").filter(|e| !e.is_null()) {
+        let code = error.get("code").and_then(|c| c.as_u64());
+        return Err(SttError::Api {
+            provider: "openrouter",
+            status: code.and_then(|c| u16::try_from(c).ok()).unwrap_or(502),
+            message: error_message(body),
+            retry_after: None,
+        });
+    }
     let resp: Response = serde_json::from_value(raw.clone()).map_err(parse_error)?;
     let mut ids = SpeakerIds::new();
 
@@ -280,6 +282,22 @@ mod tests {
 
         let r = parse(r#"{"text": "Just text.", "duration": 4.0}"#).unwrap();
         assert_eq!(r.segments[0].end_ms, 4_000);
+    }
+
+    #[test]
+    fn an_error_inside_a_200_answer_is_an_error() {
+        let err =
+            parse(r#"{"error": {"code": 503, "message": "Provider overloaded"}}"#).unwrap_err();
+        assert!(matches!(err, SttError::Api { status: 503, .. }), "{err}");
+        assert!(err.to_string().contains("Provider overloaded"), "{err}");
+        assert!(parse(r#"{"error": "no luck"}"#).is_err());
+        // Silence is a valid answer.
+        assert!(
+            parse(r#"{"text": "", "error": null}"#)
+                .unwrap()
+                .segments
+                .is_empty()
+        );
     }
 
     #[tokio::test]

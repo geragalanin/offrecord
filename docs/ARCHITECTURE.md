@@ -596,15 +596,16 @@ through OpenRouter, and NVIDIA Nemotron diarizes on only one of its
 endpoints, so neither is offered; any other model id can still be typed in,
 and is then used without speaker labels (split tracks for recordings).
 
-A transcription provider that is busy or down for a moment (HTTP 429, 500,
-502, 503, 529) is asked twice more, after the time it names in `Retry-After`,
-since one failed part discards a long recording's other parts. Any error left
-after that stops the remaining parts and hands over to the next candidate, "bad request" included: what one provider turns down
-(a language, an option, a size) another may take. For notes, a key, balance,
-quota, outage, refusal or malformed-answer error hands over. OpenRouter can
-also put an error inside a 200 answer; it counts as a failure, not as a
-recording without speech. The provider that did the work and the failed
-attempts are recorded in `meeting.json`.
+A transcription provider that is busy or down for a moment (HTTP 429, 500, 502,
+503, 529) is asked twice more, after the time it names in `Retry-After`, since
+one failed part discards a long recording's other parts. Any error left after
+that stops the remaining parts and hands over to the next candidate, "bad
+request" included: what one provider turns down (a language, an option, a size)
+another may take. For notes, a key, balance, quota, outage, refusal or
+malformed-answer error hands over. OpenRouter can also put an error inside a
+200 answer; it counts as a failure, not as a recording without speech. The
+provider that did the work and the failed attempts are recorded in
+`meeting.json`.
 
 ## Notes (summaries)
 

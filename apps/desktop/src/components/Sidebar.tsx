@@ -5,6 +5,7 @@ import {
   Download,
   FileUp,
   Library,
+  ScanFace,
   Settings,
   Video,
 } from "lucide-react";
@@ -121,6 +122,32 @@ function UpdateCard({ recording }: { recording: boolean }) {
   );
 }
 
+/**
+ * Names read from the video in the background wait for the user: this card
+ * says so from any page and opens the newest meeting's review.
+ */
+function NamesToReview({ meetings, router }: { meetings: MeetingCard[]; router: Router }) {
+  const waiting = meetings.filter((m) => m.speakers === "review");
+  const first = waiting[0];
+  if (!first) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => router.go({ view: "meeting", id: first.id, review: Date.now() })}
+      className="mx-3 mb-3 rounded-lg border border-border px-3 py-2 text-left text-[12px] hover:bg-subtle"
+    >
+      <span className="flex items-center gap-2">
+        <ScanFace className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+        <span className="min-w-0 flex-1 truncate font-medium">Names to review</span>
+        {waiting.length > 1 ? (
+          <span className="tabular text-fg-subtle">{waiting.length}</span>
+        ) : null}
+      </span>
+      <span className="mt-0.5 block truncate text-fg-muted">{first.title}</span>
+    </button>
+  );
+}
+
 export function Sidebar({
   router,
   meetings,
@@ -169,6 +196,8 @@ export function Sidebar({
       </nav>
 
       <div className="flex-1" />
+
+      <NamesToReview meetings={meetings} router={router} />
 
       <UpdateCard recording={recording != null} />
 

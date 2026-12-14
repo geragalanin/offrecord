@@ -6,8 +6,10 @@ use std::process::Command;
 use chrono::Utc;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
-use offrecord_core::meeting::{ChosenBy, Media, MediaKind, Meeting, Source, StageStatus};
-use offrecord_core::naming::{RAW_FILE, name_speakers, wants_names};
+use offrecord_core::meeting::{
+    ChosenBy, Media, MediaKind, Meeting, NameChange, Source, StageStatus,
+};
+use offrecord_core::naming::{Choice, Mode, RAW_FILE, apply_review, name_speakers, wants_names};
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::secrets;
 use offrecord_core::transcript::{SCHEMA_VERSION, Segment, Transcript};
@@ -131,7 +133,7 @@ async fn speakers_are_named_and_joined_from_the_video() {
     video_meeting(&ff, &dir);
 
     assert!(wants_names(&dir, &Meeting::load(&dir).unwrap()));
-    let (result, records) = name_speakers(&dir, &cfg, &ff).await;
+    let (result, records) = name_speakers(&dir, &cfg, &ff, &Mode::Apply).await;
     let outcome = result.unwrap();
     assert!(
         !wants_names(&dir, &Meeting::load(&dir).unwrap()),
@@ -219,7 +221,7 @@ async fn a_meeting_without_video_is_refused() {
     Meeting::new("Phone call", Source::Imported, Utc::now())
         .save(&dir)
         .unwrap();
-    let (result, records) = name_speakers(&dir, &Config::default(), &ff).await;
+    let (result, records) = name_speakers(&dir, &Config::default(), &ff, &Mode::Apply).await;
     assert!(result.unwrap_err().to_string().contains("no video"));
     assert!(records.is_empty());
     let m = Meeting::load(&dir).unwrap();
@@ -281,4 +283,98 @@ async fn transcribing_again_forgets_what_the_video_said() {
     let t = Transcript::load(&dir).unwrap();
     assert_eq!(t.speaker_ids(), ["s1", "s2", "s3"]);
     assert!(t.segments.iter().all(|s| s.original_speaker.is_none()));
+}
+
+#[tokio::test]
+async fn an_existing_meeting_gets_a_review_and_only_what_the_user_picks_changes() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let openai = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(answer(json!([
+            {"frame": 1, "speaker": "Anna Petrova", "is_self": false, "names": ["Anna Petrova", "Boris Ivanov"]},
+            {"frame": 2, "speaker": "Boris Ivanov", "is_self": false, "names": ["Anna Petrova", "Boris Ivanov"]},
+            {"frame": 3, "speaker": "Anna Petrova", "is_self": false, "names": ["Anna Petrova"]}
+        ])))
+        .expect(1)
+        .mount(&openai)
+        .await;
+    let mut cfg = Config::default();
+    cfg.summary.provider = Some("openai".into());
+    cfg.summary.fallback = false;
+    cfg.endpoints.insert("openai".into(), openai.uri());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    video_meeting(&ff, &dir);
+    let frames_dir = tmp.path().join("review-frames");
+    let before = Transcript::load(&dir).unwrap();
+
+    let mode = Mode::Review {
+        frames_dir: frames_dir.clone(),
+    };
+    let (result, records) = name_speakers(&dir, &cfg, &ff, &mode).await;
+    let outcome = result.unwrap();
+    assert_eq!((outcome.frames, outcome.review), (3, 3));
+    assert_eq!((outcome.named, outcome.merged), (0, 0));
+    assert_eq!(records.len(), 1, "the reading is paid for either way");
+
+    // Nothing changed yet: the suggestions wait, with their frames.
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.speakers["s1"].name, "Speaker 1");
+    assert!(m.merges.is_empty());
+    assert_eq!(Transcript::load(&dir).unwrap(), before);
+    assert_eq!(m.stages.speakers.status, StageStatus::Done);
+    assert!(m.naming.is_none(), "set when the user applies the names");
+    let review = m.names_review.clone().unwrap();
+    assert_eq!(review.frames_read, 3);
+    let kinds: Vec<String> = review
+        .changes
+        .iter()
+        .map(|c| match c {
+            NameChange::Rename { speaker, name, .. } => format!("{speaker}={name}"),
+            NameChange::Merge { from, into, .. } => format!("{from}>{into}"),
+            NameChange::Me { speaker, .. } => format!("me={speaker}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["s1=Anna Petrova", "s2=Boris Ivanov", "s3>s1"]);
+    for change in &review.changes {
+        let (NameChange::Rename { frames, .. }
+        | NameChange::Merge { frames, .. }
+        | NameChange::Me { frames, .. }) = change;
+        assert_eq!(frames.len(), 1);
+        assert!(frames_dir.join(&frames[0].file).is_file());
+    }
+    let names: Vec<&str> = review
+        .participants
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["Anna Petrova", "Boris Ivanov"]);
+
+    // The user takes Anna's name, corrects Boris's and says the third voice
+    // is someone else.
+    let (mut m, mut t) = (m, before);
+    let choice = Choice {
+        merges: vec![],
+        names: [
+            ("s1".to_string(), "Anna Petrova".to_string()),
+            ("s2".to_string(), "Boris I.".to_string()),
+        ]
+        .into(),
+        me: false,
+    };
+    assert_eq!(apply_review(&mut m, &mut t, &choice), Some((2, 0)));
+    assert_eq!(m.speakers["s1"].named_by, Some(ChosenBy::Video));
+    assert_eq!(m.speakers["s2"].name, "Boris I.");
+    assert_eq!(m.speakers["s2"].named_by, Some(ChosenBy::User));
+    assert_eq!(t.speaker_ids(), ["s1", "s2", "s3"]);
+    assert_eq!(m.kept_apart, [["s3".to_string(), "s1".to_string()]]);
+    assert!(m.names_review.is_none() && m.naming.is_some());
+    assert_eq!(m.participants.len(), 2);
+    assert_eq!(apply_review(&mut m, &mut t, &choice), None, "applied once");
 }

@@ -444,6 +444,9 @@ async fn run_transcription(
         .retain(|_, s| s.named_by != Some(ChosenBy::Video));
     latest.merges.clear();
     latest.kept_apart.clear();
+    if latest.names_review.take().is_some() {
+        let _ = std::fs::remove_dir_all(crate::naming::review_frames_dir(&latest.id));
+    }
     latest.stages.speakers = Stage::default();
     latest.naming = None;
     for (id, speaker) in speakers {

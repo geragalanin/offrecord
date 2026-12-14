@@ -172,6 +172,60 @@ pub struct SpeakerMerge {
     pub at: DateTime<Utc>,
 }
 
+/// Names read from the video of a meeting that already had speakers,
+/// waiting for the user: nothing changes until they apply them (see
+/// [`crate::naming::apply_review`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamesReview {
+    /// Who read the frames, and when.
+    pub info: ProviderInfo,
+    /// How many frames the model looked at.
+    pub frames_read: usize,
+    pub changes: Vec<NameChange>,
+    /// Participants seen in the frames, for a meeting whose call page listed
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<Participant>,
+}
+
+/// One change the video suggests, with the frames that show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NameChange {
+    /// `speaker` is called `name`.
+    Rename {
+        speaker: String,
+        name: String,
+        #[serde(default)]
+        frames: Vec<ReviewFrame>,
+    },
+    /// `from` is the same person as `into`.
+    Merge {
+        from: String,
+        into: String,
+        #[serde(default)]
+        frames: Vec<ReviewFrame>,
+    },
+    /// `speaker` is the person who recorded the call (the name read on
+    /// their tile, if any).
+    Me {
+        speaker: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default)]
+        frames: Vec<ReviewFrame>,
+    },
+}
+
+/// A frame kept to show in a review, in the app data cache (see
+/// [`crate::naming::review_frames_dir`]): the library keeps only the
+/// meeting's own files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewFrame {
+    pub file: String,
+    pub at_ms: u64,
+}
+
 /// Details captured while recording.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RecordingInfo {
@@ -275,6 +329,9 @@ pub struct Meeting {
     /// Who read the speakers' names from the video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub naming: Option<ProviderInfo>,
+    /// Names read from the video, waiting for the user's review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names_review: Option<NamesReview>,
     /// What processing this meeting cost (one record per billed request).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<crate::usage::UsageRecord>,
@@ -309,6 +366,7 @@ impl Meeting {
             transcription: None,
             summary: None,
             naming: None,
+            names_review: None,
             usage: Vec::new(),
         }
     }

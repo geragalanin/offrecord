@@ -174,7 +174,12 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
                     .and_then(|v| v.as_str().map(String::from))
             }),
             stage_str(meeting.stages.transcribe.status),
-            stage_str(meeting.stages.speakers.status),
+            // A review waiting for the user shows on the card.
+            if meeting.names_review.is_some() {
+                "review"
+            } else {
+                stage_str(meeting.stages.speakers.status)
+            },
             stage_str(meeting.stages.summarize.status),
             transcript.is_some(),
             summary.is_some(),

@@ -42,6 +42,8 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
   extension/                   Linux AppImage: a stable copy of the extension
   templates/                   your note templates (the same id replaces a built-in)
   cache/waveforms/             player loudness overviews (rebuildable)
+  cache/names-review/<id>/     frames a review of speaker names shows, until
+                               it is applied
   logs/
 ```
 
@@ -423,7 +425,9 @@ follows whoever talks. So a frame taken while one voice talks alone shows
 that voice's name, and the voice gets a name instead of "Speaker 2"
 (`offrecord_core::naming`, a job between transcription and notes, so the
 notes use the names; Settings → General → **Name speakers from the video**,
-on by default; **Name from video** in the Speakers block runs it again).
+on by default). For a meeting that already had speakers, **Name from video**
+in the Speakers block reads them in the background and leaves the changes
+for review (below).
 
 1. **Moments.** For each speaker, the stretches where no one else talks
    within a second (diarized segments; parts of a segment where someone
@@ -473,22 +477,58 @@ on by default; **Name from video** in the Speakers block runs it again).
    (desktop calls, imports) get the names read in the frames, for the
    rename dialog and the notes.
 
-**Older meetings.** Video meetings transcribed before this existed (or while
-it was off, or when it failed: `stages.speakers` pending or failed) are
-listed in Settings → General → **Older video meetings**, with **Name
-speakers…** to queue them all; jobs run one at a time, so each card shows
-**Naming speakers…** in turn. Their notes were written with "Speaker 2", so
-the dialog offers to write them again, with the meeting's template, but
-only where the video renamed or merged someone (one more notes request
-each, none where nothing changed). A meeting named from its page instead
-gets no new notes on its own: the notes tab says the names are newer than
-the notes, with a link to write them again. Names typed in those older
-meetings carry no `named_by` mark, so a name without one counts as typed
-unless it is an automatic one ("Speaker 2", "Room 2", "Others", "Me", the
-user's name from the call page, or the other participant's when the page
-listed only one), and stays: a participant picked from the rename dialog's
-list counts as typed. A name the video reads that a speaker already has is
-not a change, so it doesn't rewrite the notes.
+**Review for meetings that already had speakers.** Right after
+transcription the changes go in at once (`naming::Mode::Apply`): every name
+is automatic then, and the notes wait for them. A meeting the user already
+read, renamed or merged in is another matter, so there the run only
+suggests (`Mode::Review`): **Name from video** on its page, and **Settings
+→ General → Older video meetings → Name speakers…** for every transcribed
+video meeting never named (`stages.speakers` pending or failed; the button
+queues them all, one at a time).
+
+- **In the background.** The run is a job like the others: the card says
+  **Naming speakers…**, the Speakers block **Reading names from the
+  video…**, and the user can go anywhere meanwhile.
+- **When it is ready.** The changes go into `meeting.json`
+  (`names_review`: who read them, how many frames, and each change with
+  the frames that show it) and the index marks the meeting `review`. Three
+  places say so: **Names to review** at the bottom of the sidebar (any
+  page; it opens the newest meeting's review), a **Names to review** badge
+  on the library card, and a banner in the Speakers block with
+  **Review**. Nothing pops up by itself: the user decides when to look. A
+  run that finds nothing new says "No new names in the video".
+- **The review** (`NamesReviewDialog` in `Meeting.tsx`) lists every
+  speaker as it is now: the current name crossed out, an arrow and what it
+  becomes (a name field with the name read, "Same person as Anna" for a
+  merge, "You" for the user), when they talk (a bar, which a kept merge
+  colors as the person it joins), and up to three frames where the name was
+  read; a frame opens large below its row. Speakers with no change say why
+  they stay: the microphone found the user, the user named them, or the
+  video was not clear. Each change has a checkbox, a name can be corrected
+  (it then counts as typed by the user), and a line shows the result
+  ("After: 3 speakers (now 4): …"). With notes, **Write the notes again
+  with the new names** (on) queues them with the same template.
+- **Applying** (`naming::apply_review`, command `apply_names`) makes the
+  kept merges (marked `by: video`, so **Separate** still works), gives the
+  names and marks the user, against the meeting as it is then: a change
+  that no longer fits (a speaker merged or gone since) is left out. A merge
+  left unticked is kept apart (`kept_apart`): the user said they are two
+  people. With nothing ticked the button reads **Keep everything as is**;
+  **Later** (or closing) keeps the review for another time. A new
+  transcript drops the review.
+- **Frames** are kept in the app data cache (`cache/names-review/<meeting
+  id>/`, `naming::review_frames_dir`), not in the library, which keeps only
+  the meeting's own files; the webview gets them as data URLs
+  (`names_review_frames`), since it may read only the library folder.
+  Applying the review, a new transcript or deleting the meeting removes
+  them; a lost cache costs only the pictures.
+
+Names typed in older meetings carry no `named_by` mark, so a name without
+one counts as typed unless it is an automatic one ("Speaker 2", "Room 2",
+"Others", "Me", the user's name from the call page, or the other
+participant's when the page listed only one), and stays: a participant
+picked from the rename dialog's list counts as typed. A name a speaker
+already has is no change.
 
 The answers are kept in `raw/names-video.json`, the request is counted in
 usage (`speaker_names`, with notes in the totals). Naming that fails leaves

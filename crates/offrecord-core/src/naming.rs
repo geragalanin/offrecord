@@ -18,6 +18,12 @@
 //! Left alone: the user's own voice (found by the microphone, see
 //! [`crate::attribution`]), names the user typed, and the mixed "everyone
 //! else" track of an undiarized transcript.
+//!
+//! Right after transcription the changes go in at once ([`Mode::Apply`]):
+//! every name is automatic then, and the notes wait for them. A meeting that
+//! already had speakers gets a review instead ([`Mode::Review`]): the
+//! changes, with the frames that show them, wait in `meeting.json` until the
+//! user applies the ones they agree with ([`apply_review`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -33,13 +39,14 @@ use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::llm::{Image, JsonRequest, LlmClient, LlmError};
 use crate::meeting::{
-    ChosenBy, FailedAttempt, MediaKind, Meeting, Participant, ProviderInfo, Speaker, StageStatus,
+    ChosenBy, FailedAttempt, MediaKind, Meeting, NameChange, NamesReview, Participant,
+    ProviderInfo, ReviewFrame, Speaker, StageStatus,
 };
 use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, llm_candidates};
 use crate::transcript::{self, Segment, Transcript, format_timestamp};
 use crate::usage::{UsageKind, UsageRecord};
-use crate::{fsutil, secrets, speakers};
+use crate::{fsutil, paths, secrets, speakers};
 
 /// The model's answers, with the moments they were asked about.
 pub const RAW_FILE: &str = "raw/names-video.json";
@@ -65,6 +72,29 @@ const FRAME_TIME_LIMIT: Duration = Duration::from_secs(30);
 /// Two speakers who talk at the same moments this long are two people,
 /// whatever the frames say.
 const MAX_SHARED_MS: u64 = 1_500;
+/// Frames shown per change in a review.
+const REVIEW_FRAMES: usize = 3;
+
+/// What naming does with what the frames show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    /// Change the speakers at once: a meeting just transcribed, whose names
+    /// are all automatic.
+    Apply,
+    /// Keep the changes for the user to look at (`Meeting::names_review`),
+    /// with the frames that show them in `frames_dir`.
+    Review { frames_dir: PathBuf },
+}
+
+/// Where the frames of a meeting's review are kept: the app data cache, so
+/// the library holds only the meeting's own files. A lost cache costs only
+/// the pictures in the review.
+pub fn review_frames_dir(meeting_id: &str) -> PathBuf {
+    paths::app_data_dir()
+        .join("cache")
+        .join("names-review")
+        .join(meeting_id)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum NamingError {
@@ -131,12 +161,14 @@ pub struct Verdict {
     pub is_self: bool,
 }
 
-/// What naming changed.
+/// What naming changed, or (in a review) suggests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Outcome {
     pub frames: usize,
     pub named: usize,
     pub merged: usize,
+    /// Changes waiting for the user's review.
+    pub review: usize,
 }
 
 /// Speakers to name, and when each talks alone: up to [`PER_SPEAKER`]
@@ -705,13 +737,15 @@ pub fn typed_by_user(speaker: &Speaker, participants: &[Participant]) -> bool {
     }
 }
 
-/// Names a transcribed meeting's speakers from its video. Returns the
+/// Names a transcribed meeting's speakers from its video, or (in
+/// [`Mode::Review`]) suggests the names for the user to review. Returns the
 /// outcome with every paid request, for the caller's usage log;
 /// `meeting.json` gets them too.
 pub async fn name_speakers(
     dir: &Path,
     cfg: &Config,
     ff: &Ffmpeg,
+    mode: &Mode,
 ) -> (Result<Outcome, NamingError>, Vec<UsageRecord>) {
     let mut usage = Vec::new();
     let result = async {
@@ -719,7 +753,7 @@ pub async fn name_speakers(
         meeting.stages.speakers.set(StageStatus::Running, None);
         meeting.save(dir)?;
         let work = dir.join(".work-names");
-        let result = run(dir, cfg, ff, &meeting, &work, &mut usage).await;
+        let result = run(dir, cfg, ff, &meeting, &work, mode, &mut usage).await;
         let _ = std::fs::remove_dir_all(&work);
         let mut latest = Meeting::load(dir).unwrap_or(meeting);
         latest.usage.extend(usage.iter().cloned());
@@ -749,6 +783,7 @@ async fn run(
     ff: &Ffmpeg,
     meeting: &Meeting,
     work: &Path,
+    mode: &Mode,
     usage: &mut Vec<UsageRecord>,
 ) -> Result<(Outcome, Option<ProviderInfo>), NamingError> {
     let video = video_path(dir, meeting).ok_or(NamingError::NoVideo)?;
@@ -875,15 +910,6 @@ async fn run(
     let mut latest = Meeting::load(dir)?;
     let mut transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
     let plan = plan(&latest, &transcript, &verdicts);
-    let (named, merged) = apply(&mut latest, &mut transcript, &plan);
-    if latest.participants.is_empty() {
-        latest.participants = participants_seen(&sightings);
-    }
-    if merged > 0 {
-        transcript.save(dir)?;
-    }
-    latest.save(dir)?;
-    transcript::write_markdown(dir, &latest, &transcript)?;
     let info = ProviderInfo {
         provider: resolved.provider.id.to_string(),
         model: if served_by.is_empty() {
@@ -895,14 +921,260 @@ async fn run(
         template: None,
         failed,
     };
-    Ok((
-        Outcome {
-            frames: asked.len(),
-            named,
-            merged,
-        },
-        Some(info),
-    ))
+    let seen = Seen {
+        asked: &asked,
+        sightings: &sightings,
+        verdicts: &verdicts,
+        files: &frames,
+    };
+    match mode {
+        Mode::Apply => {
+            let (named, merged) = apply(&mut latest, &mut transcript, &plan);
+            if latest.participants.is_empty() {
+                latest.participants = participants_seen(&sightings);
+            }
+            if merged > 0 {
+                transcript.save(dir)?;
+            }
+            latest.save(dir)?;
+            transcript::write_markdown(dir, &latest, &transcript)?;
+            Ok((
+                Outcome {
+                    frames: asked.len(),
+                    named,
+                    merged,
+                    review: 0,
+                },
+                Some(info),
+            ))
+        }
+        Mode::Review { frames_dir } => {
+            let changes = review_changes(&latest, &plan, &seen, frames_dir)?;
+            let review = changes.len();
+            if changes.is_empty() {
+                // Nothing new: the meeting stays as it is, read all the same.
+                latest.names_review = None;
+                latest.save(dir)?;
+                let _ = std::fs::remove_dir_all(frames_dir);
+                return Ok((
+                    Outcome {
+                        frames: asked.len(),
+                        ..Outcome::default()
+                    },
+                    Some(info),
+                ));
+            }
+            latest.names_review = Some(NamesReview {
+                info,
+                frames_read: asked.len(),
+                changes,
+                participants: if latest.participants.is_empty() {
+                    participants_seen(&sightings)
+                } else {
+                    Vec::new()
+                },
+            });
+            latest.save(dir)?;
+            Ok((
+                Outcome {
+                    frames: asked.len(),
+                    review,
+                    ..Outcome::default()
+                },
+                None,
+            ))
+        }
+    }
+}
+
+/// What the frames showed, for picking the ones a review shows.
+struct Seen<'a> {
+    asked: &'a [Moment],
+    sightings: &'a [Sighting],
+    verdicts: &'a BTreeMap<String, Verdict>,
+    /// The frame files, in the order of `asked`.
+    files: &'a [(usize, PathBuf)],
+}
+
+impl Seen<'_> {
+    /// Up to [`REVIEW_FRAMES`] frames of `speaker` where the model saw what
+    /// its verdict says, copied into `dir`.
+    fn frames(&self, speaker: &str, dir: &Path) -> std::io::Result<Vec<ReviewFrame>> {
+        let Some(verdict) = self.verdicts.get(speaker) else {
+            return Ok(Vec::new());
+        };
+        let key = verdict.name.as_deref().map(name_key);
+        let mut out = Vec::new();
+        for (k, (m, s)) in self.asked.iter().zip(self.sightings).enumerate() {
+            if out.len() >= REVIEW_FRAMES {
+                break;
+            }
+            let agrees = if verdict.is_self {
+                s.is_self
+            } else {
+                key.as_deref() == Some(name_key(&s.speaker).as_str())
+            };
+            if m.speaker != speaker || !agrees {
+                continue;
+            }
+            let file = format!("frame-{k:02}.jpg");
+            std::fs::copy(&self.files[k].1, dir.join(&file))?;
+            out.push(ReviewFrame {
+                file,
+                at_ms: m.at_ms,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// A plan as a review: the changes it would make, each with the frames that
+/// show it (kept in `dir`, which is emptied first). A name a speaker
+/// already has is no change.
+fn review_changes(
+    meeting: &Meeting,
+    plan: &Plan,
+    seen: &Seen<'_>,
+    dir: &Path,
+) -> Result<Vec<NameChange>, NamingError> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir)?;
+    let mut out = Vec::new();
+    if let Some(speaker) = &plan.me {
+        let name = plan
+            .names
+            .iter()
+            .find(|(id, _)| id == speaker)
+            .map(|(_, n)| n.clone());
+        out.push(NameChange::Me {
+            speaker: speaker.clone(),
+            name,
+            frames: seen.frames(speaker, dir)?,
+        });
+    }
+    for (speaker, name) in &plan.names {
+        let current = meeting.speakers.get(speaker).map(|s| name_key(&s.name));
+        if plan.me.as_ref() == Some(speaker) || current.as_deref() == Some(name_key(name).as_str())
+        {
+            continue;
+        }
+        out.push(NameChange::Rename {
+            speaker: speaker.clone(),
+            name: name.clone(),
+            frames: seen.frames(speaker, dir)?,
+        });
+    }
+    for (from, into) in &plan.merges {
+        out.push(NameChange::Merge {
+            from: from.clone(),
+            into: into.clone(),
+            frames: seen.frames(from, dir)?,
+        });
+    }
+    Ok(out)
+}
+
+/// What the user chose in a review.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Choice {
+    /// Merges to make, by the speaker whose lines move. The review's other
+    /// merges are kept apart from now on: the user said they are two people.
+    #[serde(default)]
+    pub merges: Vec<String>,
+    /// Names to give, as read or as the user corrected them; a corrected
+    /// name counts as typed by the user.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    /// The speaker the frames show as the user is the user.
+    #[serde(default)]
+    pub me: bool,
+}
+
+/// Applies what the user chose in the meeting's review and clears it.
+/// Returns how many speakers were named and merged, or `None` when there is
+/// no review (applied or dismissed meanwhile). Changes that no longer fit
+/// (a speaker merged or gone since) are left out.
+pub fn apply_review(
+    meeting: &mut Meeting,
+    transcript: &mut Transcript,
+    choice: &Choice,
+) -> Option<(usize, usize)> {
+    let review = meeting.names_review.take()?;
+    let present = transcript.speaker_ids();
+    let here = |id: &String| present.contains(id);
+    let mut merged = 0;
+    for change in &review.changes {
+        let NameChange::Merge { from, into, .. } = change else {
+            continue;
+        };
+        if choice.merges.contains(from) {
+            if here(from)
+                && here(into)
+                && speakers::merge(meeting, transcript, Some(from), into, ChosenBy::Video) > 0
+            {
+                merged += 1;
+            }
+        } else if !meeting
+            .kept_apart
+            .iter()
+            .any(|pair| speakers::is_pair(pair, from, into))
+        {
+            meeting.kept_apart.push([from.clone(), into.clone()]);
+        }
+    }
+    let mut named = 0;
+    for change in &review.changes {
+        match change {
+            NameChange::Me { speaker, name, .. }
+                if choice.me && here(speaker) && !meeting.speakers.values().any(|s| s.is_me) =>
+            {
+                let self_name = meeting
+                    .participants
+                    .iter()
+                    .find(|p| p.is_self)
+                    .map(|p| p.name.clone());
+                let read = self_name.is_none() && name.is_some();
+                let s = meeting
+                    .speakers
+                    .entry(speaker.clone())
+                    .or_insert_with(|| Speaker::new("Me", true));
+                s.is_me = true;
+                s.name = self_name
+                    .or_else(|| name.clone())
+                    .unwrap_or_else(|| "Me".into());
+                s.named_by = read.then_some(ChosenBy::Video);
+                named += 1;
+            }
+            NameChange::Rename { speaker, name, .. } if here(speaker) => {
+                let Some(chosen) = choice.names.get(speaker).map(|n| n.trim()) else {
+                    continue;
+                };
+                let s = meeting
+                    .speakers
+                    .entry(speaker.clone())
+                    .or_insert_with(|| Speaker::new(speaker.clone(), false));
+                if chosen.is_empty() || s.name == chosen {
+                    continue;
+                }
+                s.name = chosen.to_string();
+                s.named_by = Some(if name_key(chosen) == name_key(name) {
+                    ChosenBy::Video
+                } else {
+                    ChosenBy::User
+                });
+                named += 1;
+            }
+            _ => {}
+        }
+    }
+    if meeting.participants.is_empty() {
+        meeting.participants = review.participants;
+    }
+    meeting.naming = Some(ProviderInfo {
+        at: Utc::now(),
+        ..review.info
+    });
+    Some((named, merged))
 }
 
 fn naming_usage(
@@ -1167,6 +1439,147 @@ mod tests {
         };
         assert_eq!(apply(&mut m, &mut t, &p), (1, 0));
         assert_eq!(m.speakers["s1"].named_by, None);
+    }
+
+    fn review(changes: Vec<NameChange>) -> NamesReview {
+        NamesReview {
+            info: ProviderInfo {
+                provider: "openai".into(),
+                model: "m".into(),
+                at: Utc::now(),
+                template: None,
+                failed: vec![],
+            },
+            frames_read: 6,
+            changes,
+            participants: vec![],
+        }
+    }
+
+    #[test]
+    fn a_review_applies_the_chosen_merges_names_and_user() {
+        let mut m = meeting(&[
+            ("s1", "Speaker 1"),
+            ("s2", "Speaker 2"),
+            ("s3", "Speaker 3"),
+        ]);
+        m.participants = vec![Participant {
+            name: "Georgy".into(),
+            id: None,
+            is_self: true,
+        }];
+        let mut t = transcript(vec![
+            seg(0.0, 10.0, "s1"),
+            seg(10.0, 20.0, "s3"),
+            seg(400.0, 410.0, "s2"),
+        ]);
+        m.names_review = Some(review(vec![
+            NameChange::Me {
+                speaker: "s3".into(),
+                name: Some("Georgy G.".into()),
+                frames: vec![],
+            },
+            NameChange::Rename {
+                speaker: "s1".into(),
+                name: "Anna".into(),
+                frames: vec![],
+            },
+            NameChange::Merge {
+                from: "s2".into(),
+                into: "s1".into(),
+                frames: vec![],
+            },
+        ]));
+        let choice = Choice {
+            merges: vec!["s2".into()],
+            names: [("s1".to_string(), "Anna".to_string())].into(),
+            me: true,
+        };
+        assert_eq!(apply_review(&mut m, &mut t, &choice), Some((2, 1)));
+        assert_eq!(t.speaker_ids(), ["s1", "s3"]);
+        assert_eq!(m.speakers["s1"].name, "Anna");
+        assert_eq!(m.merges[0].by, ChosenBy::Video);
+        // The call page's name for the user, not the one read.
+        assert!(m.speakers["s3"].is_me);
+        assert_eq!(m.speakers["s3"].name, "Georgy");
+        assert_eq!(m.speakers["s3"].named_by, None);
+        assert!(m.kept_apart.is_empty());
+    }
+
+    #[test]
+    fn review_changes_that_no_longer_fit_are_left_out() {
+        // Since the review: the user merged s2 by hand and s9 is gone.
+        let mut m = meeting(&[("s1", "Speaker 1")]);
+        let mut t = transcript(vec![seg(0.0, 10.0, "s1")]);
+        m.names_review = Some(review(vec![
+            NameChange::Rename {
+                speaker: "s9".into(),
+                name: "Anna".into(),
+                frames: vec![],
+            },
+            NameChange::Merge {
+                from: "s2".into(),
+                into: "s1".into(),
+                frames: vec![],
+            },
+        ]));
+        let choice = Choice {
+            merges: vec!["s2".into()],
+            names: [("s9".to_string(), "Anna".to_string())].into(),
+            me: false,
+        };
+        assert_eq!(apply_review(&mut m, &mut t, &choice), Some((0, 0)));
+        assert!(m.merges.is_empty() && m.kept_apart.is_empty());
+        assert!(!m.speakers.contains_key("s9"));
+        assert!(m.names_review.is_none());
+    }
+
+    #[test]
+    fn a_review_shows_only_real_changes_with_their_frames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files: Vec<(usize, PathBuf)> = (0..3)
+            .map(|i| {
+                let p = tmp.path().join(format!("work-{i}.jpg"));
+                std::fs::write(&p, b"jpeg").unwrap();
+                (i, p)
+            })
+            .collect();
+        let at = |speaker: &str, at_ms| Moment {
+            speaker: speaker.into(),
+            at_ms,
+        };
+        let asked = [at("s1", 1_000), at("s1", 70_000), at("s2", 140_000)];
+        let sightings = [seen("Anna"), seen("Bob"), seen("Clara")];
+        let verdicts = BTreeMap::from([
+            ("s1".to_string(), verdict("Anna")),
+            ("s2".to_string(), verdict("Clara")),
+        ]);
+        let seen = Seen {
+            asked: &asked,
+            sightings: &sightings,
+            verdicts: &verdicts,
+            files: &files,
+        };
+        // s2 is already called Clara (the one participant on the page).
+        let m = meeting(&[("s1", "Speaker 1"), ("s2", "Clara")]);
+        let plan = Plan {
+            names: vec![("s1".into(), "Anna".into()), ("s2".into(), "Clara".into())],
+            ..Plan::default()
+        };
+        let dir = tmp.path().join("review");
+        let changes = review_changes(&m, &plan, &seen, &dir).unwrap();
+        assert_eq!(changes.len(), 1);
+        let NameChange::Rename {
+            speaker, frames, ..
+        } = &changes[0]
+        else {
+            panic!("{changes:?}");
+        };
+        assert_eq!(speaker, "s1");
+        // Only the frame that showed Anna, not the one that showed Bob.
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].at_ms, 1_000);
+        assert!(dir.join(&frames[0].file).is_file());
     }
 
     #[test]

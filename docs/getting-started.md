@@ -136,10 +136,15 @@ can be recorded from the icon.
 - For video recordings, Offrecord reads who is talking from a few frames of
   the video (the call app marks the speaker) and names the speakers, using
   your AI notes provider. Names read this way have a small face icon; click
-  one to rename it. Turn it off in Settings → General. For meetings recorded
-  before, use **Name from video** in a meeting's Speakers block, or
-  **Settings → General → Older video meetings → Name speakers…** for all of
-  them at once (it can also rewrite their notes with the new names).
+  one to rename it. Turn it off in Settings → General.
+- For meetings recorded before, click **Name from video** in a meeting's
+  Speakers block, or **Settings → General → Older video meetings → Name
+  speakers…** for all of them. Reading runs in the background; when it is
+  done, **Names to review** appears in the sidebar and on the meeting. The
+  review shows each speaker now and after, with the frames the names were
+  read from: untick what is wrong, correct a name, then **Apply** (and, if
+  you like, have the notes written again with the new names). Nothing
+  changes before that.
 - Long recordings are transcribed in parts, and one person can show up as
   two speakers. Use **Merge** next to their name on the meeting page; when
   the video shows it is the same person, Offrecord merges them itself. A

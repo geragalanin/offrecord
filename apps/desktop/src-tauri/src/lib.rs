@@ -211,6 +211,8 @@ pub fn run() {
             commands::name_speakers,
             commands::naming_backlog,
             commands::name_speakers_in_library,
+            commands::apply_names,
+            commands::names_review_frames,
             commands::delete_meeting,
             commands::reveal_meeting,
             commands::reveal_path,

@@ -133,7 +133,8 @@ export interface MeetingCard {
   thumbnail: string | null;
   transcribe: StageStatus;
   /** Naming speakers from the video. */
-  speakers: StageStatus;
+  /** "review": names read from the video wait for the user. */
+  speakers: StageStatus | "review";
   summarize: StageStatus;
 }
 
@@ -253,7 +254,37 @@ export interface Meeting {
   summary?: ProviderInfo;
   /** Who read the speakers' names from the video. */
   naming?: ProviderInfo;
+  /** Names read from the video, waiting for the user's review. */
+  names_review?: NamesReview;
   usage?: UsageRecord[];
+}
+
+/** A frame kept to show in a review (fetched with `namesReviewFrames`). */
+export interface ReviewFrame {
+  file: string;
+  at_ms: number;
+}
+
+/** One change the video suggests, with the frames that show it. */
+export type NameChange =
+  | { kind: "rename"; speaker: string; name: string; frames: ReviewFrame[] }
+  | { kind: "merge"; from: string; into: string; frames: ReviewFrame[] }
+  | { kind: "me"; speaker: string; name?: string; frames: ReviewFrame[] };
+
+export interface NamesReview {
+  info: ProviderInfo;
+  frames_read: number;
+  changes: NameChange[];
+  participants?: { name: string; id?: string; is_self?: boolean }[];
+}
+
+/** What the user keeps from a review. */
+export interface NamesChoice {
+  /** Merges to make, by the speaker whose lines move; the rest stay apart. */
+  merges: string[];
+  /** Names to give, as read or corrected. */
+  names: Record<string, string>;
+  me: boolean;
 }
 
 export interface Segment {
@@ -351,9 +382,14 @@ export const api = {
   nameSpeakers: (id: string) => invoke<void>("name_speakers", { id }),
   /** Older video meetings whose speakers were never named from the video. */
   namingBacklog: () => invoke<NamingBacklog>("naming_backlog"),
-  /** Names them all, one at a time; returns how many were queued. */
-  nameSpeakersInLibrary: (rewriteNotes: boolean) =>
-    invoke<number>("name_speakers_in_library", { rewriteNotes }),
+  /** Reads them all, one at a time, each for review; returns how many were queued. */
+  nameSpeakersInLibrary: () => invoke<number>("name_speakers_in_library"),
+  /** Applies what the user kept from a meeting's review of names. */
+  applyNames: (id: string, choice: NamesChoice, rewriteNotes: boolean) =>
+    invoke<void>("apply_names", { id, choice, rewriteNotes }),
+  /** The review's frames, as data URLs. */
+  namesReviewFrames: (id: string) =>
+    invoke<{ file: string; url: string }[]>("names_review_frames", { id }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
   revealMeeting: (id: string) => invoke<void>("reveal_meeting", { id }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
@@ -395,8 +431,6 @@ export const api = {
 
 export interface NamingBacklog {
   meetings: number;
-  /** Of those, the ones with notes written with the automatic names. */
-  with_notes: number;
 }
 
 /** Loudness overview of a meeting's audio, for the player. */

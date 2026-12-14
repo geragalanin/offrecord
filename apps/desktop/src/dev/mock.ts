@@ -4,7 +4,7 @@
  * Never loaded inside the app.
  */
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AgentClient, AppInfo, MeetingCard, MeetingDetail } from "../lib/api";
+import type { AgentClient, AppInfo, MeetingCard, MeetingDetail, NamesChoice } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
 import type { UpdateStatus } from "../lib/updates";
@@ -76,8 +76,21 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "done",
+    speakers: "review",
+    summarize: "done",
+  },
+  {
+    id: "m7",
+    title: "Sprint planning",
+    started_at: iso(5 * 24 * H),
+    duration_ms: 38 * 60_000,
+    source: "recorded",
+    platform: "microsoft-teams",
+    media_kind: "video",
+    thumbnail: null,
+    transcribe: "done",
     speakers: "running",
-    summarize: "pending",
+    summarize: "done",
   },
   {
     id: "m5",
@@ -295,7 +308,7 @@ const segments = Array.from({ length: 8 }, (_, round) =>
   }));
 
 /** Older video meetings not named from the video (Settings → General). */
-let namingBacklog = { meetings: 7, with_notes: 5 };
+let namingBacklog = { meetings: 7 };
 
 /** Preview naming speakers from the video with `?names=running|failed|stale`. */
 function namingStage(): MeetingDetail["meeting"]["stages"]["speakers"] {
@@ -395,6 +408,135 @@ const detail: MeetingDetail = {
   estimated_cost_usd: 0.08,
   stt_provider: "xAI (Grok)",
 };
+
+/** A call frame for the review: four tiles, one marked as talking. */
+function fakeFrame(names: string[], talking: number): string {
+  const tiles = names.map((name, i) => {
+    const x = 8 + (i % 2) * 316;
+    const y = 8 + Math.floor(i / 2) * 176;
+    const initials = name
+      .split(" ")
+      .map((p) => p[0])
+      .join("")
+      .slice(0, 2);
+    const on = i === talking;
+    return [
+      `<rect x="${x}" y="${y}" width="308" height="168" rx="10" fill="#3f3f46"`,
+      on ? ' stroke="#60a5fa" stroke-width="5"/>' : "/>",
+      `<circle cx="${x + 154}" cy="${y + 76}" r="30" fill="#71717a"/>`,
+      `<text x="${x + 154}" y="${y + 84}" font-family="sans-serif" font-size="22" fill="#fafafa" text-anchor="middle">${initials}</text>`,
+      `<text x="${x + 12}" y="${y + 156}" font-family="sans-serif" font-size="15" fill="#fafafa">${name}</text>`,
+      on ? `<circle cx="${x + 290}" cy="${y + 20}" r="7" fill="#60a5fa"/>` : "",
+    ].join("");
+  });
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#18181b"/>${tiles.join("")}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const tiles = ["Georgy", "Anna Petrova", "Sergey Ivanov", "Maria Lopez"];
+const reviewFrames: Record<string, string> = {
+  "frame-01.jpg": fakeFrame(tiles, 1),
+  "frame-04.jpg": fakeFrame(tiles, 1),
+  "frame-02.jpg": fakeFrame(tiles, 2),
+  "frame-05.jpg": fakeFrame(tiles, 2),
+  "frame-07.jpg": fakeFrame(tiles, 1),
+};
+
+/**
+ * Design review: an older meeting whose names were read from the video in
+ * the background and wait for review. The transcript gave Anna a second id
+ * (s4) in its last part.
+ */
+const reviewed: MeetingDetail = (() => {
+  const d = structuredClone(detail);
+  d.meeting = {
+    ...d.meeting,
+    id: "m4",
+    title: "Design review: onboarding",
+    started_at: iso(4 * 24 * H),
+    duration_ms: 25 * 60_000,
+    speakers: {
+      s1: { name: "Georgy", is_me: true },
+      s2: { name: "Speaker 1" },
+      s3: { name: "Speaker 2" },
+      s4: { name: "Speaker 3" },
+    },
+    merges: undefined,
+    naming: undefined,
+    stages: {
+      finalize: { status: "done" },
+      transcribe: { status: "done" },
+      speakers: { status: "done" },
+      summarize: { status: "done" },
+    },
+    names_review: {
+      info: { provider: "anthropic", model: "claude-opus-5-5", at: iso(H / 4) },
+      frames_read: 9,
+      changes: [
+        {
+          kind: "rename",
+          speaker: "s2",
+          name: "Anna Petrova",
+          frames: [
+            { file: "frame-01.jpg", at_ms: 9_500 },
+            { file: "frame-04.jpg", at_ms: 92_000 },
+          ],
+        },
+        {
+          kind: "rename",
+          speaker: "s3",
+          name: "Sergey Ivanov",
+          frames: [
+            { file: "frame-02.jpg", at_ms: 32_000 },
+            { file: "frame-05.jpg", at_ms: 113_000 },
+          ],
+        },
+        {
+          kind: "merge",
+          from: "s4",
+          into: "s2",
+          frames: [{ file: "frame-07.jpg", at_ms: 497_000 }],
+        },
+      ],
+    },
+  };
+  for (const s of d.transcript?.segments ?? []) {
+    s.original_speaker = undefined;
+    if (s.speaker === "s2" && s.start_ms >= 6 * ROUND_MS) s.speaker = "s4";
+  }
+  return d;
+})();
+
+/** What the app does with the choices made in a review, on the mock. */
+function applyReview(choice: NamesChoice) {
+  const m = reviewed.meeting;
+  const review = m.names_review;
+  if (!review) return;
+  const speakers = { ...m.speakers };
+  for (const c of review.changes) {
+    if (c.kind === "merge" && choice.merges.includes(c.from)) {
+      for (const s of reviewed.transcript?.segments ?? []) {
+        if (s.speaker === c.from) {
+          s.speaker = c.into;
+          s.original_speaker = c.from;
+        }
+      }
+      m.merges = [
+        ...(m.merges ?? []),
+        { from: c.from, into: c.into, speaker: speakers[c.from], by: "video", at: iso(0) },
+      ];
+      delete speakers[c.from];
+    } else if (c.kind === "rename" && choice.names[c.speaker]) {
+      const name = choice.names[c.speaker] ?? c.name;
+      speakers[c.speaker] = { name, named_by: name === c.name ? "video" : "user" };
+    }
+  }
+  m.speakers = speakers;
+  m.naming = { ...review.info, at: iso(0) };
+  m.names_review = undefined;
+  const card = cards.find((c) => c.id === "m4");
+  if (card) card.speakers = "done";
+}
 
 const teams: CallAppView = {
   id: "microsoft-teams",
@@ -656,11 +798,13 @@ export function install() {
       case "app_info":
         return info;
       case "list_meetings":
-        return cards;
+        // A new list each time, as a real answer is: changes show.
+        return structuredClone(cards);
       case "get_meeting": {
         const card = cards.find((c) => c.id === a.id);
         // A new object each time, as a real answer is: the page re-renders.
         if (a.id === "m1" || !card) return structuredClone(detail);
+        if (a.id === "m4") return structuredClone(reviewed);
         return {
           ...detail,
           meeting: {
@@ -711,10 +855,16 @@ export function install() {
         return namingBacklog;
       case "name_speakers_in_library": {
         const queued = namingBacklog.meetings;
-        namingBacklog = { meetings: 0, with_notes: 0 };
+        namingBacklog = { meetings: 0 };
         setTimeout(() => void invalidateAll());
         return queued;
       }
+      case "names_review_frames":
+        return Object.entries(reviewFrames).map(([file, url]) => ({ file, url }));
+      case "apply_names":
+        applyReview(a.choice as NamesChoice);
+        setTimeout(() => void invalidateAll());
+        return null;
       case "name_speakers": {
         detail.meeting.stages.speakers = { status: "running" };
         setTimeout(() => {

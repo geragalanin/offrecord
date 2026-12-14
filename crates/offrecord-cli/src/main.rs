@@ -89,6 +89,9 @@ enum Command {
         dir: Option<PathBuf>,
         #[arg(long)]
         pending: bool,
+        /// Leave the changes for review in the app instead of applying them.
+        #[arg(long)]
+        review: bool,
     },
     /// List note templates.
     Templates,
@@ -331,7 +334,11 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Command::NameSpeakers { dir, pending } => {
+        Command::NameSpeakers {
+            dir,
+            pending,
+            review,
+        } => {
             let ff = Ffmpeg::locate()?;
             let dirs: Vec<PathBuf> = match (dir, pending) {
                 (Some(d), _) => vec![d],
@@ -345,10 +352,27 @@ async fn main() -> Result<()> {
             };
             for d in dirs {
                 print!("{} … ", d.display());
+                let mode = if review {
+                    let id = Meeting::load(&d)?.id;
+                    offrecord_core::naming::Mode::Review {
+                        frames_dir: offrecord_core::naming::review_frames_dir(&id),
+                    }
+                } else {
+                    offrecord_core::naming::Mode::Apply
+                };
                 let (result, records) =
-                    offrecord_core::naming::name_speakers(&d, &config, &ff).await;
+                    offrecord_core::naming::name_speakers(&d, &config, &ff, &mode).await;
                 offrecord_core::usage::append(&records)?;
                 match result {
+                    Ok(o) if review => {
+                        reindex_one(&d)?;
+                        println!(
+                            "{} frames: {} changes to review in the app (see {})",
+                            o.frames,
+                            o.review,
+                            offrecord_core::naming::RAW_FILE
+                        );
+                    }
                     Ok(o) => {
                         reindex_one(&d)?;
                         println!(

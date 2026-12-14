@@ -70,6 +70,7 @@ function working(m: MeetingCard): string | null {
 function status(m: MeetingCard): { label: string; failed: boolean } | null {
   if (m.transcribe === "failed") return { label: "Transcription failed", failed: true };
   if (m.summarize === "failed") return { label: "Notes failed", failed: true };
+  if (m.speakers === "review") return { label: "Names to review", failed: false };
   if (m.transcribe === "pending") return { label: "Not transcribed", failed: false };
   return null;
 }

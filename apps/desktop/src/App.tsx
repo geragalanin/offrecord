@@ -92,7 +92,14 @@ export function App() {
           <LibraryView router={router} meetings={meetings} info={info} filter={route.filter} />
         ) : null}
         {route.view === "meeting" ? (
-          <MeetingView key={route.id} id={route.id} at={route.at} router={router} info={info} />
+          <MeetingView
+            key={route.id}
+            id={route.id}
+            at={route.at}
+            review={route.review}
+            router={router}
+            info={info}
+          />
         ) : null}
         {route.view === "usage" ? <UsagePage router={router} info={info} /> : null}
         {route.view === "settings" ? (

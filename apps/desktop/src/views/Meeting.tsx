@@ -2,6 +2,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   AudioLines,
   Download,
   FolderOpen,
@@ -41,11 +42,14 @@ import {
   errorText,
   type KeptAudio,
   type MeetingDetail,
+  type NameChange,
+  type NamesChoice,
+  type NamesReview,
   type ProviderInfo,
   type Segment,
   type UsageRecord,
 } from "../lib/api";
-import { useMeeting } from "../lib/data";
+import { useMeeting, useReviewFrames } from "../lib/data";
 import { followDelta, isVisible } from "../lib/follow";
 import {
   formatBytes,
@@ -312,7 +316,17 @@ function NameFromVideo({
   onError: (e: string) => void;
 }) {
   const { meeting } = detail;
+  // After a run the user asked for: was there anything new?
+  const [phase, setPhase] = useState<"idle" | "asked" | "working" | "settled">("idle");
+  const working = detail.naming_queued || meeting.stages.speakers?.status === "running";
+  useEffect(() => {
+    setPhase((p) =>
+      p === "asked" && working ? "working" : p === "working" && !working ? "settled" : p,
+    );
+  }, [working]);
   if (meeting.media?.kind !== "video" || !detail.media_path || !detail.transcript) return null;
+  // A review waiting for the user has its own banner.
+  if (meeting.names_review) return null;
   if (meeting.stages.speakers?.status === "running") {
     return (
       <span className="inline-flex items-center gap-1.5 text-[12px] text-fg-muted">
@@ -323,20 +337,379 @@ function NameFromVideo({
   if (detail.naming_queued) {
     return <span className="text-[12px] text-fg-muted">Waiting to read names from the video</span>;
   }
+  const nothingNew = phase === "settled" && meeting.stages.speakers?.status === "done";
   return (
-    <button
-      type="button"
-      disabled={detail.busy || !!info.llm_error}
-      onClick={() => void api.nameSpeakers(meeting.id).catch((e) => onError(errorText(e)))}
-      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-muted hover:bg-subtle hover:text-fg disabled:pointer-events-none disabled:opacity-50"
-      title={
-        info.llm_error ??
-        "Shows a few frames to your notes provider to read who is talking. Names you typed stay."
+    <span className="inline-flex items-center gap-2">
+      {nothingNew ? (
+        <span className="text-[12px] text-fg-subtle">No new names in the video</span>
+      ) : null}
+      <button
+        type="button"
+        disabled={detail.busy || !!info.llm_error}
+        onClick={() => {
+          setPhase("asked");
+          void api.nameSpeakers(meeting.id).catch((e) => {
+            setPhase("idle");
+            onError(errorText(e));
+          });
+        }}
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-muted hover:bg-subtle hover:text-fg disabled:pointer-events-none disabled:opacity-50"
+        title={
+          info.llm_error ??
+          "Shows a few frames to your notes provider to read who is talking, in the background. You review the names before anything changes."
+        }
+      >
+        <ScanFace className="h-3 w-3" />
+        Name from video
+      </button>
+    </span>
+  );
+}
+
+/** "2 names and 1 merge": what a review suggests. */
+function reviewSummary(review: NamesReview): string {
+  const names = review.changes.filter((c) => c.kind !== "merge").length;
+  const merges = review.changes.length - names;
+  const parts: string[] = [];
+  if (names) parts.push(names === 1 ? "1 name" : `${names} names`);
+  if (merges) parts.push(merges === 1 ? "1 merge" : `${merges} merges`);
+  return parts.join(" and ");
+}
+
+const changeKey = (c: NameChange) =>
+  c.kind === "merge" ? `merge:${c.from}` : `${c.kind}:${c.speaker}`;
+
+/** The change a review suggests for a speaker (as renamed, merged or the user). */
+const changeFor = (review: NamesReview, id: string) =>
+  review.changes.find((c) => (c.kind === "merge" ? c.from : c.speaker) === id);
+
+/** Names read from the video are ready: the way to the review. */
+function NamesReviewBanner({ review, onReview }: { review: NamesReview; onReview: () => void }) {
+  return (
+    <div className="mb-3 flex items-center gap-3 rounded-lg border border-border bg-subtle px-3 py-2.5 text-[13px]">
+      <ScanFace className="h-4 w-4 shrink-0 text-fg-muted" />
+      <span className="min-w-0 flex-1">
+        Names from the video are ready: {reviewSummary(review)}. Nothing changes until you apply
+        them.
+      </span>
+      <Button size="sm" variant="primary" onClick={onReview}>
+        Review
+      </Button>
+    </div>
+  );
+}
+
+/** When a speaker talks, as a thin bar. */
+function MiniTimeline({
+  segments,
+  span,
+  color,
+}: {
+  segments: Segment[];
+  span: number;
+  color: string;
+}) {
+  return (
+    <div className="relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-subtle">
+      {segments.map((s) => (
+        <span
+          key={`${s.start_ms}-${s.end_ms}`}
+          className="absolute top-0 h-full transition-colors"
+          style={{
+            left: `${(s.start_ms / span) * 100}%`,
+            width: `max(2px, ${((s.end_ms - s.start_ms) / span) * 100}%)`,
+            background: color,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Before and after for names read from the video: each speaker as now, what
+ * it would become, when it talks and the frames that show it. The user keeps
+ * or drops each change and can correct a name; nothing changes before Apply.
+ */
+function NamesReviewDialog({
+  detail,
+  info,
+  rows,
+  open,
+  onClose,
+}: {
+  detail: MeetingDetail;
+  info: AppInfo;
+  rows: SpeakerRow[];
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { meeting } = detail;
+  const review = meeting.names_review;
+  const { data: images } = useReviewFrames(meeting.id, review?.info.at, open);
+  const urls = useMemo(() => new Map((images ?? []).map((i) => [i.file, i.url])), [images]);
+  const [accepted, setAccepted] = useState<Record<string, boolean>>({});
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [rewrite, setRewrite] = useState(true);
+  const [zoom, setZoom] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // A new review starts with every change kept and the names as read.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset once per review
+  useEffect(() => {
+    if (!review) return;
+    setAccepted(Object.fromEntries(review.changes.map((c) => [changeKey(c), true])));
+    setNames(
+      Object.fromEntries(
+        review.changes.flatMap((c) => (c.kind === "rename" ? [[c.speaker, c.name]] : [])),
+      ),
+    );
+    setZoom(null);
+    setError(null);
+  }, [review?.info.at]);
+
+  if (!review) return null;
+  const isOn = (c: NameChange) => accepted[changeKey(c)] ?? false;
+  const rowOf = (id: string) => rows.find((r) => r.id === id);
+  const selfName = meeting.participants?.find((p) => p.is_self)?.name;
+  /** A speaker's name once the kept changes apply. */
+  const finalName = (id: string, depth = 0): string => {
+    const c = changeFor(review, id);
+    if (c && isOn(c) && depth < 3) {
+      if (c.kind === "rename") return names[id]?.trim() || c.name;
+      if (c.kind === "me") return selfName ?? c.name ?? "Me";
+      return finalName(c.into, depth + 1);
+    }
+    return rowOf(id)?.name ?? id;
+  };
+  const listed = rows.filter((r) => r.id !== "unknown");
+  const after = listed.filter((r) => {
+    const c = changeFor(review, r.id);
+    return !(c?.kind === "merge" && isOn(c));
+  });
+  const kept = review.changes.filter(isOn).length;
+  const span = Math.max(
+    meeting.duration_ms ?? 0,
+    ...rows.flatMap((r) => r.segments.map((s) => s.end_ms)),
+    1,
+  );
+  const hasNotes = !!detail.summary_markdown;
+
+  const apply = async () => {
+    setBusy(true);
+    setError(null);
+    const choice: NamesChoice = {
+      merges: review.changes.flatMap((c) => (c.kind === "merge" && isOn(c) ? [c.from] : [])),
+      names: Object.fromEntries(
+        review.changes.flatMap((c) =>
+          c.kind === "rename" && isOn(c) ? [[c.speaker, names[c.speaker]?.trim() || c.name]] : [],
+        ),
+      ),
+      me: review.changes.some((c) => c.kind === "me" && isOn(c)),
+    };
+    try {
+      await api.applyNames(meeting.id, choice, hasNotes && rewrite && kept > 0);
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => !o && onClose()}
+      width="max-w-2xl"
+      title="Names from the video"
+      description={`Read from ${review.frames_read} frames by ${providerName(info, review.info.provider)} · ${review.info.model}. Untick what is wrong or correct a name; nothing changes until you apply.`}
+      footer={
+        <>
+          <Button onClick={onClose}>Later</Button>
+          <Button
+            variant="primary"
+            loading={busy}
+            disabled={detail.busy}
+            onClick={() => void apply()}
+          >
+            {kept
+              ? `Apply ${kept === 1 ? "1 change" : `${kept} changes`}`
+              : "Keep everything as is"}
+          </Button>
+        </>
       }
     >
-      <ScanFace className="h-3 w-3" />
-      Name from video
-    </button>
+      <div className="max-h-[min(58vh,560px)] divide-y divide-border overflow-y-auto rounded-lg border border-border">
+        {listed.map((r) => {
+          const c = changeFor(review, r.id);
+          const on = c ? isOn(c) : false;
+          const target = c?.kind === "merge" ? rowOf(c.into) : undefined;
+          const zoomed = c?.frames.find((f) => f.file === zoom);
+          const why = meeting.speakers?.[r.id]?.is_me
+            ? "you, by your microphone"
+            : r.namedBy === "user"
+              ? "named by you"
+              : "not clear in the video";
+          return (
+            <div key={r.id} className="px-3 py-2.5">
+              <div className="flex items-center gap-2.5">
+                {c ? (
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    onChange={(e) =>
+                      setAccepted((a) => ({ ...a, [changeKey(c)]: e.target.checked }))
+                    }
+                    aria-label={`Apply the change for ${r.name}`}
+                    className="h-4 w-4 shrink-0 accent-[var(--fg)]"
+                  />
+                ) : (
+                  <span className="w-4 shrink-0" />
+                )}
+                <span className="flex w-36 shrink-0 items-center gap-1.5 text-[13px]">
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: r.color }} />
+                  <span className={clsx("truncate", c && on && "text-fg-muted line-through")}>
+                    {r.name}
+                  </span>
+                </span>
+                <ArrowRight
+                  className={clsx("h-3.5 w-3.5 shrink-0", c ? "text-fg-muted" : "text-transparent")}
+                />
+                <div className="min-w-0 flex-1 text-[13px]">
+                  {c?.kind === "rename" ? (
+                    <Input
+                      value={names[r.id] ?? ""}
+                      disabled={!on}
+                      onChange={(e) => setNames((n) => ({ ...n, [r.id]: e.target.value }))}
+                      aria-label={`New name for ${r.name}`}
+                      className="h-7"
+                    />
+                  ) : c?.kind === "merge" ? (
+                    <span
+                      className={clsx(
+                        "inline-flex min-w-0 items-center gap-1.5",
+                        !on && "text-fg-muted",
+                      )}
+                    >
+                      Same person as
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ background: target?.color }}
+                      />
+                      <span className="truncate font-medium">{finalName(c.into)}</span>
+                    </span>
+                  ) : c?.kind === "me" ? (
+                    <span className={clsx(!on && "text-fg-muted")}>
+                      You{(selfName ?? c.name) ? ` (${selfName ?? c.name})` : ""}
+                    </span>
+                  ) : (
+                    <span className="text-[12px] text-fg-subtle">Stays: {why}</span>
+                  )}
+                </div>
+                <span className="tabular w-14 shrink-0 text-right text-[12px] text-fg-muted">
+                  {formatDuration(r.talkMs)}
+                </span>
+              </div>
+              <div className="mt-2 flex items-center gap-3 pl-[26px]">
+                <MiniTimeline
+                  segments={r.segments}
+                  span={span}
+                  color={c?.kind === "merge" && on && target ? target.color : r.color}
+                />
+                {c?.frames.length ? (
+                  <div className="flex shrink-0 gap-1.5">
+                    {c.frames.map((f) => {
+                      const url = urls.get(f.file);
+                      return (
+                        <button
+                          key={f.file}
+                          type="button"
+                          onClick={() => setZoom(zoom === f.file ? null : f.file)}
+                          className={clsx(
+                            "relative overflow-hidden rounded-md border",
+                            zoom === f.file ? "border-fg" : "border-border hover:border-fg-subtle",
+                          )}
+                          title={`The frame at ${formatClock(f.at_ms)}`}
+                        >
+                          {url ? (
+                            <img
+                              src={url}
+                              alt=""
+                              className="h-11 w-[78px] object-cover"
+                              draggable={false}
+                            />
+                          ) : (
+                            <span className="flex h-11 w-[78px] items-center justify-center bg-subtle">
+                              <ScanFace className="h-3.5 w-3.5 text-fg-subtle" />
+                            </span>
+                          )}
+                          <span className="tabular absolute right-0.5 bottom-0.5 rounded bg-black/70 px-1 text-[10px] text-white">
+                            {formatClock(f.at_ms)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+              {zoomed ? (
+                <div
+                  className="mt-2 pl-[26px]"
+                  ref={(el) => el?.scrollIntoView({ block: "nearest", behavior: "smooth" })}
+                >
+                  {urls.get(zoomed.file) ? (
+                    <img
+                      src={urls.get(zoomed.file)}
+                      alt={`The frame at ${formatClock(zoomed.at_ms)}`}
+                      className="w-full rounded-lg border border-border"
+                      draggable={false}
+                    />
+                  ) : (
+                    <Notice>This frame is no longer kept. Read the names again to see it.</Notice>
+                  )}
+                  <p className="mt-1 text-[12px] text-fg-muted">
+                    At {formatClock(zoomed.at_ms)}, while {r.name} talked alone: the call app marks
+                    who is talking.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-3 text-[12px] text-fg-muted">
+        After: {after.length === 1 ? "1 speaker" : `${after.length} speakers`}
+        {after.length !== listed.length ? ` (now ${listed.length})` : ""}:{" "}
+        {after.map((r) => finalName(r.id)).join(", ")}
+      </p>
+      {hasNotes ? (
+        <label className="mt-3 flex items-start gap-2.5 text-[13px]">
+          <input
+            type="checkbox"
+            checked={rewrite}
+            disabled={!kept}
+            onChange={(e) => setRewrite(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg)]"
+          />
+          <span>
+            Write the notes again with the new names
+            <span className="block text-[12px] text-fg-muted">
+              One more request to your AI notes provider, with the same template.
+            </span>
+          </span>
+        </label>
+      ) : null}
+      {detail.busy ? (
+        <Notice className="mt-3">Wait until processing finishes to apply the names.</Notice>
+      ) : null}
+      {error ? (
+        <Notice tone="danger" className="mt-3">
+          {error}
+        </Notice>
+      ) : null}
+    </Dialog>
   );
 }
 
@@ -1023,15 +1396,28 @@ function CostBadge({ usage }: { usage?: UsageRecord[] }) {
 export function MeetingView({
   id,
   at,
+  review,
   router,
   info,
 }: {
   id: string;
   at?: number;
+  /** Open the review of names read from the video (see `Route`). */
+  review?: number;
   router: Router;
   info: AppInfo;
 }) {
   const { data: detail, error } = useMeeting(id);
+  const [reviewing, setReviewing] = useState(false);
+  // Opened from the sidebar's Names to review: once per request.
+  const reviewOpened = useRef<number | undefined>(undefined);
+  const hasReview = !!detail?.meeting.names_review;
+  useEffect(() => {
+    if (review && hasReview && reviewOpened.current !== review) {
+      reviewOpened.current = review;
+      setReviewing(true);
+    }
+  }, [review, hasReview]);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const [currentMs, setCurrentMs] = useState(0);
   const [tab, setTab] = useState<"notes" | "transcript">(at != null ? "transcript" : "notes");
@@ -1248,6 +1634,12 @@ export function MeetingView({
                       Could not read names from the video: {meeting.stages.speakers.error}
                     </Notice>
                   ) : null}
+                  {meeting.names_review ? (
+                    <NamesReviewBanner
+                      review={meeting.names_review}
+                      onReview={() => setReviewing(true)}
+                    />
+                  ) : null}
                   <SpeakerTimeline
                     speakers={speakers}
                     durationMs={meeting.duration_ms ?? 0}
@@ -1298,6 +1690,13 @@ export function MeetingView({
         </div>
       </div>
 
+      <NamesReviewDialog
+        detail={detail}
+        info={info}
+        rows={speakers}
+        open={reviewing && hasReview}
+        onClose={() => setReviewing(false)}
+      />
       <RenameSpeaker
         row={renaming}
         participants={participants}

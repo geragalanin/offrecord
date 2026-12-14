@@ -14,6 +14,7 @@ export const keys = {
   meeting: (id: string) => ["meeting", id] as const,
   search: (q: string) => ["search", q] as const,
   namingBacklog: ["naming-backlog"] as const,
+  reviewFrames: (id: string, at: string) => ["review-frames", id, at] as const,
 };
 
 export function useAppInfo() {
@@ -31,6 +32,16 @@ export function useMeeting(id: string) {
 /** Older video meetings whose speakers were never named from the video. */
 export function useNamingBacklog() {
   return useQuery({ queryKey: keys.namingBacklog, queryFn: api.namingBacklog });
+}
+
+/** The frames a meeting's review of names shows, while the review is open. */
+export function useReviewFrames(id: string, at: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.reviewFrames(id, at ?? ""),
+    queryFn: () => api.namesReviewFrames(id),
+    enabled: enabled && !!at,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
 }
 
 export function useSearch(query: string) {

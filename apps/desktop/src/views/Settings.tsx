@@ -285,23 +285,21 @@ const meetings = (n: number) => (n === 1 ? "1 meeting" : `${n} meetings`);
 function NameOlderMeetings({ info }: { info: AppInfo }) {
   const { data } = useNamingBacklog();
   const [confirm, setConfirm] = useState(false);
-  const [rewrite, setRewrite] = useState(true);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const n = data?.meetings ?? 0;
-  const withNotes = data?.with_notes ?? 0;
   if (!n && !result) return null;
 
   const start = async () => {
     setBusy(true);
     setError(null);
     try {
-      const queued = await api.nameSpeakersInLibrary(rewrite);
+      const queued = await api.nameSpeakersInLibrary();
       setResult(
         queued
-          ? `Naming speakers in ${meetings(queued)}, one at a time. Each shows Naming speakers… in the library while it runs.`
-          : "Nothing to name: these meetings are being processed.",
+          ? `Reading names in ${meetings(queued)}, one at a time. Each one waits for your review under Names to review in the sidebar.`
+          : "Nothing to read: these meetings are being processed.",
       );
       setConfirm(false);
     } catch (e) {
@@ -332,33 +330,17 @@ function NameOlderMeetings({ info }: { info: AppInfo }) {
         open={confirm}
         onOpenChange={setConfirm}
         title={`Name speakers in ${meetings(n)}?`}
-        description="A few frames of each video go to your AI notes provider, one meeting at a time. Names you typed stay. Speakers the video shows as one person are merged; you can separate them on the meeting page."
+        description="A few frames of each video go to your AI notes provider, one meeting at a time, in the background. Nothing changes until you review each meeting's names and apply them."
         footer={
           <>
             <Button onClick={() => setConfirm(false)}>Cancel</Button>
             <Button variant="primary" loading={busy} onClick={() => void start()}>
-              Name speakers
+              Read names
             </Button>
           </>
         }
       >
-        {withNotes ? (
-          <div className="flex items-start justify-between gap-6">
-            <div className="text-[13px]">
-              <div className="font-medium">Write notes again where names change</div>
-              <div className="mt-0.5 text-[12px] text-fg-muted">
-                {withNotes === n ? "They all have" : `${meetings(withNotes)} have`} notes with the
-                old names. Each rewrite is one more notes request, with the same template.
-              </div>
-            </div>
-            <Switch checked={rewrite} onChange={setRewrite} label="Write notes again" />
-          </div>
-        ) : null}
-        {error ? (
-          <Notice tone="danger" className="mt-3">
-            {error}
-          </Notice>
-        ) : null}
+        {error ? <Notice tone="danger">{error}</Notice> : null}
       </Dialog>
     </>
   );

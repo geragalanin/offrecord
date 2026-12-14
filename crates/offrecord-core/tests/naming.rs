@@ -260,8 +260,9 @@ async fn the_other_side_is_named_when_the_video_shows_one_person() {
     let three: &[&str] = &["Anna", "Boris", "Georgy G."];
     for (third, names, expected) in [
         ("Anna", two, &["Anna", "Me"][..]),
-        // Somebody no other frame shows: misread, or a second person.
-        ("Boris", two, &["Me", "Others"]),
+        // Somebody no other frame shows: misread, or a second person. Only
+        // that line stays open.
+        ("Boris", two, &["Anna", "Me", "Others"]),
         ("Boris", three, &["Anna", "Boris", "Me"]),
     ] {
         let openai = MockServer::start().await;
@@ -293,8 +294,9 @@ async fn the_other_side_is_named_when_the_video_shows_one_person() {
             });
             theirs.map(|s| s.start_ms / 1000).collect::<Vec<_>>()
         };
-        if expected.contains(&"Boris") {
-            assert_eq!((of("Anna"), of("Boris")), (vec![8, 32, 48], vec![24]));
+        if third == "Boris" {
+            let other = if names == two { "Others" } else { "Boris" };
+            assert_eq!((of("Anna"), of(other)), (vec![8, 32, 48], vec![24]));
         }
         // Frames never rename the user.
         assert_eq!(m.speakers["me"].name, "Me");

@@ -10,6 +10,7 @@ import {
   left,
   match,
   type Present,
+  restName,
   reviewSummary,
   stillFits,
   upToDate,
@@ -153,6 +154,19 @@ describe("a review of names from the video", () => {
       merges: {},
       names: { s2: "Anna", s7: "Boris" },
     });
+  });
+
+  it("takes a name read for a whole voice from what is left of it", () => {
+    const rest: NamesReview = {
+      ...review,
+      splits: [{ from: "s5", id: "s5-2", lines: [1000], rest: "Speaker 4" }],
+    };
+    expect(restName(rest, asRead, "s5")).toBe("Speaker 4");
+    expect(restName(rest, keep(rest, asRead, "s5-2", false), "s5")).toBeUndefined();
+    expect(restName(rest, asRead, "s2")).toBeUndefined();
+    // But not the name the user typed since.
+    const typed = upToDate(rest, { ...now, named: ["s5"] });
+    expect(restName(typed, asRead, "s5")).toBeUndefined();
   });
 
   it("says what it suggests", () => {

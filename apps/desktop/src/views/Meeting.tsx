@@ -78,6 +78,7 @@ import {
   left,
   match,
   type Present,
+  restName,
   reviewSummary,
   stillFits,
   upToDate,
@@ -630,7 +631,7 @@ function NamesReviewDialog({
       const change = changeFor(review, end);
       return selfName ?? (change?.kind === "me" ? change.name : undefined) ?? "Me";
     }
-    return rowOf(end)?.name ?? end;
+    return restName(review, decisions, end) ?? rowOf(end)?.name ?? end;
   };
   const after = left(review, decisions, ids);
   const before = speakers.filter((r) => r.id !== NOBODY).length;
@@ -694,13 +695,14 @@ function NamesReviewDialog({
           const fate = fateOf(review, decisions, r.id);
           const end = endsAs(review, decisions, r.id);
           const target = end === r.id ? undefined : rowOf(end);
-          const frames = c?.frames ?? unclear?.frames ?? [];
+          const frames = c?.frames.length ? c.frames : (unclear?.frames ?? []);
           const zoomed = frames.find((f) => f.file === zoom);
           const settled = meeting.speakers?.[r.id]?.is_me
             ? "you, by your microphone"
             : r.namedBy === "user" && !voice
               ? "named by you"
               : null;
+          const rest = restName(review, decisions, r.id);
           const why = unclear
             ? WHY[unclear.why]
             : r.namedBy === "video"
@@ -779,7 +781,7 @@ function NamesReviewDialog({
                               ? `Stays with ${rowOf(voice)?.name ?? voice}`
                               : c
                                 ? `Stays ${r.name}`
-                                : `Stays: ${why}`,
+                                : `${rest ? `Becomes ${rest}` : "Stays"}: ${why}`,
                           },
                           ...after
                             .filter((id) => id !== r.id)

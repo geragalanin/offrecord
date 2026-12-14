@@ -60,8 +60,14 @@ pub fn merge(
 pub fn split(meeting: &mut Meeting, transcript: &mut Transcript, split: &VoiceSplit) -> usize {
     let moved = transcript.split_speaker(&split.from, &split.lines, &split.id);
     if moved > 0
-        && let Some(voice) = meeting.speakers.get(&split.from).cloned()
+        && let Some(mut voice) = meeting.speakers.get(&split.from).cloned()
     {
+        if let Some(name) = &split.rest
+            && voice.named_by == Some(ChosenBy::Video)
+        {
+            voice = Speaker::new(name, voice.is_me);
+            meeting.speakers.insert(split.from.clone(), voice.clone());
+        }
         // Its other lines may have gone elsewhere since the frames were read.
         if !voice.is_me && !transcript.speaker_ids().contains(&split.from) {
             meeting.speakers.remove(&split.from);
@@ -295,6 +301,7 @@ mod tests {
             from: "s2".into(),
             id: "s2-2".into(),
             lines: vec![2000, 3000],
+            rest: None,
         };
         assert_eq!(split(&mut m, &mut t, &part), 2);
         // Only one of them is the user.

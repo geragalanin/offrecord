@@ -291,6 +291,11 @@ export interface VoiceSplit {
   id: string;
   /** When they start. */
   lines: number[];
+  /**
+   * What the voice is called from then on, if not as before: it keeps lines
+   * that may be anybody's, and its name was read for all of it.
+   */
+  rest?: string;
 }
 
 /** A speaker the video did not settle. */

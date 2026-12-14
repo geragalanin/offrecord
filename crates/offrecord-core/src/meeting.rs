@@ -234,6 +234,10 @@ pub struct VoiceSplit {
     pub id: String,
     /// When they start.
     pub lines: Vec<u64>,
+    /// What the voice is called from then on, if not as before: it keeps lines
+    /// that may be anybody's, and its name was read for all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<String>,
 }
 
 /// A voice that keeps its name although its frames were looked at.

@@ -31,7 +31,7 @@
 //! changes, with the frames that show them, wait in `meeting.json` until the
 //! user applies the ones they agree with ([`apply_review`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -46,7 +46,7 @@ use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::llm::{Image, JsonRequest, LlmClient, LlmError};
 use crate::meeting::{
     ChosenBy, FailedAttempt, MediaKind, Meeting, NameChange, NamesReview, Participant,
-    ProviderInfo, ReviewFrame, Speaker, StageStatus, Unclear, VoiceSplit,
+    ProviderInfo, ReviewFrame, Speaker, StageStatus, Unclear, VoiceSplit, Why,
 };
 use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, Resolved, llm_candidates};
@@ -171,10 +171,18 @@ pub struct Sighting {
     /// Every participant name readable in the frame.
     #[serde(default)]
     pub names: Vec<String>,
-    /// Somebody is marked whose name can't be read whole (`speaker` is empty
-    /// then).
+    /// What can be read of the name of whoever is marked, when something
+    /// covers the rest and nothing tells what it is (`speaker` is empty then).
     #[serde(skip)]
-    pub cut: bool,
+    pub cut: String,
+}
+
+impl Sighting {
+    /// Whether somebody is marked whose name can't be read whole, and who is
+    /// not the one called `name`.
+    pub(crate) fn marks_other_than(&self, name: &str) -> bool {
+        !self.cut.is_empty() && !fits(&self.cut, name)
+    }
 }
 
 /// What a speaker's frames agree on.
@@ -291,7 +299,7 @@ pub fn pick_moments(segments: &[Segment], skip: &dyn Fn(&str) -> bool, most: usi
         };
         let more = wanted.saturating_sub(share).min(room);
         let mut chosen = match id {
-            REMOTE => spread(all, LONE_PARTS),
+            REMOTE if share + more >= 2 * LONE_PARTS => spread(all, LONE_PARTS),
             _ => voices::evenly(all, share + more),
         };
         chosen.truncate(share + more);
@@ -442,6 +450,7 @@ pub fn tally(moments: &[Moment], sightings: &[Sighting]) -> BTreeMap<String, Ver
         selves: usize,
         names: Vec<(String, &'a str, usize)>,
         answered: usize,
+        cut: Vec<&'a Sighting>,
     }
     let mut by_speaker: BTreeMap<&str, Votes<'_>> = BTreeMap::new();
     let pairs = moments.iter().zip(sightings);
@@ -451,10 +460,14 @@ pub fn tally(moments: &[Moment], sightings: &[Sighting]) -> BTreeMap<String, Ver
             selves: 0,
             names: Vec::new(),
             answered: 0,
+            cut: Vec::new(),
         });
         v.frames += 1;
         if s.is_self {
             v.selves += 1;
+        }
+        if !s.cut.is_empty() {
+            v.cut.push(s);
         }
         let name = s.speaker.trim();
         if !name.is_empty() {
@@ -477,8 +490,10 @@ pub fn tally(moments: &[Moment], sightings: &[Sighting]) -> BTreeMap<String, Ver
             .enumerate()
             .max_by_key(|(i, (_, _, n))| (*n, std::cmp::Reverse(*i)))
             .map(|(_, e)| e);
+        // A part of a name that isn't theirs is somebody else, whoever it is.
+        let others = |name: &str| v.cut.iter().filter(|s| s.marks_other_than(name)).count();
         let name = top
-            .filter(|(_, _, n)| *n >= needed && n * 2 > v.answered)
+            .filter(|(_, name, n)| *n >= needed && n * 2 > v.answered + others(name))
             .map(|(_, name, _)| name.to_string());
         if name.is_some() || is_self {
             out.insert(id.to_string(), Verdict { name, is_self });
@@ -507,6 +522,35 @@ fn is_open(meeting: &Meeting, transcript: &Transcript, id: &str) -> bool {
             .speakers
             .get(id)
             .is_none_or(|s| !s.is_me && !typed_by_user(s, &meeting.participants))
+}
+
+/// The splits the frames tell of, for the meeting as it is now. What is left of
+/// a voice may be anybody's, so it loses a name that an earlier reading gave
+/// all of it.
+fn splits(meeting: &Meeting, found: &Found) -> Vec<VoiceSplit> {
+    let names = meeting.speakers.values().map(|s| s.name.clone());
+    let mut taken: BTreeSet<String> = names.collect();
+    let mut rest: BTreeMap<&String, String> = BTreeMap::new();
+    for voice in found.unclear.iter().filter(|u| u.why == Why::Unsure) {
+        let speaker = meeting.speakers.get(&voice.speaker);
+        if speaker.is_none_or(|s| s.named_by != Some(ChosenBy::Video)) {
+            continue;
+        }
+        let name = if voice.speaker == REMOTE {
+            "Others".to_string()
+        } else {
+            (1..)
+                .map(|n| format!("Speaker {n}"))
+                .find(|name| taken.insert(name.clone()))
+                .expect("there is always a free number")
+        };
+        rest.insert(&voice.speaker, name);
+    }
+    let mut splits = found.splits.clone();
+    for split in &mut splits {
+        split.rest = rest.get(&split.from).cloned();
+    }
+    splits
 }
 
 /// Decides merges and names from the verdicts. Speakers the frames show as
@@ -771,34 +815,45 @@ const CUT: char = '…';
 /// three, like "ova", end half the surnames of some languages.)
 const PART_LETTERS: usize = 4;
 
-/// A whole name and a part that fits it are two people when this many frames
-/// show them next to each other.
-const TWICE: usize = 2;
 /// A word this long may be misread, by this many letters.
 const MISREAD_WORD: usize = 6;
 const MISREAD_LETTERS: usize = 2;
+/// A spelling is rare next to one that this many times as many frames show.
+const RARE: usize = 4;
 
 /// A name as the model gives it, with one sign for what is covered.
 fn cut_name(name: &str) -> String {
     name.trim().replace("...", "…")
 }
 
-/// The one of `known` a partly covered name ("…lena", "Margaret Th…") must
-/// be. `None` when none or several fit.
-fn whole_name<'a>(part: &str, known: &'a [String]) -> Option<&'a String> {
+/// What a partly covered name ("…lena", "Margaret Th…") begins and ends with,
+/// as compared.
+fn ends_of(part: &str) -> Option<(String, String)> {
     let key = name_key(part);
     let (start, end) = key.split_once(CUT)?;
-    let (start, end) = (start.trim(), end.trim_start_matches(CUT).trim());
+    let end = end.trim_start_matches(CUT).trim();
+    Some((start.trim().to_string(), end.to_string()))
+}
+
+/// Whether a partly covered name may be this one.
+fn fits(part: &str, name: &str) -> bool {
+    let name = name_key(name);
+    ends_of(part).is_some_and(|(start, end)| {
+        name.len() > start.len() + end.len() && name.starts_with(&start) && name.ends_with(&end)
+    })
+}
+
+/// The one of `known` a partly covered name must be. `None` when none or
+/// several fit.
+fn whole_name<'a>(part: &str, known: &'a [String]) -> Option<&'a String> {
+    let (start, end) = ends_of(part)?;
     let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
-    if letters(start) + letters(end) < PART_LETTERS {
+    if letters(&start) + letters(&end) < PART_LETTERS {
         return None;
     }
-    let mut fits = known.iter().filter(|name| {
-        let name = name_key(name);
-        name.len() > start.len() + end.len() && name.starts_with(start) && name.ends_with(end)
-    });
-    let one = fits.next()?;
-    fits.next().is_none().then_some(one)
+    let mut fit = known.iter().filter(|name| fits(part, name));
+    let one = fit.next()?;
+    fit.next().is_none().then_some(one)
 }
 
 /// Completes names that something covers in some frames (call apps shorten
@@ -809,9 +864,12 @@ fn whole_name<'a>(part: &str, known: &'a [String]) -> Option<&'a String> {
 ///
 /// A part next to a whole name that it fits is either two people ("Anna
 /// Petrova" and "…rova", who is Elena Sidorova) or one shown twice (a
-/// presenter, the list of participants). The call page's list tells. Without
-/// it such a part is never completed, nor in other frames when this happens
-/// time and again.
+/// presenter, whose screen has their name too). It is one if the call page
+/// lists the whole name and nobody else whom the part fits, and the whole name
+/// is never marked next to it: a screen has no mark, but the list may lack
+/// somebody. Otherwise the part is never completed, nor in frames where it is
+/// alone. Several such pairs in one frame are the list of participants next to
+/// their tiles: one person each.
 fn complete_names(sightings: &mut [Sighting], listed: &Listed) {
     let mut known: Vec<String> = Vec::new();
     for name in sightings.iter().flat_map(|s| &s.names).chain(listed.all()) {
@@ -820,58 +878,62 @@ fn complete_names(sightings: &mut [Sighting], listed: &Listed) {
             known.push(name.trim().to_string());
         }
     }
-    let side = |part: &str| part.trim().starts_with(CUT);
-    let is_listed = |whole: &String| {
-        let mut all = listed.all();
-        !listed.others.is_empty() && all.any(|n| name_key(n) == name_key(whole))
+    // The whole name and which side of it is covered.
+    let part_of = |name: &String| -> Option<(String, bool)> {
+        let whole = name.contains(CUT).then(|| whole_name(name, &known))??;
+        Some((whole.clone(), name.trim().starts_with(CUT)))
     };
-    let next_to = |names: &[String], whole: &String| {
-        let key = name_key(whole);
-        names.iter().any(|n| name_key(n) == key)
+    let pairs = |names: &[String]| -> BTreeSet<(String, bool)> {
+        let next_to = |whole: &String| names.iter().any(|n| name_key(n) == name_key(whole));
+        let parts = names.iter().filter_map(part_of);
+        parts.filter(|(whole, _)| next_to(whole)).collect()
     };
-    let mut two_people: HashMap<(String, bool), usize> = HashMap::new();
-    for names in sightings.iter().map(|s| &s.names) {
-        let parts = names.iter().filter(|n| n.contains(CUT));
-        let mut both: Vec<(String, bool)> = parts
-            .filter_map(|part| Some((whole_name(part, &known)?.clone(), side(part))))
-            .filter(|(whole, _)| next_to(names, whole))
-            .collect();
-        both.sort();
-        both.dedup();
-        // Several such pairs at once are a list of everybody.
-        if let [pair] = &both[..] {
-            *two_people.entry(pair.clone()).or_insert(0) += 1;
+    // Parts seen next to the whole name, and whether that was marked there.
+    let mut beside: HashMap<(String, bool), bool> = HashMap::new();
+    for s in sightings.iter() {
+        let pairs = pairs(&s.names);
+        if pairs.len() == 1 {
+            for pair in pairs {
+                let marked = name_key(&s.speaker) == name_key(&pair.0);
+                *beside.entry(pair).or_insert(false) |= marked;
+            }
         }
     }
+    let is_listed = |whole: &String| {
+        let mut others = listed.others.iter();
+        others.any(|n| name_key(n) == name_key(whole))
+    };
     for s in sightings {
         let part = s.speaker.contains(CUT);
-        let names = s.names.clone();
+        let pairs = pairs(&s.names);
         for name in s.names.iter_mut().chain(std::iter::once(&mut s.speaker)) {
-            if name.contains(CUT)
-                && let Some(whole) = whole_name(name, &known)
-                && (is_listed(whole)
-                    || !next_to(&names, whole)
-                        && two_people.get(&(whole.clone(), side(name))) < Some(&TWICE))
-            {
-                *name = whole.clone();
+            let Some(part) = part_of(name) else {
+                continue;
+            };
+            let one_person = pairs.len() > 1 && pairs.contains(&part)
+                || beside
+                    .get(&part)
+                    .is_none_or(|marked| !marked && is_listed(&part.0));
+            if one_person {
+                *name = part.0;
             }
         }
         if s.speaker.contains(CUT) {
-            s.speaker.clear();
-            s.cut = true;
+            s.cut = std::mem::take(&mut s.speaker);
         } else if part && !s.names.contains(&s.speaker) {
             s.names.push(s.speaker.clone());
         }
     }
 }
 
-/// Whether two names may be one, misread in some frames: they differ in one
-/// long word, by a letter or two that are not its first. ("Anna" and "Inna" or
-/// "Petrov" and "Petrova" next to two first names are two people.)
+/// Whether two names may be one, misread in some frames: a first name and a
+/// surname at least, which differ in one long word, by a letter or two that are
+/// not its first. ("Martin" and "Marina", or "Petrov" and "Petrova" next to
+/// two first names, are two people.)
 fn may_be_misread(a: &str, b: &str) -> bool {
     let (a, b) = (name_key(a), name_key(b));
     let (a, b): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), b.split(' ').collect());
-    if a.len() != b.len() {
+    if a.len() != b.len() || a.len() < 2 {
         return false;
     }
     let mut other = a.iter().zip(&b).filter(|(a, b)| a != b);
@@ -897,11 +959,16 @@ fn letters_apart(a: &[char], b: &[char]) -> usize {
     row[b.len()]
 }
 
-/// Gives a name that was misread in some frames one spelling: the one
-/// known otherwise (`listed`), else the one most frames show. Small letters
-/// on small tiles lose some, and one person would come out as two. Names that
-/// some frame shows next to each other stay: those are two people.
+/// Gives a name that was misread in some frames one spelling: the one the call
+/// page lists, else the one most frames show. Small letters on small tiles lose
+/// some, and one person would come out as two.
+///
+/// Two people may have names that are as close. They stay two when some frame
+/// shows both, and without a sign that it is one person: the same somebody else
+/// is in sight next to both spellings, where a second person would be too, or
+/// one of them is rare.
 fn one_spelling(sightings: &mut [Sighting], listed: &Listed) {
+    #[derive(Default)]
     struct Name {
         key: String,
         /// As spelled, and how often.
@@ -910,12 +977,12 @@ fn one_spelling(sightings: &mut [Sighting], listed: &Listed) {
         listed: bool,
     }
     let mut names: Vec<Name> = Vec::new();
-    for name in listed.all() {
+    for name in &listed.others {
         names.push(Name {
             key: name_key(name),
             spelled: vec![(name.trim().to_string(), usize::MAX)],
-            frames: Vec::new(),
             listed: true,
+            ..Name::default()
         });
     }
     for (i, s) in sightings.iter().enumerate() {
@@ -928,9 +995,7 @@ fn one_spelling(sightings: &mut [Sighting], listed: &Listed) {
                 None => {
                     names.push(Name {
                         key,
-                        spelled: Vec::new(),
-                        frames: Vec::new(),
-                        listed: false,
+                        ..Name::default()
                     });
                     names.last_mut().expect("just pushed")
                 }
@@ -944,28 +1009,49 @@ fn one_spelling(sightings: &mut [Sighting], listed: &Listed) {
             }
         }
     }
+    let user: Vec<String> = listed.user.iter().map(|n| name_key(n)).collect();
+    // Everybody but the two and the user who is in sight in these frames.
+    let around = |frames: &[usize], a: &str, b: &str| -> Vec<String> {
+        let in_sight = frames.iter().flat_map(|i| &sightings[*i].names);
+        let keys = in_sight.map(|n| name_key(n));
+        keys.filter(|k| k != a && k != b && !k.contains(CUT) && !user.contains(k))
+            .collect()
+    };
     // Best known first, so that a misread name meets the right one.
     names.sort_by_key(|n| (!n.listed, std::cmp::Reverse(n.frames.len())));
-    let mut right: BTreeMap<&str, &str> = BTreeMap::new();
-    for (i, name) in names.iter().enumerate() {
-        let better = names[..i].iter().find(|other| {
-            !name.listed
-                && may_be_misread(&other.key, &name.key)
-                && !other.frames.iter().any(|f| name.frames.contains(f))
-        });
-        let spelling = match better {
-            Some(other) => right[other.key.as_str()],
-            None => {
-                let often = name.spelled.iter().rev().max_by_key(|(_, times)| *times);
-                often.map_or("", |(spelling, _)| spelling)
+    let mut people: Vec<Name> = Vec::new();
+    let mut right: BTreeMap<String, usize> = BTreeMap::new();
+    for name in names {
+        let same = people.iter().position(|other| {
+            let apart = other.frames.iter().any(|f| name.frames.contains(f));
+            if name.listed || apart || !may_be_misread(&other.key, &name.key) {
+                return false;
             }
-        };
-        right.insert(&name.key, spelling);
+            let next_to_other = around(&other.frames, &other.key, &name.key);
+            let next_to_name = around(&name.frames, &other.key, &name.key);
+            other.listed
+                || name.frames.len() * RARE <= other.frames.len()
+                || next_to_name.iter().any(|k| next_to_other.contains(k))
+        });
+        let person = same.unwrap_or(people.len());
+        right.insert(name.key.clone(), person);
+        match same {
+            // Whoever is seen next to this spelling is somebody else too.
+            Some(person) => people[person].frames.extend(name.frames),
+            None => people.push(name),
+        }
     }
+    let spelling: Vec<String> = people
+        .iter()
+        .map(|p| {
+            let often = p.spelled.iter().rev().max_by_key(|(_, times)| *times);
+            often.map_or(String::new(), |(spelling, _)| spelling.clone())
+        })
+        .collect();
     for s in sightings {
         for name in s.names.iter_mut().chain(std::iter::once(&mut s.speaker)) {
-            if let Some(spelling) = right.get(name_key(name).as_str()) {
-                *name = spelling.to_string();
+            if let Some(person) = right.get(&name_key(name)) {
+                *name = spelling[*person].clone();
             }
         }
     }
@@ -1365,7 +1451,7 @@ async fn run(
         Meeting::update_or(dir, meeting.clone(), |m| -> Result<Step, NamingError> {
             let before = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
             let (mut transcript, mut changed) = (before.clone(), m.clone());
-            let mut splits = found.splits.clone();
+            let mut splits = splits(m, &found);
             splits.retain(|s| {
                 is_open(m, &before, &s.from)
                     && speakers::split(&mut changed, &mut transcript, s) > 0
@@ -1401,7 +1487,7 @@ async fn run(
                         frames_read,
                         changes,
                         splits,
-                        unclear: seen.unclear(frames_dir)?,
+                        unclear: seen.unclear(&before, frames_dir)?,
                         participants: if m.participants.is_empty() {
                             participants_seen(&sightings)
                         } else {
@@ -1477,7 +1563,7 @@ impl Seen<'_> {
         // The frames of a part were taken for its whole voice.
         let part = self.found.splits.iter().find(|s| s.id == speaker);
         let voice = part.map_or(speaker, |s| &s.from);
-        self.keep(dir, voice, |s| {
+        self.keep(dir, voice, |_, s| {
             if verdict.is_self {
                 s.is_self
             } else {
@@ -1487,10 +1573,22 @@ impl Seen<'_> {
     }
 
     /// The voices nobody could name, with some of their frames.
-    fn unclear(&self, dir: &Path) -> std::io::Result<Vec<Unclear>> {
+    fn unclear(&self, transcript: &Transcript, dir: &Path) -> std::io::Result<Vec<Unclear>> {
         let mut out = self.found.unclear.clone();
         for voice in &mut out {
-            voice.frames = self.keep(dir, &voice.speaker, |_| true)?;
+            // Frames of lines that went to somebody show them.
+            let id = &voice.speaker;
+            let gone = self.found.splits.iter().filter(|s| s.from == *id);
+            let gone: Vec<u64> = gone.flat_map(|s| s.lines.iter().copied()).collect();
+            let stays = |at: u64| {
+                let mut lines = transcript.segments.iter();
+                !lines.any(|s| {
+                    s.speaker.as_deref() == Some(id)
+                        && (s.start_ms..=s.end_ms).contains(&at)
+                        && gone.contains(&s.start_ms)
+                })
+            };
+            voice.frames = self.keep(dir, id, |at, _| stays(at))?;
         }
         Ok(out)
     }
@@ -1501,14 +1599,14 @@ impl Seen<'_> {
         &self,
         dir: &Path,
         voice: &str,
-        fits: impl Fn(&Sighting) -> bool,
+        fits: impl Fn(u64, &Sighting) -> bool,
     ) -> std::io::Result<Vec<ReviewFrame>> {
         let mut out = Vec::new();
         for (k, ((moment, path), seen)) in self.frames.iter().zip(self.sightings).enumerate() {
             if out.len() >= REVIEW_FRAMES {
                 break;
             }
-            if moment.speaker != voice || !fits(seen) {
+            if moment.speaker != voice || !fits(moment.at_ms, seen) {
                 continue;
             }
             let file = format!("frame-{k:02}.jpg");
@@ -2257,6 +2355,109 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_shared_with_a_cut_name_is_not_all_hers() {
+        let sight: &[&str] = &["Anna", "Vincent…", "Vincent Moreau"];
+        let say = |id: &'static str, who: &'static str, n: usize| vec![(id, who, sight); n];
+        let frames = [
+            say("s1", "Anna", 3),
+            say("s1", "Vincent…", 9),
+            say("s2", "Vincent Moreau", 3),
+        ]
+        .concat();
+        let names = lines_by_name(after(&frames, None, &[]));
+        assert_eq!(names["Anna"], 3, "{names:?}");
+        assert_eq!((names["Speaker 1"], names["Vincent Moreau"]), (9, 3));
+    }
+
+    #[test]
+    fn a_part_of_their_own_name_is_nobody_else() {
+        // While Vincent shares his screen, his name is on it whole, and his
+        // tile has room for a part of it.
+        let sight: &[&str] = &["Vincent Moreau", "Anna"];
+        let shared: &[&str] = &["Vincent…", "Vincent Moreau", "Anna"];
+        let frames = [
+            vec![("s1", "Vincent Moreau", sight); 4],
+            vec![("s1", "Vincent…", shared); 3],
+            vec![("s2", "Anna", sight); 3],
+        ]
+        .concat();
+        let names = lines_by_name(after(&frames, None, &[]));
+        assert_eq!(
+            (names["Vincent Moreau"], names["Anna"]),
+            (7, 3),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn what_is_left_of_a_split_voice_loses_a_name_read_for_all_of_it() {
+        let mut m = meeting(&[("s1", "Anna"), ("s2", "Speaker 1"), ("s3", "Boris")]);
+        for id in ["s1", "s3"] {
+            m.speakers.get_mut(id).unwrap().named_by = Some(ChosenBy::Video);
+        }
+        let mut t = transcript(vec![
+            seg(0.0, 10.0, "s1"),
+            seg(20.0, 30.0, "s1"),
+            seg(40.0, 50.0, "s1"),
+            seg(60.0, 70.0, "s2"),
+            seg(80.0, 90.0, "s3"),
+            seg(100.0, 110.0, "s3"),
+        ]);
+        let part = |id: &str, at: u64| VoiceSplit {
+            from: id[..2].into(),
+            id: id.into(),
+            lines: vec![at],
+            rest: None,
+        };
+        let unclear = |speaker: &str, why: Why| Unclear {
+            speaker: speaker.into(),
+            why,
+            frames: vec![],
+        };
+        // Both parts of s1 are somebody's and a line is left. All of s3's are.
+        let found = Found {
+            splits: vec![part("s1-2", 0), part("s1-3", 20_000), part("s3-2", 80_000)],
+            unclear: vec![unclear("s1", Why::Unsure), unclear("s2", Why::Short)],
+            ..Found::default()
+        };
+        let before = t.clone();
+        for split in &splits(&m, &found) {
+            assert_eq!(speakers::split(&mut m, &mut t, split), 1);
+        }
+        assert_eq!(m.speakers["s1"].name, "Speaker 2");
+        assert_eq!(m.speakers["s1"].named_by, None);
+        assert_eq!(m.speakers["s3"].name, "Boris");
+        // A name the user typed meanwhile is the voice's all the same.
+        let mut typed = meeting(&[("s1", "Max")]);
+        typed.speakers.get_mut("s1").unwrap().named_by = Some(ChosenBy::User);
+        let rest = VoiceSplit {
+            rest: Some("Speaker 2".into()),
+            ..part("s1-2", 0)
+        };
+        assert_eq!(speakers::split(&mut typed, &mut before.clone(), &rest), 1);
+        assert_eq!(typed.speakers["s1"].name, "Max");
+
+        // The review shows only frames of the line that is left.
+        let tmp = tempfile::tempdir().unwrap();
+        let frames: Vec<(Moment, PathBuf)> = [5_000, 25_000, 45_000]
+            .map(|at_ms| {
+                let path = tmp.path().join(format!("{at_ms}.jpg"));
+                std::fs::write(&path, b"jpeg").unwrap();
+                let speaker = "s1".into();
+                (Moment { speaker, at_ms }, path)
+            })
+            .into();
+        let seen = Seen {
+            frames: &frames,
+            sightings: &vec![Sighting::default(); 3],
+            found: &found,
+        };
+        let unclear = seen.unclear(&before, tmp.path()).unwrap();
+        let at: Vec<u64> = unclear[0].frames.iter().map(|f| f.at_ms).collect();
+        assert_eq!(at, [45_000]);
+    }
+
+    #[test]
     fn the_first_look_never_takes_more_than_its_frames() {
         // An OpenAI transcript that was split before: "remote", which says
         // little now, and seven parts of it.
@@ -2273,6 +2474,9 @@ mod tests {
         let moments = first_look(&segments, &|id| id == ME);
         assert!(moments.len() <= MAX_FRAMES, "{}", moments.len());
         assert!(moments.iter().any(|m| m.speaker == ME));
+        // The few that are left for the rest are not all from its beginning.
+        let end = segments.last().unwrap().end_ms;
+        assert!(*at(&moments, REMOTE).last().unwrap() > end / 3);
         // Nobody to tell the user from: no frames of them.
         let diarized = [seg(0.0, 10.0, ME), seg(20.0, 30.0, "s2")];
         let moments = first_look(&diarized, &|id| id == ME);
@@ -2345,8 +2549,8 @@ mod tests {
         let cut = call(&["Anna", "Konstantin Vas…"], "Konstantin Vas…");
         let known = Some("Konstantin Vasiliev");
         assert_eq!(names_after(&cut, known), ["Anna", "Konstantin Vasiliev"]);
-        // Unknown, it may be a third person: a second look settles it.
-        assert_eq!(names_after(&cut, Some("Me")), ["Others", "Me"]);
+        // Unknown, it may be a third person, but the frames show who says what.
+        assert_eq!(names_after(&cut, Some("Me")), ["Anna", "Me"]);
     }
 
     /// s2's first two lines are Anna's (s1), the other one Boris's.
@@ -2384,6 +2588,7 @@ mod tests {
             from: "s2".into(),
             id: "s2-2".into(),
             lines: vec![50_000],
+            rest: None,
         }];
         r.unclear = vec![Unclear {
             speaker: "s3".into(),
@@ -2519,6 +2724,7 @@ mod tests {
             from: "s1".into(),
             id: "s1-2".into(),
             lines: vec![20_000],
+            rest: None,
         }];
         assert_eq!(speakers::split(&mut m, &mut t, &splits[0]), 1);
         let found = Found {
@@ -2628,7 +2834,8 @@ mod tests {
         assert_eq!(frames[0].at_ms, 1_000);
         assert!(dir.join(&frames[0].file).is_file());
         // Nobody could be read in s3's: the user may know the face.
-        let unclear = seen.unclear(&dir).unwrap();
+        let t = transcript(vec![seg(195.0, 205.0, "s3")]);
+        let unclear = seen.unclear(&t, &dir).unwrap();
         assert_eq!(unclear[0].frames[0].at_ms, 200_000);
         assert!(dir.join(&unclear[0].frames[0].file).is_file());
     }
@@ -2818,16 +3025,64 @@ mod tests {
         let known = read(frames[..5].to_vec(), &listed);
         assert_eq!(known, ["Milena Sokorova"; 5]);
         // Next to each other in one frame: two people.
-        let mut two = frames;
+        let mut two = frames.clone();
         two[1] = frame(2, "Milena Sokorova", &["Milena Sokolorova"]);
         let both = read(two, &[]);
         assert_eq!(both[0], "Milena Sokorova");
         assert_eq!(both[2], "Milena Sokolorova");
+        // Where one person is in sight at a time, nothing says that it is one,
+        // unless one spelling is rare.
+        let alone = |n: i64, name: &str| frame(n, name, &[]);
+        let names = [
+            "Ivan Morozov",
+            "Ivan Mironov",
+            "Ivan Morozov",
+            "Ivan Mironov",
+        ];
+        let turns = (1..).zip(names).map(|(n, name)| alone(n, name)).collect();
+        assert_eq!(read(turns, &[]), names);
+        let mut rare: Vec<_> = (1..5).map(|n| alone(n, "Ivan Morozov")).collect();
+        rare.push(alone(5, "Ivan Mirozov"));
+        assert_eq!(read(rare, &[]), ["Ivan Morozov"; 5]);
+    }
+
+    #[test]
+    fn names_side_by_side_stay_two_whatever_is_between_them() {
+        let one = |names: &[&str]| Sighting {
+            speaker: names[0].into(),
+            names: names.iter().map(|n| n.to_string()).collect(),
+            ..Sighting::default()
+        };
+        // The middle spelling is close to both others, who are seen together.
+        let mut seen = vec![
+            one(&["Ivan Morozov", "Boris"]),
+            one(&["Ivan Morozov", "Boris"]),
+            one(&["Ivan Morozin", "Ivan Merozin", "Boris"]),
+            one(&["Ivan Merozin", "Boris"]),
+        ];
+        one_spelling(&mut seen, &Listed::default());
+        assert_ne!(seen[2].names[0], seen[2].names[1]);
+    }
+
+    #[test]
+    fn nobody_is_corrected_into_a_user_whom_no_frame_shows() {
+        let listed = Listed {
+            user: vec!["Evgeny Orlovsky".into()],
+            ..Listed::default()
+        };
+        let seen = Sighting {
+            speaker: "Evgeny Orlovski".into(),
+            names: vec!["Evgeny Orlovski".into()],
+            ..Sighting::default()
+        };
+        let seen = together(vec![seen; 3], &listed);
+        assert_eq!(seen[0].speaker, "Evgeny Orlovski");
     }
 
     #[test]
     fn names_that_are_only_alike_stay_apart() {
         for (a, b) in [
+            ("Martin", "Marina"),
             ("Anna Petrova", "Inna Petrova"),
             ("Marina Orlova", "Karina Orlova"),
             ("Maria Orlova", "Marina Orlova"),
@@ -2894,16 +3149,17 @@ mod tests {
             read(frames.clone(), &[]),
             ["Vincent Moreau", "", "Anna Petrova", "", "", "Anna Petrova"]
         );
-        // The call page knows of one Vincent only: he is shown twice.
+        // The call page knows of one Vincent only, but its list may lack
+        // somebody: the whole name is marked as talking next to the part.
         let listed = ["Vincent Moreau", "Boris"].map(String::from);
-        assert_eq!(read(frames, &listed)[1], "Vincent Moreau");
+        assert_eq!(read(frames, &listed)[1], "");
     }
 
     #[test]
-    fn somebody_shown_twice_now_and_then_is_one_person() {
+    fn a_presenter_is_shown_twice_and_is_one_person() {
         let frame = |n: i64, speaker: &str, names: &[&str]| json!({"frame": n, "speaker": speaker, "is_self": false, "names": names});
         let value = json!({"frames": [
-            // A presenter: their own tile, and the main one.
+            // A presenter: their own tile, and their screen, which has no mark.
             frame(1, "Vincent…", &["Vincent…", "Vincent Moreau", "Boris"]),
             frame(2, "Vincent…", &["Vincent…", "Boris"]),
             // The list of participants is open: every name is there twice.
@@ -2911,10 +3167,20 @@ mod tests {
             frame(4, "Marg…", &["Vincent…", "Marg…", "Vincent Moreau", "Margaret Thornfield"]),
             frame(5, "Marg…", &["Vincent…", "Marg…"]),
         ]});
-        let s = sightings_from(value, 5, &[]).unwrap();
-        let read: Vec<&str> = s.iter().map(|s| s.speaker.as_str()).collect();
-        // Next to the whole name it may be anybody, in the other frames not.
-        assert_eq!(read, ["", "Vincent Moreau", "", "", "Margaret Thornfield"]);
+        let read = |listed: &[String]| -> Vec<String> {
+            let s = sightings_from(value.clone(), 5, listed).unwrap();
+            s.into_iter().map(|s| s.speaker).collect()
+        };
+        // Seen next to the whole name, it may be another Vincent, except where
+        // everybody is there twice.
+        let (vincent, margaret) = ("Vincent Moreau", "Margaret Thornfield");
+        assert_eq!(read(&[]), ["", "", vincent, margaret, margaret]);
+        // The call page knows of one.
+        let listed = [vincent, "Boris", margaret].map(String::from);
+        assert_eq!(
+            read(&listed),
+            [vincent, vincent, vincent, margaret, margaret]
+        );
     }
 
     #[test]

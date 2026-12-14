@@ -647,47 +647,58 @@ background and leaves the changes for review (below).
    that takes over 30 s means few keyframes (ffmpeg decodes from the last
    one); the remaining frames are skipped rather than decoding the video
    many times over.
-3. **One request** to the notes provider chain (the same order and fallback
-   as notes; any error answer hands over, since a model that can't see
-   images refuses with a 400 of its own). The JSON request carries the
-   frames as images, each after a caption with its number and time, and
-   the participant list from the call page as spelling help. The model is
-   never told which voice a frame belongs to: per frame it reports the
-   name marked as talking (empty when unsure, never guessed from a face or
-   read from a shared screen), whether that is the person recording ("You"),
-   and every name it can read. A name marked as talking that is not among
-   the names read in the same frame counts as a guess and is dropped: a
-   model that can't see images, but doesn't refuse them, may answer anyway.
-   A name something covers in part is copied as far as it can be read
-   ("…lena Ivanova") and completed in code, when exactly one name that another
-   frame or the call page shows whole fits it. A whole name next to such a part
-   may be two people ("Anna Petrova" and "…rova", who is Elena Sidorova) or one
-   shown twice (a presenter, the list of participants). The call page's list
-   tells; without it the part is not completed there, nor in other frames when
-   it happens twice. Apps shorten long names, and
-   the extension's own recording pill used to lie over the name on Meet's
-   bottom left tile, which left three of five voices unnamed in a real call.
-   New recordings have the pill in Meet's bottom bar, where the window is
-   wide enough (1200 px) to keep it off the call controls.
-   A name that differs from another in one long word by a letter or two is
-   the same name misread, unless some frame or the call page has both, and
-   gets the spelling most frames show. Claude's smallest model dropped a
-   syllable of one name on small tiles, and one person came out as two.
-   Otherwise it read 47 of 48 frames of that call right, and the last one not
-   at all, at about a thirtieth of Claude Opus's price per frame.
+3. **One request** to the notes provider chain (the same order and fallback as
+   notes; any error answer hands over, since a model that can't see images
+   refuses with a 400 of its own). The JSON request carries the frames as
+   images, each after a caption with its number and time, and the participant
+   list from the call page as spelling help. The model is never told which
+   voice a frame belongs to: per frame it reports the name marked as talking
+   (empty when unsure, never guessed from a face or read from a shared
+   screen), whether that is the person recording ("You"), and every name it
+   can read. A name marked as talking that is not among the names read in the
+   same frame counts as a guess and is dropped: a model that can't see images,
+   but doesn't refuse them, may answer anyway.
+
+   A name something covers in part is copied as far as it can be read ("…lena
+   Ivanova") and completed in code, when exactly one name that another frame
+   or the call page shows whole fits it. A whole name next to such a part may
+   be two people ("Anna Petrova" and "…rova", who is Elena Sidorova) or one
+   shown twice (a presenter, whose screen has their name too). It is one if
+   the call page lists the whole name and nobody is marked as talking under it
+   there: a screen has no mark, while the page's list alone may lack somebody.
+   Otherwise the part is not completed, nor in other frames. Several such
+   pairs in one frame are the list of participants next to their tiles, one
+   person each. Apps shorten long names, and the extension's own recording
+   pill used to lie over the name on Meet's bottom left tile, which left three
+   of five voices unnamed in a real call. New recordings have the pill in
+   Meet's bottom bar, where the window is wide enough (1200 px) to keep it off
+   the call controls.
+
+   A first name and surname that differ from another in one long word by a
+   letter or two may be the same name misread, and get the spelling that the
+   call page lists or most frames show. But Ivan Morozov and Ivan Mironov can
+   be on one call. They stay two when a frame or the call page has both, and
+   when nothing says that it is one person: the call page has one of them,
+   somebody else is in sight next to either (where both would be), or one
+   spelling is rare. A name of one word (Martin, Marina) is never corrected,
+   nor is anybody into the user. Claude's smallest model dropped a syllable of
+   one name on small tiles, and one person came out as two. Otherwise it read
+   47 of 48 frames of that call right, and the last one not at all, at about a
+   thirtieth of Claude Opus's price per frame.
 4. **Tally**, in code: a speaker's name needs a majority of the frames that
-   named anyone, and two agreeing frames when two or more were taken, so
-   one misread frame doesn't name anyone. Telling the model which frames
-   belong together would make it force them to agree, and hide exactly
-   the disagreements the tally needs.
+   marked anyone (a part of a name that can't be theirs is somebody else), and
+   two agreeing frames when two or more were taken, so one misread frame
+   doesn't name anyone. Telling the model which frames belong together would
+   make it force them to agree, and hide exactly the disagreements the tally
+   needs.
 5. **One second look**, for speakers these frames leave open: nobody could be
    read (six more frames each), or they show different people (sixteen, see
    [Several people in one voice](#several-people-in-one-voice)). It takes
    other moments, spread over the speaker's talk, in one more request to the
    model that answered the first, 36 frames at most and never a third time, so
-   the cost has a ceiling: 60 frames, $0.20 with Claude Sonnet (the default) and
-   twice that with Opus. If it fails, the first frames count, but a speaker they disagree on
-   keeps its automatic name.
+   the cost has a ceiling: 60 frames, $0.20 with Claude Sonnet (the default)
+   and twice that with Opus. If it fails, the first frames count, but a
+   speaker they disagree on keeps its automatic name.
 6. **Plan.** Speakers whose frames agree on the same person (names compared
    without case and spacing) are one person the transcript split in two:
    a long recording is transcribed in parts and someone silent where two
@@ -714,22 +725,30 @@ that doesn't tell voices apart leaves everyone but the user under "Others" (see
 [Models without times or speakers](#models-without-times-or-speakers-openai)).
 The frames tell who it is line by line (`offrecord_core::voices`):
 
-- **Who is in it.** For a diarized speaker, everyone with two of its frames and
-  15% of those that name anybody; less is a mark that came late. For "Others",
-  everyone marked whose name another frame shows too (one that no other frame
-  has was misread).
+- **Who is in it.** For a diarized speaker, everyone with two of its frames
+  and 15% of those that name anybody; less is a mark that came late. For
+  "Others", everyone marked whose name another frame shows too (one that no
+  other frame has was misread). One person is enough, next to somebody on the
+  phone or with a name that can't be read: they get their lines, and the rest
+  stays.
 - **Whose a line is.** Whoever is marked in a frame taken in it. For the lines
   between frames it depends on the call: in an interview people talk in long
   runs, and a frame speaks for the minutes around it; in a lively meeting it
-  says nothing about the next line. The frames tell which it is. They speak for
-  the lines between two neighbors that show the same person, or close to one,
-  as far apart as four in five neighbors still agree.
+  says nothing about the next line. The frames tell which it is. They speak
+  for the lines between two neighbors that show the same person, or close to
+  one, as far apart as four in five neighbors still agree. A frame that marks
+  the user says nothing about the others: the mark is still there from what
+  the user said. Only if the user's name is marked in more than a fifth of the
+  others' frames does somebody on the call have the same name, and those lines
+  stay open.
 - **What stays in doubt** stays with the speaker ("Others", "Speaker 4"), and
   so do lines of somebody who is marked without a name that can be read. A
   wrong name on somebody's words is worse than none. Only when the doubtful
   lines are 15% of the speaker's talk or less, and nobody's name is
   unreadable, do they go to the nearest frame's person: a speaker with a few
-  lines that are nobody's is more trouble than help.
+  lines that are nobody's is more trouble than help. If an earlier reading had
+  named the speaker, what is left is "Speaker 4" again: that name was read for
+  all of it.
 - **The result.** Everybody gets a speaker of their own ("s5-2"); when no line is
   left over, whoever talks most keeps the old one. The plan names and merges
   them like any other, and merging them undoes it. A line that an earlier merge
@@ -737,16 +756,17 @@ The frames tell who it is line by line (`offrecord_core::voices`):
   otherwise take it back from the person it is now known to be.
 
 Measured on that call with a program that reads the outline of the active tile
-off the video in place of the model: 99% of the others' talk got the right name
-and 1% a wrong one, against 88% and 12% if every label had got the name it fits
-best. With everyone but the user as one voice, as OpenAI leaves them, 79% got the
-right name, 2% a wrong one, and the rest stayed "Others". In simulated meetings
-of three to five people who take turns at random, 1 to 6% of that talk gets a
-wrong name, and from 20% (turns of 10 s, 90 minutes) to 97% (90 s, 30 minutes)
-the right one. A first version gave every line to the nearest frame: just as good
-on the real call, and up to half of the talk under a wrong name in those meetings.
-So a key for a provider that labels speakers stays the way to a group call, and
-the app says so while anybody is "Others".
+off the video in place of the model: 99% of the others' talk got the right
+name and 1% a wrong one, against 88% and 12% if every label had got the name
+it fits best. With everyone but the user as one voice, as OpenAI leaves them,
+79% got the right name (85% when the user's own is known), 2% a wrong one, and
+the rest stayed "Others". In simulated meetings of three to five people who
+take turns at random, 1 to 6% of that talk gets a wrong name, and from 20%
+(turns of 10 s, 90 minutes) to 97% (90 s, 30 minutes) the right one. A first
+version gave every line to the nearest frame: just as good on the real call,
+and up to half of the talk under a wrong name in those meetings. So a key for
+a provider that labels speakers stays the way to a group call, and the app
+says so while anybody is "Others".
 
 **The user's own tile** is marked while they talk too, and must not become one
 of the others. When a tile shows the user's name as the call page or Offrecord
@@ -760,13 +780,15 @@ their lines stay "Others"; nobody else gets them.
 **One person on the other side** needs fewer frames, which completes a
 one-on-one call. Up to twelve are taken: the longest and the shortest line in
 each sixth of the call, since someone who only puts in a sentence now and then
-is never in the longest ones. If at least three name the same person, and three
-of four mark anybody (somebody on the phone has no tile), none names another, and
-nobody else is in sight but the user, that is who "Others" is.
-Somebody else in sight may just listen: then 24 frames must name that one
-person, which takes the second look. Anything less stays "Others": a wrong
-name on a whole side of a call is worse. No frames are read when the call page
-listed one other person, who is named already.
+is never in the longest ones. If at least three name the same person, none
+names another, and nobody else is in sight but the user, that is who "Others"
+is. Somebody else in sight may just listen: then 24 frames must name that one
+person, which takes the second look. Either way three of four frames with
+tiles in sight must mark that person: somebody on the phone has no tile to
+mark (and a shared screen may hide them all, which says nothing). With fewer,
+the person gets only the lines whose frames show them, and the rest stays
+"Others": a wrong name on a whole side of a call is worse. No frames are read
+when the call page listed one other person, who is named already.
 
 **Review for meetings that already had speakers.** Right after
 transcription the changes go in at once (`naming::Mode::Apply`): every name

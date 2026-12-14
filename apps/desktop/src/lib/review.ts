@@ -71,7 +71,11 @@ export function upToDate(review: NamesReview, now: Present): NamesReview {
       changes.push({ kind: "rename", speaker: id, name, frames: c.frames });
     }
   }
-  return { ...review, changes, splits: review.splits?.filter((s) => now.shown.includes(s.id)) };
+  const splits = review.splits
+    ?.filter((s) => now.shown.includes(s.id))
+    // A voice keeps the name the user gave it.
+    .map((s) => (now.named.includes(s.from) ? { ...s, rest: undefined } : s));
+  return { ...review, changes, splits };
 }
 
 /** What the user decided about a review so far. */
@@ -144,6 +148,10 @@ export function endsAs(review: NamesReview, d: Decisions, id: string): string {
     at = to;
   }
 }
+
+/** What a voice is called once lines are split off it, if not as before. */
+export const restName = (review: NamesReview, d: Decisions, id: string): string | undefined =>
+  review.splits?.find((s) => s.from === id && fateOf(review, d, s.id).kind !== "back")?.rest;
 
 /** Speakers that are left, of those shown. */
 export const left = (review: NamesReview, d: Decisions, ids: string[]) =>

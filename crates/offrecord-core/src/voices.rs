@@ -76,7 +76,9 @@ pub(crate) struct Frames<'a> {
     me: Option<&'a str>,
     /// The user's names, as compared.
     user: Vec<String>,
-    /// Whether the user's names are sure: known, and on a tile.
+    /// Whether a mark of those names is the user's: they are known, on a tile,
+    /// and seldom marked while the others talk, or else somebody on the call
+    /// has the same name.
     sure: bool,
     /// Somebody marked while the user talks who may be the user.
     maybe: Option<String>,
@@ -87,8 +89,10 @@ pub(crate) struct Frames<'a> {
 enum Mark {
     /// One of the people in the voice.
     Person(usize),
-    /// Somebody who is none of them, or nobody can tell.
-    Unknown,
+    /// Somebody else, or nobody can tell who.
+    Stranger,
+    /// No tile is marked, or one that may be the user's.
+    Nobody,
 }
 
 /// Somebody marked in a voice's frames.
@@ -121,10 +125,11 @@ impl<'a> Frames<'a> {
             sightings,
             me: known.me,
             user: known.user.clone(),
-            sure: known.user.iter().any(on_a_tile),
+            sure: false,
             maybe: None,
         };
-        if frames.sure {
+        if known.user.iter().any(on_a_tile) {
+            frames.sure = known.user.iter().all(|key| frames.is_rare(key));
             return frames;
         }
         // The user's tile shows a name Offrecord doesn't know, or none: the
@@ -257,31 +262,50 @@ impl<'a> Frames<'a> {
         };
         let alone = people.len() == 1 && self.of(REMOTE).flat_map(|s| &s.names).all(known);
         let enough = if alone { LONE_FRAMES } else { SURE_FRAMES };
-        // Somebody on the phone has no tile to mark.
-        let marked = first.frames * 4 >= self.of(REMOTE).count() * 3;
+        // Nobody marked time and again is somebody without a tile, on the phone
+        // for example.
+        let telling = self.of(REMOTE).filter(|s| !shows_nothing(s)).count();
+        let marked = first.frames * 4 >= telling * 3;
+        let marked = marked && self.strangers(REMOTE, people) < PART_FRAMES;
         (first.frames >= enough && marked).then(|| first.name.clone())
     }
 
-    /// Whom each frame of a voice shows, in time order. A mark of the user is
-    /// left out when it is surely theirs: they asked something, and it was
-    /// still there. So is a frame of a diarized voice that marks nobody: it
-    /// says nothing, where under [`REMOTE`] it may be somebody on the phone.
+    /// Whom each frame of a voice shows, in time order, of those that tell. A
+    /// mark of the user is still there from what they said. Nobody marked may
+    /// be somebody on the phone, but not in a diarized voice, which is mostly
+    /// one person, nor where a frame has no tiles.
     fn marks(&self, voice: &str, people: &[&Person]) -> Vec<(u64, Mark)> {
         let pairs = self.asked.iter().zip(self.sightings);
         let mut out: Vec<(u64, Mark)> = pairs
             .filter(|(m, _)| m.speaker == voice)
             .filter_map(|(m, s)| {
                 let key = name_key(&s.speaker);
-                let nobody = key.is_empty() && !s.cut && !s.is_self;
-                if self.sure && self.user.contains(&key) || nobody && voice != REMOTE {
+                let user = self.user.contains(&key) || self.maybe.as_ref() == Some(&key);
+                // A part of a name may be one of them or somebody else.
+                let cut = !s.cut.is_empty() && !is_stranger(s, people.iter().copied());
+                let nobody = marks_nobody(s) || cut;
+                if s.is_self || user && self.sure || nobody && (voice != REMOTE || shows_nothing(s))
+                {
                     return None;
                 }
-                let person = people.iter().position(|p| !s.is_self && p.key == key);
-                Some((m.at_ms, person.map_or(Mark::Unknown, Mark::Person)))
+                let other = if nobody || user {
+                    Mark::Nobody
+                } else {
+                    Mark::Stranger
+                };
+                let person = people.iter().position(|p| p.key == key);
+                Some((m.at_ms, person.map_or(other, Mark::Person)))
             })
             .collect();
         out.sort_by_key(|(at, _)| *at);
         out
+    }
+
+    /// Frames of a voice that mark somebody whose name can't be read whole, and
+    /// who is none of the people in it.
+    fn strangers(&self, voice: &str, people: &[Person]) -> usize {
+        let other = |s: &&Sighting| is_stranger(s, people.iter());
+        self.of(voice).filter(other).count()
     }
 
     /// How many more frames a voice needs: none when the ones there are agree
@@ -292,6 +316,7 @@ impl<'a> Frames<'a> {
         }
         let people = self.people(voice);
         match people.len() {
+            1 if voice != REMOTE && self.strangers(voice, &people) > 0 => FOR_A_SPLIT,
             0 | 1 if voice != REMOTE && verdict.is_some() => 0,
             0 => FOR_A_NAME,
             1 if voice != REMOTE => FOR_A_NAME,
@@ -302,6 +327,21 @@ impl<'a> Frames<'a> {
             _ => FOR_A_SPLIT,
         }
     }
+}
+
+fn marks_nobody(s: &Sighting) -> bool {
+    s.cut.is_empty() && !s.is_self && s.speaker.trim().is_empty()
+}
+
+/// Whether a frame marks somebody whose name can't be read whole, and who is
+/// none of these people.
+fn is_stranger<'a>(s: &Sighting, mut people: impl Iterator<Item = &'a Person>) -> bool {
+    !s.cut.is_empty() && people.all(|p| s.marks_other_than(&p.name))
+}
+
+/// Whether a frame has no tiles, as when a shared screen fills the window.
+fn shows_nothing(s: &Sighting) -> bool {
+    marks_nobody(s) && s.names.iter().all(|n| n.trim().is_empty())
 }
 
 /// `n` moments all over a voice's talk: the longest stretch in each of `n`
@@ -385,6 +425,8 @@ pub(crate) fn found(
     let stretches = naming::solo_stretches(&transcript.segments, skip);
     let verdicts = naming::tally(frames.asked, frames.sightings);
     let ids = transcript.speaker_ids();
+    // What an earlier reading left of everyone else is several people's.
+    let rest = ids.iter().any(|id| id != REMOTE && id.starts_with(REMOTE));
     // Merged speakers keep their ids, for when they are separated.
     let merged = transcript.segments.iter();
     let merged = merged.filter_map(|s| s.original_speaker.clone());
@@ -393,26 +435,39 @@ pub(crate) fn found(
         if skip(&id) || frames.me == Some(id.as_str()) {
             continue;
         }
-        let verdict = verdicts.get(&id).cloned();
-        let user = verdict.as_ref().is_some_and(|v| v.is_self);
         let people = frames.people(&id);
-        let named = people.iter().map(|p| p.frames).sum();
+        let named: usize = people.iter().map(|p| p.frames).sum();
+        let strangers = frames.strangers(&id, &people);
         let is_part = |p: &&Person| frames.is_part(&id, p, named);
         let parts: Vec<&Person> = people.iter().filter(is_part).collect();
-        if !user && parts.len() > 1 && split(&id, &parts, transcript, frames, &mut taken, &mut out)
-        {
-            continue;
-        }
-        let all = stretches.get(id.as_str()).map_or(&[][..], |s| s);
-        let enough = frames.of(&id).count() >= FEW || frames.unseen(&id, all).is_empty();
         let verdict = if id == REMOTE {
-            frames.lone(&people).map(|name| Verdict {
+            let one = !rest && parts.len() < 2;
+            let name = frames.lone(&people).filter(|_| one);
+            name.map(|name| Verdict {
                 name: Some(name),
                 is_self: false,
             })
         } else {
-            verdict.filter(|_| enough || people.len() < 2)
+            verdicts.get(&id).cloned()
         };
+        // Several people, or one next to somebody nobody can name.
+        let several = match id.as_str() {
+            REMOTE => verdict.is_none() && !parts.is_empty(),
+            _ => {
+                let user = verdict.as_ref().is_some_and(|v| v.is_self);
+                // As many frames as for somebody who has a name.
+                let strangers = strangers >= PART_FRAMES
+                    && strangers * 100 >= (named + strangers) * PART_SHARE
+                    && !parts.is_empty();
+                !user && (parts.len() > 1 || strangers)
+            }
+        };
+        if several && split(&id, &parts, transcript, frames, &mut taken, &mut out) {
+            continue;
+        }
+        let all = stretches.get(id.as_str()).map_or(&[][..], |s| s);
+        let enough = frames.of(&id).count() >= FEW || frames.unseen(&id, all).is_empty();
+        let verdict = verdict.filter(|_| id == REMOTE || enough || people.len() < 2);
         let why = match verdict {
             Some(v) if !frames.in_the_room(&v) => {
                 out.verdicts.insert(id, v);
@@ -433,11 +488,14 @@ pub(crate) fn found(
 
 /// How far apart two neighboring frames may be and still speak for the lines
 /// between them when they show the same person: as far as most neighbors do
-/// (see [`AGREEING`]), or 0.
+/// (see [`AGREEING`]), or 0. A stranger next to one of the people is a change
+/// of talker like any other; two strangers may be one person or not.
 fn reach(marks: &[(u64, Mark)]) -> u64 {
+    let person = |mark: &Mark| matches!(mark, Mark::Person(_));
     let mut pairs: Vec<(u64, bool)> = marks
         .windows(2)
-        .filter(|w| w.iter().all(|(_, mark)| *mark != Mark::Unknown))
+        .filter(|w| w.iter().all(|(_, mark)| *mark != Mark::Nobody))
+        .filter(|w| w.iter().any(|(_, mark)| person(mark)))
         .map(|w| (w[1].0 - w[0].0, w[0].1 == w[1].1))
         .collect();
     pairs.sort();
@@ -456,7 +514,7 @@ fn reach(marks: &[(u64, Mark)]) -> u64 {
 fn whose(line: &Segment, marks: &[(u64, Mark)], reach: u64) -> Option<usize> {
     let person = |mark: Mark| match mark {
         Mark::Person(who) => Some(who),
-        Mark::Unknown => None,
+        Mark::Stranger | Mark::Nobody => None,
     };
     let first = marks.partition_point(|(at, _)| *at < line.start_ms);
     let after = marks.partition_point(|(at, _)| *at <= line.end_ms);
@@ -503,8 +561,9 @@ fn split(
     let doubt = lines.iter().zip(&whose).filter(|(_, who)| who.is_none());
     let doubt: u64 = doubt.map(|(s, _)| talk(s)).sum();
     // One odd frame means nothing, two are somebody whose name can't be read.
-    let strangers = marks.iter().filter(|(_, mark)| *mark == Mark::Unknown);
-    if doubt * 100 <= all * LEFTOVER && strangers.count() < PART_FRAMES {
+    let others = marks.iter();
+    let others = others.filter(|(_, mark)| matches!(mark, Mark::Stranger | Mark::Nobody));
+    if doubt * 100 <= all * LEFTOVER && others.count() < PART_FRAMES {
         for (line, who) in lines
             .iter()
             .zip(&mut whose)
@@ -512,7 +571,7 @@ fn split(
         {
             let named = marks.iter().filter_map(|(at, mark)| match mark {
                 Mark::Person(p) => Some((*at, *p)),
-                Mark::Unknown => None,
+                Mark::Stranger | Mark::Nobody => None,
             });
             let distance =
                 |at: u64| line.start_ms.saturating_sub(at) + at.saturating_sub(line.end_ms);
@@ -558,6 +617,7 @@ fn split(
                 from: voice.to_string(),
                 id: id.clone(),
                 lines,
+                rest: None,
             });
             id
         };
@@ -634,16 +694,14 @@ mod tests {
         found.verdicts.get(id).and_then(|v| v.name.clone())
     }
 
-    /// The name everyone but the user gets from frames of theirs (who is
+    /// The name all of everyone but the user gets from frames of theirs (who is
     /// marked, and all the names) and from frames of the user.
     fn lone(others: &[(&str, &[&str])], own: &[(&str, &[&str])], user: &[&str]) -> Option<String> {
         let theirs = others.iter().map(|(who, names)| (REMOTE, *who, *names));
         let all: Vec<_> = theirs
             .chain(own.iter().map(|(who, names)| (ME, *who, *names)))
             .collect();
-        let found = read(&all, user);
-        assert!(found.splits.is_empty(), "{found:?}");
-        name_of(&found, REMOTE)
+        name_of(&read(&all, user), REMOTE)
     }
 
     #[test]
@@ -670,19 +728,15 @@ mod tests {
         let last = [("Anna", both); 5];
         assert_eq!(lone(&call, &last, &["Georgy G."]).as_deref(), Some("Anna"));
         assert_eq!(lone(&call, &last, &[]), None);
-        // A second person's mark lingers into the user's lines: too few to
-        // take them for the user, or not in all of them.
+        // A second person is in sight, who may have said what no frame shows.
+        // Here every line has a frame, and they are all hers.
         let three: &[&str] = &["Anna", "Boris"];
         let group = [("Anna", three); 8];
-        assert_eq!(lone(&group, &[("Boris", three); 2], &[]), None);
-        let mixed = [
-            ("Boris", three),
-            ("Boris", three),
-            ("Boris", three),
-            ("Anna", three),
-        ];
-        assert_eq!(lone(&group, &mixed, &[]), None);
-        // Enough frames settle it all the same: Boris only listens.
+        let two = [("Boris", three); 2];
+        assert_eq!(lone(&group, &two, &[]).as_deref(), Some("Anna"));
+        let mixed = [&[("Boris", three); 3][..], &[("Anna", three)]].concat();
+        assert_eq!(lone(&group, &mixed, &[]).as_deref(), Some("Anna"));
+        // Enough frames settle it for the lines without one too.
         let long = [("Anna", three); SURE_FRAMES];
         assert_eq!(lone(&long, &[], &[]).as_deref(), Some("Anna"));
         // Nobody else in sight at all.
@@ -708,6 +762,39 @@ mod tests {
             ("Georgy G.", mine),
         ];
         assert_eq!(lone(&mine, &[], &["Georgy G."]), None);
+    }
+
+    #[test]
+    fn one_person_gets_her_lines_next_to_somebody_nobody_can_name() {
+        let sight: &[&str] = &["Anna", "Georgy"];
+        let say = |who: &'static str, n: usize| vec![(REMOTE, who, sight); n];
+        let named = |call: &[Vec<(&str, &str, &[&str])>]| {
+            let found = read(&call.concat(), &["Georgy"]);
+            let hers = found.splits.iter().map(|s| s.lines.len()).sum::<usize>();
+            (name_of(&found, REMOTE), name_of(&found, "remote-2"), hers)
+        };
+        let anna = Some("Anna".to_string());
+        // Somebody on the phone has no tile to mark.
+        let phone = named(&[say("Anna", 12), say("", 13)]);
+        assert_eq!(phone, (None, anna.clone(), 12));
+        // Two frames whose mark the model didn't see are not a person, more
+        // may be.
+        let two = [say("Anna", 3), say("", 1), say("Anna", 3), say("", 1)];
+        assert_eq!(named(&two), (anna.clone(), None, 0));
+        let four = [say("Anna", 4), say("", 2), say("Anna", 4), say("", 2)];
+        assert_eq!(named(&four), (None, anna.clone(), 8));
+        // A shared screen that hides the tiles says nothing either way.
+        let slides: Vec<(&str, &str, &[&str])> = vec![(REMOTE, "", &[]); 8];
+        let shared = named(&[say("Anna", 3), slides]);
+        assert_eq!(shared, (anna.clone(), None, 0));
+        // Somebody else with the user's name is not Anna either.
+        let namesake = named(&[say("Anna", 4), say("Georgy", 4), say("Anna", 4)]);
+        assert_eq!(namesake, (None, anna, 8));
+        // What an earlier reading left of them is several people's, though
+        // these frames show one.
+        let parts = vec![("remote-2", "Boris", sight); 3];
+        let left = [say("Anna", 4), say("", 1), parts].concat();
+        assert_eq!(name_of(&read(&left, &["Georgy"]), REMOTE), None);
     }
 
     #[test]
@@ -768,7 +855,11 @@ mod tests {
         let sight = &["Anna", "Boris", "Clara"];
         let seen: Vec<Sighting> = marked
             .map(|n| Sighting {
-                cut: n.is_empty(),
+                cut: if n.is_empty() {
+                    "Vinc…".into()
+                } else {
+                    String::new()
+                },
                 ..sighting(n, sight)
             })
             .collect();

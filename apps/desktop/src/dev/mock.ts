@@ -549,14 +549,16 @@ const reviewFrames: Record<string, string> = {
   "frame-09.jpg": fakeFrame(tiles, 1),
   "frame-10.jpg": fakeFrame(tiles, -1),
   "frame-11.jpg": fakeFrame(tiles, -1),
+  "frame-12.jpg": fakeFrame(tiles, -1),
 };
 
 /**
  * Design review: an older meeting whose names were read from the video in
  * the background and wait for review. The transcript gave Anna a second id
  * (s4) in its last part and took her and Sergey for one voice (s5) in the
- * middle, where the frames don't tell whose every line is; nobody is marked
- * while s6 talks, and s7 says too little.
+ * middle, where the frames don't tell whose every line is (an earlier reading
+ * called all of it Anna); nobody is marked while s6 talks, and s7 says too
+ * little.
  */
 const reviewed: MeetingDetail = (() => {
   const d = structuredClone(detail);
@@ -571,7 +573,7 @@ const reviewed: MeetingDetail = (() => {
       s2: { name: "Speaker 1" },
       s3: { name: "Speaker 2" },
       s4: { name: "Speaker 3" },
-      s5: { name: "Speaker 4" },
+      s5: { name: "Anna Petrova", named_by: "video" },
       s6: { name: "Speaker 5" },
       s7: { name: "Speaker 6" },
     },
@@ -625,17 +627,14 @@ const reviewed: MeetingDetail = (() => {
         },
       ],
       splits: [
-        { from: "s5", id: "s5-2", lines: [] },
-        { from: "s5", id: "s5-3", lines: [] },
+        { from: "s5", id: "s5-2", lines: [], rest: "Speaker 4" },
+        { from: "s5", id: "s5-3", lines: [], rest: "Speaker 4" },
       ],
       unclear: [
         {
           speaker: "s5",
           why: "unsure",
-          frames: [
-            { file: "frame-09.jpg", at_ms: 252_000 },
-            { file: "frame-08.jpg", at_ms: 272_000 },
-          ],
+          frames: [{ file: "frame-12.jpg", at_ms: 262_000 }],
         },
         {
           speaker: "s6",
@@ -680,6 +679,7 @@ function applyReview(choice: NamesChoice) {
     for (const s of segments) {
       if (s.speaker === split.from && split.lines.includes(s.start_ms)) s.speaker = split.id;
     }
+    if (split.rest) speakers[split.from] = { name: split.rest };
     speakers[split.id] = speakers[split.from] ?? { name: split.id };
   }
   for (const [from, into] of Object.entries(choice.merges)) {

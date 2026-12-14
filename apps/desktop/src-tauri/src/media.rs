@@ -9,6 +9,14 @@
 //! request that names its end gets all of it, however long: the WebM player of
 //! macOS takes the end of an answer for the end of the recording. Which files
 //! may be read is still up to the asset protocol scope.
+//!
+//! Tauri trusts a page from a scheme the app registers like the app itself and
+//! lets it call every command. So nothing here may work as a page: the library
+//! holds text from outside, such as the names people join a call with. Files
+//! other than sound, video and pictures have no type a web view shows, and
+//! `Content-Security-Policy: sandbox` stops scripts in whatever it opens.
+//! There is no `Access-Control-Allow-Origin` either: the player and thumbnails
+//! do without it, `fetch` and Web Audio on these files would need it.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -20,8 +28,9 @@ use tauri::path::SafePathBuf;
 use tauri::utils::mime_type::MimeType;
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
-/// Sent for "from here to the end", the same as Tauri does. The player asks
-/// again where the answer stopped, and hours of video stay out of memory.
+/// Sent for "from here to the end", the same as Tauri does. Chromium, which
+/// asks this way, asks again where the answer stopped, and hours of video stay
+/// out of memory.
 const OPEN_END_BYTES: u64 = 1000 * 1024;
 
 /// Handler for `asset:` requests.
@@ -42,14 +51,17 @@ fn answer(request: &Request<Vec<u8>>, allowed: impl Fn(&Path) -> bool) -> Respon
     // `SafePathBuf` refuses `..`.
     let path = match SafePathBuf::new(path.as_ref().into()) {
         Ok(path) if allowed(path.as_ref()) => path,
-        _ => return empty(StatusCode::FORBIDDEN),
+        _ => {
+            tracing::warn!(file = %path, "the web view asked for a file outside the library");
+            return empty(StatusCode::FORBIDDEN);
+        }
     };
-    let range = request
-        .headers()
-        .get(header::RANGE)
-        .and_then(|r| r.to_str().ok());
+    // HTTP defines ranges for GET only.
+    let range = (request.method() == Method::GET)
+        .then(|| request.headers().get(header::RANGE)?.to_str().ok())
+        .flatten();
     read(path.as_ref(), range, request.method() == Method::HEAD).unwrap_or_else(|e| {
-        tracing::error!("reading a file for the player failed: {e}");
+        tracing::warn!(file = %path.display(), "not read for the web view: {e}");
         empty(match e.kind() {
             io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
             io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
@@ -67,13 +79,11 @@ fn empty(status: StatusCode) -> Response<Vec<u8>> {
 fn read(path: &Path, range: Option<&str>, head: bool) -> io::Result<Response<Vec<u8>>> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
-    // The type comes from the first bytes: an imported file can have any name.
     let mut first = Vec::new();
     (&mut file).take(8192).read_to_end(&mut first)?;
-    let response = Response::builder().header(
-        header::CONTENT_TYPE,
-        MimeType::parse(&first, &path.to_string_lossy()),
-    );
+    let response = Response::builder()
+        .header(header::CONTENT_TYPE, media_type(&first, path))
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox");
 
     let (response, start, size) = match range.map_or(Part::Whole, |r| part(r, len)) {
         Part::Whole => (response, 0, len),
@@ -106,6 +116,22 @@ fn read(path: &Path, range: Option<&str>, head: bool) -> io::Result<Response<Vec
         .map_err(io::Error::other)
 }
 
+/// The type of a sound, a video or a picture, from its first bytes; an imported
+/// file can have any name. Anything else, and SVG, which can hold scripts, gets
+/// the type of unknown data. Players that find such a file still try it by its
+/// name (3GP).
+fn media_type(first: &[u8], path: &Path) -> String {
+    let found = MimeType::parse(first, &path.to_string_lossy());
+    let is_media = ["audio/", "video/", "image/"]
+        .iter()
+        .any(|kind| found.starts_with(kind));
+    if is_media && !found.starts_with("image/svg") {
+        found
+    } else {
+        "application/octet-stream".into()
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Part {
     Whole,
@@ -131,9 +157,7 @@ fn part(range: &str, len: u64) -> Part {
         (Ok(start), Ok(end)) if start <= end => (start, end),
         (Ok(start), Err(_)) if to.is_empty() => (start, start.saturating_add(OPEN_END_BYTES - 1)),
         // `-500`: the last 500 bytes.
-        (Err(_), Ok(count)) if from.is_empty() && count > 0 => {
-            (len.saturating_sub(count), u64::MAX)
-        }
+        (Err(_), Ok(count)) if from.is_empty() => (len.saturating_sub(count), u64::MAX),
         // Several parts at once, or not a range: HTTP allows the whole file.
         _ => return Part::Whole,
     };
@@ -226,10 +250,55 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.body()[..] == bytes[..]);
 
-        let head = Request::builder().method("HEAD").uri(uri(&path));
-        let response = answer(&head.body(Vec::new()).unwrap(), |_| true);
+        let head = Request::builder()
+            .method("HEAD")
+            .header("Range", "bytes=0-9");
+        let head = head.uri(uri(&path)).body(Vec::new()).unwrap();
+        let response = answer(&head, |_| true);
+        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(header(&response, "content-length"), "1500000");
         assert!(response.body().is_empty());
+    }
+
+    #[test]
+    fn a_part_past_the_end_is_refused_with_the_length() {
+        let (_dir, path, _) = file(100);
+        let response = ask(&path, Some("bytes=100-"));
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(header(&response, "content-range"), "bytes */100");
+        assert!(response.body().is_empty());
+    }
+
+    #[test]
+    fn nothing_in_the_library_opens_as_a_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask_for = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let response = ask(&path, None);
+            assert_eq!(header(&response, "content-security-policy"), "sandbox");
+            header(&response, "content-type").to_string()
+        };
+        // A name someone joined the call with.
+        let page = b"# Call\n\n<script>alert(1)</script>";
+        for name in [
+            "transcript.md",
+            "timeline.jsonl",
+            "meeting.json",
+            "page.html",
+            "notes.txt",
+            "icon.svg",
+            "no extension",
+            "video.mp4.md",
+        ] {
+            assert_eq!(ask_for(name, page), "application/octet-stream", "{name}");
+        }
+        // The content decides, not the name.
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0];
+        assert_eq!(ask_for("thumbnail.bak", &jpeg), "image/jpeg");
+        let mut webm = b"\x1a\x45\xdf\xa3\x8b\x42\x82\x84webm".to_vec();
+        webm.resize(300, 0);
+        assert_eq!(ask_for("Recording", &webm), "video/webm");
     }
 
     #[test]
@@ -246,8 +315,9 @@ mod tests {
         assert_eq!(part("bytes=100-200", 100), Part::Outside);
         assert_eq!(part("bytes=0-", 0), Part::Outside);
         assert_eq!(part("bytes=-5", 0), Part::Outside);
+        assert_eq!(part("bytes=-0", 100), Part::Outside);
 
-        for other in ["bytes=0-1,5-9", "bytes=9-5", "bytes=-", "bytes=-0", "x=0-1"] {
+        for other in ["bytes=0-1,5-9", "bytes=9-5", "bytes=-", "x=0-1"] {
             assert_eq!(part(other, 100), Part::Whole, "{other}");
         }
 

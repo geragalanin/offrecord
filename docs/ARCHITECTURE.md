@@ -403,14 +403,23 @@ after about an hour the one of the sound is bigger than 1000 KB, so the video
 played without sound, and an audio file of more than an hour and a half didn't
 open. A request that names its end now gets all of it, whatever the length of
 the recording. One without an end still gets 1000 KB at a time, so hours of
-video stay out of memory. The asset protocol scope still decides which files
-can be read: those in the library folder.
+video video stay out of memory. The asset protocol scope still decides which files
+can be read: those in the library folder. On Linux Tauri's GStreamer plugin
+reads the media itself; this handler serves the thumbnails there.
+
+Tauri trusts a page from a scheme the app registers like the app's own pages
+and lets it call every command, and the library holds text from outside: the
+names people join a call with are in the transcript. So library files never
+work as pages. Only sound, video and pictures (not SVG) get their type,
+anything else is sent as unknown data, and every answer carries
+`Content-Security-Policy: sandbox`, which stops scripts. Links in notes open
+in the browser, so a click doesn't take the app's window to a website.
 
 What plays is up to the web view. On macOS MP4 and M4A, the formats Offrecord
 records in, are read in small parts, so a ten-hour recording opens as fast as
 a short one. An imported WebM is loaded whole (WebKit's player for it works
-that way) and takes three to four times its size in memory. MKV, AVI and WMA
-don't play there; they are transcribed like the rest.
+that way): opening one of 450 MB took 1.3 GB of memory. MKV, AVI and WMA don't
+play there; they are transcribed like the rest.
 
 ### Following playback in the transcript
 

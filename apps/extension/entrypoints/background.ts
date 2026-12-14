@@ -405,12 +405,10 @@ export default defineBackground(() => {
     if (command !== TOGGLE_COMMAND) return;
     const state = await getState();
     if (state.status === "recording") return stop("user");
-    if (tab?.id === undefined) return;
-    const result = await start(tab.id);
-    // Where nobody waits for an answer, the page has to say it.
-    if (!result.ok && result.code === "needs-invocation") {
-      await setIdle(tab.id, { error: result.message });
-    }
+    // The key press gives access to the tab. Chrome refuses only a tab that is
+    // loading another site by now, where nothing could show it, and the next
+    // click on the icon, which a message would ask for, gives access anyway.
+    if (tab?.id !== undefined) await start(tab.id);
   });
 
   browser.tabs.onRemoved.addListener(async (tabId) => {

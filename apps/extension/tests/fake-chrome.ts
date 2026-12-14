@@ -84,7 +84,9 @@ export class FakeChrome {
     return this.contexts.some((c) => c.kind === "popup");
   }
 
-  pressShortcut(): void {
+  /** Gives access to the tab, as Chrome does, unless it is `refused` (a tab moving to another site). */
+  pressShortcut({ refused = false } = {}): void {
+    if (!refused) this.invoked.add(this.activeTab);
     void this.shortcut("toggle-recording", this.tabs.get(this.activeTab));
   }
 

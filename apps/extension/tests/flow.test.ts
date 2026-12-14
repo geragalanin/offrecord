@@ -171,11 +171,14 @@ describe("an error", () => {
     expect(card()).toBeNull();
   });
 
-  it("says when Chrome did not take the shortcut for a click", async () => {
+  it("is not made up when Chrome refuses a key press", async () => {
     chrome.invoked.delete(CALL);
-    chrome.pressShortcut();
+    chrome.pressShortcut({ refused: true });
     await wait();
-    expect(card()).toContain("one more click on the Offrecord icon");
+    expect(card()).toBeNull();
+    await chrome.clickIcon();
+    await wait();
+    expect(popup()).not.toContain("click");
   });
 });
 

@@ -92,19 +92,16 @@ pub fn canonical<'a>(existing: impl IntoIterator<Item = &'a str>, tag: &str) -> 
 /// one meeting folder, rewriting `meeting.json` only if they change. Returns
 /// the meeting as it is now and whether it changed.
 pub fn edit(dir: &Path, add: &[String], remove: &[String]) -> std::io::Result<(Meeting, bool)> {
-    let mut m = Meeting::load(dir)?;
-    let before = m.tags.clone();
-    for tag in remove {
-        self::remove(&mut m.tags, tag);
-    }
-    for tag in add {
-        self::add(&mut m.tags, tag);
-    }
-    let changed = m.tags != before;
-    if changed {
-        m.save(dir)?;
-    }
-    Ok((m, changed))
+    Meeting::update(dir, |m| {
+        let before = m.tags.clone();
+        for tag in remove {
+            self::remove(&mut m.tags, tag);
+        }
+        for tag in add {
+            self::add(&mut m.tags, tag);
+        }
+        m.tags != before
+    })
 }
 
 /// Renames a tag (`to` = `Some`) or removes it (`None`) in each meeting
@@ -126,14 +123,10 @@ fn retag_one(dir: &Path, from: &str, to: Option<&str>) -> std::io::Result<bool> 
     if !dir.join(MEETING_FILE).is_file() {
         return Ok(false);
     }
-    let mut m = Meeting::load(dir)?;
-    let changed = match to {
+    let (_, changed) = Meeting::update(dir, |m| match to {
         Some(to) => rename(&mut m.tags, from, to),
         None => remove(&mut m.tags, from),
-    };
-    if changed {
-        m.save(dir)?;
-    }
+    })?;
     Ok(changed)
 }
 

@@ -47,7 +47,9 @@ pub struct OffrecordServer {
     index_path: Option<PathBuf>,
     library: Option<PathBuf>,
     /// Tool calls run concurrently (agents send several at once): tag edits
-    /// take turns, so two edits of one `meeting.json` can't undo each other.
+    /// take turns, so a new tag sent in two spellings gets one, from the call
+    /// that comes first. (`Meeting::update` keeps edits of one `meeting.json`
+    /// from undoing each other, the app's included.)
     edit_lock: Arc<Mutex<()>>,
     tool_router: ToolRouter<Self>,
     /// The app that started this process is recorded (stdio: one app each).

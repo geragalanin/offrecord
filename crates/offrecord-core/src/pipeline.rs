@@ -218,19 +218,17 @@ pub async fn transcribe_meeting(
     cfg: &Config,
     ff: &Ffmpeg,
 ) -> Result<UsageRecord, PipelineError> {
-    let mut meeting = Meeting::load(dir)?;
-    meeting.stages.transcribe.set(StageStatus::Running, None);
-    meeting.save(dir)?;
+    let (mut meeting, ()) = Meeting::update(dir, |m| {
+        m.stages.transcribe.set(StageStatus::Running, None);
+    })?;
 
     let result = run_transcription(dir, cfg, ff, &mut meeting).await;
     if let Err(e) = &result {
-        // Reload: the run may have changed nothing, but keep any user edits.
-        let mut latest = Meeting::load(dir).unwrap_or(meeting);
-        latest
-            .stages
-            .transcribe
-            .set(StageStatus::Failed, Some(e.to_string()));
-        latest.save(dir)?;
+        Meeting::update_or(dir, meeting, |m| {
+            m.stages
+                .transcribe
+                .set(StageStatus::Failed, Some(e.to_string()));
+        })?;
     }
     let _ = std::fs::remove_dir_all(dir.join(".work"));
     result
@@ -435,17 +433,6 @@ async fn run_transcription(
     };
     transcript.save(dir)?;
 
-    // Re-read so concurrent title/speaker edits from the UI are not lost.
-    let mut latest = Meeting::load(dir)?;
-    for (id, speaker) in speakers {
-        latest.speakers.entry(id).or_insert(speaker);
-    }
-    if latest.participants.is_empty() {
-        latest.participants = participants;
-    }
-    if latest.language.is_none() {
-        latest.language = detected;
-    }
     // What this cost: what the provider charged when it says (OpenRouter
     // does, overlaps between parts included), else an estimate from the
     // audio sent (both tracks in split mode).
@@ -454,32 +441,45 @@ async fn run_transcription(
         (Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
         _ => duration(&media_path),
     };
-    let record = UsageRecord {
-        at: Utc::now(),
-        kind: UsageKind::Transcription,
-        provider: resolved.provider.id.to_string(),
-        model: resolved.model.clone(),
-        meeting_id: Some(latest.id.clone()),
-        meeting_title: Some(latest.title.clone()),
-        audio_ms: Some(audio_ms),
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: reported
-            .or_else(|| pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms)),
-        cost_reported: reported.is_some(),
-    };
-    latest.usage.push(record.clone());
-    latest.transcription = Some(ProviderInfo {
-        provider: resolved.provider.id.to_string(),
-        model: resolved.model,
-        at: Utc::now(),
-        template: None,
-        failed,
-    });
-    latest.stages.transcribe.set(StageStatus::Done, None);
-    latest.save(dir)?;
+    // Applied to the meeting as it is now: the title, speakers or tags may
+    // have been edited during the run.
+    let (latest, record) = Meeting::update(dir, |m| {
+        for (id, speaker) in speakers {
+            m.speakers.entry(id).or_insert(speaker);
+        }
+        if m.participants.is_empty() {
+            m.participants = participants;
+        }
+        if m.language.is_none() {
+            m.language = detected;
+        }
+        let record = UsageRecord {
+            at: Utc::now(),
+            kind: UsageKind::Transcription,
+            provider: resolved.provider.id.to_string(),
+            model: resolved.model.clone(),
+            meeting_id: Some(m.id.clone()),
+            meeting_title: Some(m.title.clone()),
+            audio_ms: Some(audio_ms),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            cost_usd: reported
+                .or_else(|| pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms)),
+            cost_reported: reported.is_some(),
+        };
+        m.usage.push(record.clone());
+        m.transcription = Some(ProviderInfo {
+            provider: resolved.provider.id.to_string(),
+            model: resolved.model,
+            at: Utc::now(),
+            template: None,
+            failed,
+        });
+        m.stages.transcribe.set(StageStatus::Done, None);
+        record
+    })?;
     transcript::write_markdown(dir, &latest, &transcript)?;
     *meeting = latest;
     Ok(record)

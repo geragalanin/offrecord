@@ -2,7 +2,11 @@
 //! for a meeting folder in the library.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs::{File, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -11,6 +15,16 @@ use crate::fsutil;
 
 /// File name of the metadata file inside a meeting folder.
 pub const MEETING_FILE: &str = "meeting.json";
+/// Empty file in a meeting folder that is locked while `meeting.json` is
+/// changed. Not `meeting.json` itself: every save replaces that file, and a
+/// lock stays with the replaced one. Never deleted, or two writers could hold
+/// locks on two files of the same name.
+pub const LOCK_FILE: &str = ".meeting.lock";
+/// How long a change waits for another process. It needs milliseconds; a lock
+/// held longer belongs to a process that hangs or to a network drive that lost
+/// track of it, and UI commands wait on the main thread.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_RETRY: Duration = Duration::from_millis(10);
 /// Current schema version of `meeting.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -259,13 +273,102 @@ impl Meeting {
     }
 
     /// Loads `meeting.json` from a meeting folder.
-    pub fn load(dir: &Path) -> std::io::Result<Self> {
+    pub fn load(dir: &Path) -> io::Result<Self> {
         fsutil::read_json(&dir.join(MEETING_FILE))
     }
 
-    /// Atomically writes `meeting.json` into a meeting folder.
-    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+    /// Atomically writes `meeting.json` into a meeting folder. For a meeting
+    /// that is being created; one in the library is changed with
+    /// [`Meeting::update`].
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
         fsutil::write_json_atomic(&dir.join(MEETING_FILE), self)
+    }
+
+    /// Changes `meeting.json` in a meeting folder: loads it, applies `change`
+    /// and saves the result if it differs. Writers of one meeting take turns,
+    /// across threads and processes (the app, the MCP server, the CLI), so
+    /// none saves an older copy over another's change. Returns the meeting as
+    /// it is now and what `change` returned.
+    ///
+    /// The others wait meanwhile: prepare everything slow (a provider's
+    /// answer, an ffmpeg run) before the call. `change` must not update the
+    /// same meeting itself, it would wait for its own turn forever.
+    pub fn update<T>(dir: &Path, change: impl FnOnce(&mut Self) -> T) -> io::Result<(Self, T)> {
+        Self::update_from(dir, None, change)
+    }
+
+    /// [`Meeting::update`] for the end of a job: when `meeting.json` can't be
+    /// read (a sync tool is replacing it), the change is applied to
+    /// `last_known`, so the result of paid work is still saved.
+    pub fn update_or<T>(
+        dir: &Path,
+        last_known: Self,
+        change: impl FnOnce(&mut Self) -> T,
+    ) -> io::Result<(Self, T)> {
+        Self::update_from(dir, Some(last_known), change)
+    }
+
+    fn update_from<T>(
+        dir: &Path,
+        last_known: Option<Self>,
+        change: impl FnOnce(&mut Self) -> T,
+    ) -> io::Result<(Self, T)> {
+        // Threads queue here first: this works on drives without file locks,
+        // and only another process can make the file lock below wait.
+        let turn = turn(dir);
+        let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = lock_folder(dir, LOCK_WAIT);
+        let (mut meeting, on_disk) = match (Self::load(dir), last_known) {
+            (Ok(m), _) => (m.clone(), Some(m)),
+            (Err(_), Some(m)) => (m, None),
+            (Err(e), None) => return Err(e),
+        };
+        let out = change(&mut meeting);
+        if on_disk.as_ref() != Some(&meeting) {
+            meeting.save(dir)?;
+        }
+        Ok((meeting, out))
+    }
+}
+
+/// The turn of this process's threads to change one meeting. One per folder,
+/// so renaming a tag across the library doesn't hold up an edit of another
+/// meeting. Entries stay: a path per meeting changed since launch.
+fn turn(dir: &Path) -> Arc<Mutex<()>> {
+    static TURNS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.entry(dir.to_path_buf()).or_default().clone()
+}
+
+/// Locks a meeting folder against other processes until the file is dropped.
+/// `None` when that isn't possible (a network drive without locks, a lock
+/// file that belongs to someone else, a process that hangs while holding it).
+/// The change goes on then: a rare lost edit is better than a library on such
+/// a drive that can't be edited.
+fn lock_folder(dir: &Path, wait: Duration) -> Option<File> {
+    let give_up = |reason: &dyn std::fmt::Display| {
+        tracing::warn!(dir = %dir.display(), "changing meeting.json without a lock: {reason}");
+    };
+    // Nothing is ever written to it, so sync tools copy it only once.
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(LOCK_FILE))
+        .inspect_err(|e| give_up(e))
+        .ok()?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
+                std::thread::sleep(LOCK_RETRY);
+            }
+            Err(e) => {
+                give_up(&e);
+                return None;
+            }
+        }
     }
 }
 
@@ -298,6 +401,113 @@ mod tests {
         let raw = std::fs::read_to_string(dir.path().join(MEETING_FILE)).unwrap();
         assert!(raw.contains("\"source\": \"recorded\""));
         assert!(!raw.contains("\"import\""), "empty optionals are omitted");
+    }
+
+    fn saved_meeting() -> (tempfile::TempDir, Meeting) {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Meeting::new("M", Source::Recorded, Utc::now());
+        m.save(dir.path()).unwrap();
+        (dir, m)
+    }
+
+    #[test]
+    fn threads_changing_different_fields_lose_nothing() {
+        const ROUNDS: usize = 10;
+        let (tmp, _) = saved_meeting();
+        let dir = tmp.path();
+        let start = std::sync::Barrier::new(4);
+        // Each writer adds to its own field, so a lost change shows as a
+        // missing entry, not only in the last round.
+        let writer = |change: fn(&mut Meeting, usize)| {
+            let start = &start;
+            move || {
+                start.wait();
+                for i in 0..ROUNDS {
+                    Meeting::update(dir, |m| change(m, i)).unwrap();
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            s.spawn(writer(|m, i| m.title.push_str(&format!(" {i}"))));
+            s.spawn(writer(|m, i| m.tags.push(format!("T{i}"))));
+            s.spawn(writer(|m, i| {
+                let name = format!("Speaker {i}");
+                let speaker = Speaker { name, is_me: false };
+                m.speakers.insert(format!("s{i}"), speaker);
+            }));
+            s.spawn(writer(|m, i| {
+                m.stages
+                    .transcribe
+                    .set(StageStatus::Running, Some(i.to_string()));
+                m.duration_ms = Some(m.duration_ms.unwrap_or(0) + 1);
+            }));
+        });
+        let m = Meeting::load(dir).unwrap();
+        assert_eq!(m.title, "M 0 1 2 3 4 5 6 7 8 9");
+        assert_eq!(m.tags.len(), ROUNDS);
+        assert_eq!(m.speakers.len(), ROUNDS);
+        assert_eq!(m.duration_ms, Some(ROUNDS as u64));
+        assert_eq!(m.stages.transcribe.error.as_deref(), Some("9"));
+    }
+
+    #[test]
+    fn update_saves_only_changes() {
+        let (tmp, m) = saved_meeting();
+        let path = tmp.path().join(MEETING_FILE);
+        // Formatted by hand: a save would rewrite it.
+        let by_hand = serde_json::to_string(&m).unwrap();
+        std::fs::write(&path, &by_hand).unwrap();
+        let (same, out) = Meeting::update(tmp.path(), |m| m.title.len()).unwrap();
+        assert_eq!((same, out), (m, 1));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), by_hand);
+
+        let (now, ()) = Meeting::update(tmp.path(), |m| m.title = "New".into()).unwrap();
+        assert_eq!(now.title, "New");
+        assert_eq!(Meeting::load(tmp.path()).unwrap(), now);
+    }
+
+    #[test]
+    fn update_needs_a_meeting_unless_given_one() {
+        let (tmp, m) = saved_meeting();
+        let gone = tmp.path().join("gone");
+        let err = Meeting::update(&gone, |_| ()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(!gone.exists());
+
+        std::fs::write(tmp.path().join(MEETING_FILE), "{\"id\":").unwrap();
+        assert!(Meeting::update(tmp.path(), |_| ()).is_err());
+        Meeting::update_or(tmp.path(), m, |m| m.tags.push("x".into())).unwrap();
+        assert_eq!(Meeting::load(tmp.path()).unwrap().tags, ["x"]);
+    }
+
+    #[test]
+    fn update_waits_for_the_lock_of_another_process() {
+        let (tmp, _) = saved_meeting();
+        // A lock belongs to the open file, so one taken here holds up the
+        // update like another process's.
+        let lock = lock_folder(tmp.path(), Duration::ZERO).unwrap();
+        assert!(lock_folder(tmp.path(), Duration::from_millis(30)).is_none());
+        std::thread::scope(|s| {
+            let update =
+                s.spawn(|| Meeting::update(tmp.path(), |m| m.tags.push("mine".into())).unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+            let mut theirs = Meeting::load(tmp.path()).unwrap();
+            assert!(theirs.tags.is_empty(), "the update waits");
+            theirs.title = "Theirs".into();
+            theirs.save(tmp.path()).unwrap();
+            drop(lock);
+            let (m, ()) = update.join().unwrap();
+            assert_eq!((m.title.as_str(), m.tags.len()), ("Theirs", 1));
+        });
+    }
+
+    #[test]
+    fn update_works_where_locking_does_not() {
+        let (tmp, _) = saved_meeting();
+        std::fs::create_dir(tmp.path().join(LOCK_FILE)).unwrap();
+        assert!(lock_folder(tmp.path(), LOCK_WAIT).is_none());
+        Meeting::update(tmp.path(), |m| m.title = "New".into()).unwrap();
+        assert_eq!(Meeting::load(tmp.path()).unwrap().title, "New");
     }
 
     #[test]

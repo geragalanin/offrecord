@@ -366,6 +366,7 @@ export const Popover = {
         <P.Content
           align={align}
           sideOffset={4}
+          collisionPadding={8}
           className={clsx("z-50 rounded-lg border border-border bg-bg outline-none", className)}
         >
           {children}

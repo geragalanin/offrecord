@@ -125,7 +125,7 @@ export function App() {
           </button>
         ) : null}
         {hovering ? (
-          <div className="pointer-events-none absolute inset-3 flex items-center justify-center rounded-xl border-2 border-dashed border-border-strong bg-bg/90">
+          <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-border-strong bg-bg/90">
             <div className="flex flex-col items-center gap-2 text-[14px] text-fg-muted">
               <Upload className="h-6 w-6" />
               Drop audio or video files to import

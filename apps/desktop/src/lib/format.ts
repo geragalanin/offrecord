@@ -138,8 +138,8 @@ export const LANGUAGES: [code: string, label: string][] = [
 
 const PLATFORM_LABELS: Record<string, string> = {
   "google-meet": "Google Meet",
-  "microsoft-teams": "Microsoft Teams",
   zoom: "Zoom",
+  "microsoft-teams": "Microsoft Teams",
   webex: "Webex",
   slack: "Slack",
   "browser-tab": "Browser tab",

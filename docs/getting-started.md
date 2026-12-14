@@ -172,12 +172,12 @@ can be recorded from the icon.
   the error. **Transcribe** there still works later.
 
 Each service records video and audio unless you pick **Audio only** for it in
-**Settings → Calls → Video or audio**: Google Meet, Teams, Zoom, Webex, Slack
+**Settings → Calls → Video or audio**: Google Meet, Zoom, Teams, Webex, Slack
 and other Chrome tabs each have their own choice. The popover, the toolbar
 popup and the prompt for desktop apps start with it; switching there changes
 only that call.
 
-## 6. Record a call in the Microsoft Teams app
+## 6. Record a call in the Zoom or Microsoft Teams app
 
 No extension needed (macOS 14.2 or later; on Windows and Linux, join the
 call in the browser and use the extension). Keep Offrecord running; closing
@@ -188,40 +188,46 @@ its window keeps it in the menu bar.
    needs a restart of Offrecord). Skipped or declined one? **Settings → Calls
    → Permissions** shows what is missing and opens the right page of System
    Settings.
-1. Start or join a call in the Teams app. A small window appears in the
-   top-right corner: **Record this Teams call?** The two small buttons next
-   to the title choose video and audio or audio only for this call. It stays
-   until you answer it or the call ends. It may already appear on the join screen (Teams uses
-   the microphone there); recording from there is fine.
+1. Start or join a call in the Zoom or Teams app. A small window appears in
+   the top-right corner: **Record this Zoom meeting?** (or **Teams call**).
+   The two small buttons next to the title choose video and audio or audio
+   only for this call. It stays until you answer it or the call ends. In Teams
+   it may already appear on the join screen (Teams uses the microphone there);
+   recording from there is fine. Zoom may show its own offer to take notes
+   above it; Offrecord doesn't need that.
 2. Click **Record**. If you skipped step 0, macOS asks for what is missing
    now (Screen Recording excepted: that call is recorded as audio). No API
    key yet? The recording is saved anyway, and the message at the end of the
    call links to Settings → API keys.
 3. Nothing covers the call while it records: the Offrecord icon in the menu
    bar turns red and shows the recording time. Recording stops when the call
-   ends, or choose **Stop Recording Teams Call** in that menu. **Show
+   ends, or choose **Stop Recording Zoom Call** in that menu. **Show
    Recording Controls** there brings up a small panel (time, microphone,
    video, **Stop**) until you close it. If your microphone or video can't be
    recorded, a short message says why.
 
-During a call the menu bar menu also offers **Record Teams Call**. Prefer a
+During a call the menu bar menu also offers **Record Zoom Call**. Prefer a
 less visible prompt? **Settings → Calls → Shrink the prompt after 20
 seconds** turns an unanswered prompt into a small **Record** pill. **Not
-now** skips this call; **Don't ask for Teams** stops asking for Teams calls.
+now** skips this call; **Don't ask for Zoom** stops asking for Zoom calls.
 **Settings → Calls** turns detection on or off per app, shows the
 permissions and opens the right System Settings pane if you declined one.
 
-Offrecord can't see the mute button in Teams, so your microphone is recorded
-for the whole call, even while you are muted. Turn off **Record my
-microphone** in Settings → Calls to record only the others. Headphones give
+Offrecord records the microphone the call uses, also when it isn't the Mac's
+default one. (If that is a virtual microphone, such as a noise remover, or one
+only the call app can open, the Mac's default is recorded instead.) It can't
+see the mute button in Zoom or Teams, so your microphone is recorded for the
+whole call, even while you are muted. Turn off **Record my microphone** in
+Settings → Calls to record only the others. Headphones give
 the cleanest microphone track (with speakers, the others' voices echo into
 your microphone).
 
 Video shows only the call window, never the rest of your screen (about
-0.5 GB per hour). To record an app as audio only, pick **Audio only** for it
+0.5 GB per hour). While the call is minimized, the video keeps its last
+picture. To record an app as audio only, pick **Audio only** for it
 in **Settings → Calls → Video or audio**.
 
-Zoom, Webex and Slack desktop apps are detected the same way.
+The Webex and Slack desktop apps are detected the same way.
 
 ## 7. Sort recordings with tags
 

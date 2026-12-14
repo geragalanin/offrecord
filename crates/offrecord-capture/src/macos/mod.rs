@@ -6,6 +6,7 @@ mod audio;
 mod hal;
 mod system;
 mod video;
+mod windows;
 
 use objc2_core_audio::{AudioObjectID, kAudioHardwarePropertyDevices};
 
@@ -14,6 +15,7 @@ pub use system::{
     activate, app_icon_png, frontmost_pid, permission, request_permission, steady_status_item,
     style_floating_window,
 };
+pub use windows::app_windows;
 
 use crate::AudioProcess;
 use crate::apps::CallApp;
@@ -35,28 +37,60 @@ pub fn audio_processes() -> Vec<AudioProcess> {
     hal::processes().into_iter().map(|(_, p)| p).collect()
 }
 
-/// Process objects of `app`, and the microphone it is using (if one of its
-/// processes records from a device other apps can open too).
-fn app_audio(app: &CallApp) -> (Vec<AudioObjectID>, Option<AudioObjectID>) {
+/// What a call app does with audio right now.
+struct AppAudio {
+    /// Process objects of the app and its helpers.
+    processes: Vec<AudioObjectID>,
+    /// The microphone it uses, if it is one we can record (see [`pick_mic`]).
+    mic: Option<AudioObjectID>,
+    /// It records from some device, also one we can't.
+    records: bool,
+}
+
+/// The microphone of a call among the input devices the app has open, given
+/// with whether each is virtual. A virtual one counts only when it is the
+/// system's default too: it may be a call app's own loopback ("Microsoft Teams
+/// Audio"), which has the computer's sound and not the user's voice. `None` =
+/// record the default, as for an app that doesn't show its devices.
+fn pick_mic(
+    open: &[(AudioObjectID, bool)],
+    default: Option<AudioObjectID>,
+) -> Option<AudioObjectID> {
+    open.iter()
+        .find(|(d, _)| Some(*d) == default)
+        .or_else(|| open.iter().find(|(_, is_virtual)| !is_virtual))
+        .map(|(d, _)| *d)
+}
+
+fn app_audio(app: &CallApp) -> AppAudio {
     let public: Vec<AudioObjectID> =
         hal::get_vec(hal::SYSTEM, hal::global(kAudioHardwarePropertyDevices));
-    let mut ids = Vec::new();
-    let mut mic = None;
+    let mut processes = Vec::new();
+    let mut open = Vec::new();
+    let mut records = false;
     for (id, p) in hal::processes() {
         if !app.matches(&p.bundle_id) {
             continue;
         }
-        ids.push(id);
-        if p.input && mic.is_none() {
+        processes.push(id);
+        if p.input {
+            records = true;
             // Voice-processing apps record through a private aggregate device
             // that only they can open; those are skipped.
-            mic = hal::process_devices(id)
-                .into_iter()
-                .find(|d| public.contains(d) && !hal::input_streams(*d).is_empty());
+            open.extend(
+                hal::process_input_devices(id)
+                    .into_iter()
+                    .filter(|d| public.contains(d) && !hal::input_streams(*d).is_empty())
+                    .map(|d| (d, hal::is_virtual(d))),
+            );
         }
     }
-    ids.sort_unstable();
-    (ids, mic)
+    processes.sort_unstable();
+    AppAudio {
+        processes,
+        mic: pick_mic(&open, hal::default_input_device()),
+        records,
+    }
 }
 
 /// Captures one call: the app's output, the microphone it uses and,
@@ -66,6 +100,12 @@ pub struct CallCapture {
     sink: BlockSink,
     tap: audio::ProcessTap,
     mic: Option<audio::MicCapture>,
+    /// The microphone the call app used last: kept while the app records
+    /// nothing, e.g. between two devices.
+    app_mic: Option<AudioObjectID>,
+    /// The call app's microphone, if we could not open it: the default one is
+    /// recorded instead.
+    bad_mic: Option<AudioObjectID>,
     want_mic: bool,
     video: Option<video::WindowVideo>,
     video_error: Option<String>,
@@ -76,17 +116,27 @@ impl CallCapture {
         app: &'static CallApp,
         want_mic: bool,
         want_video: bool,
+        window: Option<u32>,
         sink: BlockSink,
     ) -> Result<Self, String> {
         support()?;
-        let (processes, app_mic) = app_audio(app);
-        if processes.is_empty() {
+        let audio = app_audio(app);
+        if audio.processes.is_empty() {
             return Err(format!("{} is not running.", app.name));
         }
-        let tap = audio::ProcessTap::start(&processes, sink.clone(), REMOTE)?;
+        let tap = audio::ProcessTap::start(&audio.processes, sink.clone(), REMOTE)?;
+        let mut bad_mic = None;
         let mic = if want_mic {
-            let device = app_mic.or_else(hal::default_input_device);
-            match device.map(|d| audio::MicCapture::start(d, sink.clone(), MIC)) {
+            let open = |d| audio::MicCapture::start(d, sink.clone(), MIC);
+            let from_app = audio.mic.and_then(|d| match open(d) {
+                Ok(m) => Some(Ok(m)),
+                Err(e) => {
+                    tracing::warn!("the call's microphone: {e}");
+                    bad_mic = Some(d);
+                    None
+                }
+            });
+            match from_app.or_else(|| hal::default_input_device().map(open)) {
                 Some(Ok(m)) => Some(m),
                 Some(Err(e)) => return Err(e),
                 // Record the call without it (the app says so); `maintain`
@@ -107,7 +157,7 @@ impl CallCapture {
                 Some("Video needs the Screen Recording permission.".to_string()),
             )
         } else {
-            match video::WindowVideo::start(app) {
+            match video::WindowVideo::start(window) {
                 Ok(v) => (Some(v), None),
                 Err(e) => {
                     tracing::warn!("window video: {e}");
@@ -120,6 +170,8 @@ impl CallCapture {
             sink,
             tap,
             mic,
+            app_mic: audio.mic,
+            bad_mic,
             want_mic,
             video,
             video_error,
@@ -147,24 +199,39 @@ impl CallCapture {
         self.mic.as_ref().map(|m| m.name.clone())
     }
 
-    /// Follows the call app: new helper processes, sample rate changes, and
-    /// a different microphone. Returns timeline events for what changed.
-    pub fn maintain(&mut self) -> Vec<serde_json::Value> {
+    /// Follows the call app: new helper processes, sample rate changes, a
+    /// different microphone, and the call's `window` (`None` = keep the last
+    /// picture). Returns timeline events for what changed.
+    pub fn maintain(&mut self, window: Option<u32>) -> Vec<serde_json::Value> {
         let mut events = Vec::new();
-        let (processes, app_mic) = app_audio(self.app);
-        if !processes.is_empty()
-            && let Err(e) = self.tap.set_processes(&processes)
+        let audio = app_audio(self.app);
+        if !audio.processes.is_empty()
+            && let Err(e) = self.tap.set_processes(&audio.processes)
         {
             tracing::warn!("call audio: {e}");
         }
         self.tap.refresh();
         if let Some(v) = &mut self.video {
-            v.maintain(self.app);
+            v.follow(window);
         }
         if !self.want_mic {
             return events;
         }
-        let wanted = app_mic.or_else(hal::default_input_device);
+        if audio.records {
+            self.app_mic = audio.mic;
+        } else if self
+            .app_mic
+            .is_some_and(|d| hal::input_streams(d).is_empty())
+        {
+            self.app_mic = None; // unplugged
+        }
+        if self.app_mic != self.bad_mic {
+            self.bad_mic = None; // the user picked another one
+        }
+        let wanted = self
+            .app_mic
+            .filter(|d| Some(*d) != self.bad_mic)
+            .or_else(hal::default_input_device);
         match (&self.mic, wanted) {
             (Some(m), Some(w)) if m.device == w => m.refresh(),
             (_, Some(w)) => {
@@ -180,11 +247,42 @@ impl CallCapture {
                         }));
                         self.mic = Some(m);
                     }
-                    Err(e) => tracing::warn!("microphone: {e}"),
+                    Err(e) => {
+                        tracing::warn!("microphone: {e}");
+                        if self.app_mic == Some(w) {
+                            self.bad_mic = Some(w); // next time the default one
+                        }
+                    }
                 }
             }
             (_, None) => {}
         }
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_mic;
+
+    #[test]
+    fn the_microphone_of_the_call_is_recorded() {
+        let (built_in, headset, loopback) = (89, 94, 49);
+        let default = Some(built_in);
+        // Nothing known: the caller takes the system's default.
+        assert_eq!(pick_mic(&[], default), None);
+        // Chosen in the call app, not the system's default.
+        assert_eq!(pick_mic(&[(headset, false)], default), Some(headset));
+        // The computer's sound is shared into the call.
+        assert_eq!(
+            pick_mic(&[(loopback, true), (headset, false)], default),
+            Some(headset)
+        );
+        assert_eq!(pick_mic(&[(loopback, true)], default), None);
+        // A noise remover the user made the system's microphone.
+        assert_eq!(
+            pick_mic(&[(headset, false), (60, true)], Some(60)),
+            Some(60)
+        );
     }
 }

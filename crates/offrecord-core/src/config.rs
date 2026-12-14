@@ -78,7 +78,7 @@ impl Default for SummaryConfig {
     }
 }
 
-/// Calls in desktop apps (Microsoft Teams...), noticed while Offrecord runs.
+/// Calls in desktop apps (Zoom, Microsoft Teams...), noticed while Offrecord runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CallsConfig {

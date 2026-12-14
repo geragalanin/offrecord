@@ -112,8 +112,14 @@ open -n --env OFFRECORD_HOME=/tmp/offrecord-test --env OFFRECORD_SKIP_HELPER_INS
   the microphone again, Screen Recording has to be allowed again (then
   restart the app), and the keychain asks before the build first uses an API
   key.
-- A solo "Meet now" in Teams is enough to test detection, recording and the
-  automatic stop when you leave.
+- A meeting with nobody else in it is enough to test detection, recording and
+  the automatic stop when you leave: **New meeting** in Zoom, "Meet now" in
+  Teams. In Zoom, **Settings → Audio → Test speaker** plays something for the
+  others' track.
+- Quit and reopen Zoom before testing its video: only in the first meeting
+  after a launch is the meeting window older than the home window. Try **Record**
+  with the meeting minimized, on another desktop and behind the home window
+  too. `offrecord_capture=debug` logs the number of the window it picked.
 - A debug bundle needs several GB in `target/`.
 
 ## Testing what the extension reads from a call

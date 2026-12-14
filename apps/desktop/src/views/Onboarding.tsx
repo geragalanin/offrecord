@@ -76,7 +76,7 @@ function CallsStep({ onNext }: { onNext: () => void }) {
     <Shell
       step="calls"
       title="Get ready to record calls"
-      description="When a call starts in Microsoft Teams, Zoom, Webex or Slack, Offrecord offers to record it. macOS needs your OK for a few things first: better now than in the middle of a call."
+      description="When a call starts in Zoom, Microsoft Teams, Webex or Slack, Offrecord offers to record it. macOS needs your OK for a few things first: better now than in the middle of a call."
       footer={
         <Button variant={ready ? "primary" : "secondary"} onClick={next}>
           {ready ? "Continue" : "Skip for now"}

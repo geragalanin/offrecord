@@ -1,4 +1,4 @@
-//! Calls in desktop apps (Microsoft Teams first): notices a call starting
+//! Calls in desktop apps (Zoom, Microsoft Teams...): notices a call starting
 //! while Offrecord runs (also hidden in the menu bar), offers to record it in
 //! a small floating window, records it, and stops when the call ends.
 //!
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use offrecord_capture::apps::{self, CallApp};
 use offrecord_capture::detect::{Action, Detector, Observation, Timing};
 use offrecord_capture::recorder::{AudioCodec, Levels};
+use offrecord_capture::window::CallWindow;
 use offrecord_capture::{CallRecording, Permission, PermissionKind, StartOptions};
 use offrecord_core::config::Config;
 use offrecord_core::protocol::RecordingMode;
@@ -143,6 +144,9 @@ impl CallUi {
 
 struct Inner {
     detector: Detector,
+    /// The window of each call going on, followed from its start so that
+    /// Record films it whatever the user looks at by then, and to its end.
+    windows: HashMap<&'static str, CallWindow>,
     recording: Option<CallRecording>,
     /// What the recording controls show (`CallUi::Recording`, closed).
     recording_view: Option<CallUi>,
@@ -173,6 +177,7 @@ impl Calls {
         Self {
             inner: Mutex::new(Inner {
                 detector: Detector::new(Timing::default()),
+                windows: HashMap::new(),
                 recording: None,
                 recording_view: None,
                 recording_app: None,
@@ -257,8 +262,9 @@ fn top_right(app: &AppHandle, size: (f64, f64)) -> Option<PhysicalPosition<i32>>
     let area = monitor.work_area();
     let margin = (12.0 * scale) as i32;
     // Below the top strip where call apps keep their controls (Teams puts
-    // Leave in the top-right corner of a maximized meeting window).
-    let top = (64.0 * scale) as i32;
+    // Leave in the top-right corner of a maximized meeting window) and
+    // Zoom's own offer to take notes, which comes up at the same moment.
+    let top = (76.0 * scale) as i32;
     let width = (size.0 * scale) as i32;
     Some(PhysicalPosition::new(
         area.position.x + area.size.width as i32 - width - margin,
@@ -540,6 +546,11 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool) {
         None
     };
 
+    let window = calls
+        .lock()
+        .windows
+        .get(call_app.id)
+        .and_then(CallWindow::id);
     let result = CallRecording::start(
         call_app,
         StartOptions {
@@ -548,6 +559,7 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool) {
             codec: AudioCodec::pick(&ffmpeg),
             record_mic,
             video_encoder,
+            window,
             language: config.transcription.language.clone(),
             client: format!("Offrecord {}", env!("CARGO_PKG_VERSION")),
         },
@@ -726,6 +738,15 @@ fn tick(app: &AppHandle, tick_no: u64) {
         busy,
         shrink: config.calls.shrink_prompt,
     });
+    let Inner {
+        detector, windows, ..
+    } = &mut *inner;
+    windows.retain(|id, _| detector.phase(id).is_some());
+    for &id in &using_mic {
+        if let Some(call_app) = apps::app_by_id(id) {
+            windows.entry(id).or_default().look(call_app);
+        }
+    }
     let mut stop = false;
     for action in actions {
         match action {
@@ -778,10 +799,16 @@ fn tick(app: &AppHandle, tick_no: u64) {
 
     // Keep the capture following the call app; stop on errors.
     let mut failed = None;
-    if tick_no.is_multiple_of(2)
-        && let Some(rec) = inner.recording.as_mut()
-    {
-        failed = rec.maintain();
+    if tick_no.is_multiple_of(2) {
+        // Once the app has hung up, the video keeps its last picture: what
+        // the app shows then (its home window, a pop-up) is not the call.
+        let window = inner
+            .recording_app
+            .filter(|id| using_mic.contains(id))
+            .and_then(|id| inner.windows.get(id)?.id());
+        if let Some(rec) = inner.recording.as_mut() {
+            failed = rec.maintain(window);
+        }
     }
     if inner.hide_at.is_some_and(|t| Instant::now() >= t) {
         inner.hide_at = None;

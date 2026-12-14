@@ -48,7 +48,7 @@ function SetupApp() {
         </div>
         <h1 className="text-[22px] font-semibold tracking-tight">Get ready to record calls</h1>
         <p className="mt-2 text-[14px] text-fg-muted">
-          Offrecord offers to record calls in Microsoft Teams, Zoom, Webex and Slack. macOS needs
+          Offrecord offers to record calls in Zoom, Microsoft Teams, Webex and Slack. macOS needs
           your OK for a few things first. It takes a minute, and only once, so your calls aren't
           interrupted later.
         </p>

@@ -27,7 +27,6 @@ use objc2_screen_capture_kit::{
     SCStreamOutput, SCStreamOutputType, SCWindow,
 };
 
-use crate::apps::CallApp;
 use crate::recorder::FrameSlot;
 
 pub const FPS: u32 = 15;
@@ -156,35 +155,24 @@ fn shareable_content() -> Result<Content, String> {
     // SAFETY: documented API; SCK copies the block.
     unsafe {
         SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
-            true, true, &block,
+            true, false, &block,
         );
     }
     rx.recv_timeout(TIMEOUT)
         .map_err(|_| "the window list did not arrive".to_string())?
 }
 
-/// The call app's meeting window: its newest normal on-screen window
-/// (call windows open after the main window).
-fn call_window(app: &CallApp) -> Result<Retained<SCWindow>, String> {
+/// The window with this number, also when it is minimized or on another
+/// desktop.
+fn find_window(id: u32) -> Result<Retained<SCWindow>, String> {
     let content = shareable_content()?;
     // SAFETY: plain getters on SCK objects.
     let windows = unsafe { content.0.windows() };
     windows
         .iter()
-        .filter(|w| unsafe {
-            let owner = w
-                .owningApplication()
-                .map(|a| a.bundleIdentifier().to_string());
-            let f = w.frame();
-            owner.is_some_and(|b| app.matches(&b))
-                && w.windowLayer() == 0
-                && w.isOnScreen()
-                && f.size.width >= 320.0
-                && f.size.height >= 240.0
-        })
         // SAFETY: getter.
-        .max_by_key(|w| unsafe { w.windowID() })
-        .ok_or_else(|| format!("no {} window to record", app.short_name))
+        .find(|w| unsafe { w.windowID() } == id)
+        .ok_or_else(|| "the call's window can't be captured".to_string())
 }
 
 /// Even frame size fitting the window into 1280×720.
@@ -198,6 +186,7 @@ fn output_size(frame: CGRect) -> (u32, u32) {
 /// A running capture of one window; stopped on drop.
 struct Stream {
     stream: Retained<SCStream>,
+    window: u32,
     _output: Retained<FrameOutput>,
     _queue: DispatchRetained<DispatchQueue>,
     stopped: Arc<AtomicBool>,
@@ -265,6 +254,8 @@ impl Stream {
             .map_err(|_| "the window capture did not start".to_string())??;
         Ok(Self {
             stream,
+            // SAFETY: getter.
+            window: unsafe { window.windowID() },
             _output: output,
             _queue: queue,
             stopped,
@@ -298,37 +289,48 @@ pub struct WindowVideo {
 unsafe impl Send for WindowVideo {}
 
 impl WindowVideo {
-    pub fn start(app: &CallApp) -> Result<Self, String> {
-        let window = call_window(app)?;
-        // SAFETY: getter.
-        let (width, height) = output_size(unsafe { window.frame() });
+    /// Films the window with this number. With `None` (the call's window has
+    /// not been on screen yet) frames are black until [`Self::follow`] gets
+    /// one.
+    pub fn start(window: Option<u32>) -> Result<Self, String> {
+        let window = window.map(find_window).transpose()?;
+        let (width, height) = window.as_ref().map_or(
+            (MAX_WIDTH as u32, MAX_HEIGHT as u32),
+            // SAFETY: getter.
+            |w| output_size(unsafe { w.frame() }),
+        );
         let frames = FrameSlot::new(width, height);
-        let stream = Stream::start(&window, width, height, frames.clone())?;
+        let stream = window
+            .map(|w| Stream::start(&w, width, height, frames.clone()))
+            .transpose()?;
         Ok(Self {
             width,
             height,
             frames,
-            stream: Some(stream),
+            stream,
         })
     }
 
-    /// Picks the window up again if its capture stopped (e.g. the call
-    /// moved to a new window). The frame size stays the same; other aspect
-    /// ratios are letterboxed.
-    pub fn maintain(&mut self, app: &CallApp) {
+    /// Moves to this window if it is another one, and picks it up again if
+    /// its capture stopped. The frame size stays the same; other aspect
+    /// ratios are letterboxed. `None` changes nothing: the last picture stays.
+    pub fn follow(&mut self, window: Option<u32>) {
+        let Some(id) = window else {
+            return;
+        };
         let running = self
             .stream
             .as_ref()
-            .is_some_and(|s| !s.stopped.load(Ordering::SeqCst));
+            .is_some_and(|s| s.window == id && !s.stopped.load(Ordering::SeqCst));
         if running {
             return;
         }
         self.stream = None;
-        match call_window(app)
+        match find_window(id)
             .and_then(|w| Stream::start(&w, self.width, self.height, self.frames.clone()))
         {
             Ok(s) => {
-                tracing::info!("window video restarted");
+                tracing::info!(window = id, "window video restarted");
                 self.stream = Some(s);
             }
             Err(e) => tracing::debug!("window video: {e}"),

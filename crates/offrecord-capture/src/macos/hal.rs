@@ -12,6 +12,7 @@ use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
     kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreams,
+    kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeVirtual,
     kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyProcessObjectList,
     kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
     kAudioObjectPropertyScopeInput, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
@@ -165,9 +166,20 @@ pub fn processes() -> Vec<(AudioObjectID, AudioProcess)> {
         .collect()
 }
 
-/// Devices a process is doing IO with.
-pub fn process_devices(process: AudioObjectID) -> Vec<AudioObjectID> {
-    get_vec(process, global(kAudioProcessPropertyDevices))
+/// Devices a process is recording from. The scope picks the input or the
+/// output devices; with the global one the list is always empty.
+pub fn process_input_devices(process: AudioObjectID) -> Vec<AudioObjectID> {
+    get_vec(
+        process,
+        address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeInput),
+    )
+}
+
+/// A device made by software (a noise remover, a call app's loopback), not a
+/// real microphone.
+pub fn is_virtual(device: AudioObjectID) -> bool {
+    get::<u32>(device, global(kAudioDevicePropertyTransportType))
+        == Some(kAudioDeviceTransportTypeVirtual)
 }
 
 pub fn default_input_device() -> Option<AudioObjectID> {

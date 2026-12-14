@@ -35,11 +35,11 @@
 - Menu bar app: no Dock icon while the window is closed, open at login.
 - Storage: keep only the audio of a recording (one, older than N days, or
   automatically) to save space.
-- Desktop call apps on macOS 14.2 or later: Teams, Zoom, Webex and Slack calls
+- Desktop call apps on macOS 14.2 or later: Zoom, Teams, Webex and Slack calls
   are detected and offered for recording (audio, or audio and the call
   window's video), with a permissions setup, per-app settings and menu bar
   controls.
-- Video or audio only per service (Meet, Teams, Zoom, Webex, Slack, other
+- Video or audio only per service (Meet, Zoom, Teams, Webex, Slack, other
   tabs), changeable for a single call.
 - Light and dark themes.
 - Releases: a signed and notarized universal macOS app, a Windows installer
@@ -79,7 +79,7 @@
   frames of a real call as well as the largest, at a thirtieth of the price), so
   that nobody stays "Others"; speakers
   for imported calls that OpenAI transcribes; show the frame a name was read
-  from; check the reading on real Meet, Teams and Zoom layouts with each
+  from; check the reading on real Meet, Zoom and Teams layouts with each
   provider, screen sharing included.
 - Long recordings: keep each part's offset with the raw responses.
 - Finalize long recordings faster: one ffmpeg pass for all outputs instead of
@@ -88,8 +88,8 @@
 ## v2
 
 - Zoom in the browser.
-- Native capture, next: test Zoom, Webex and Slack on real calls, read the
-  mute state, FaceTime, Windows (WASAPI) and Linux (PipeWire).
+- Native capture, next: test Webex, Slack and Zoom breakout rooms on real
+  calls, read the mute state, FaceTime, Windows (WASAPI) and Linux (PipeWire).
 - Calendar integration.
 - Chat across the whole library (local embeddings).
 - Clips and highlights, speaker insights, follow-up emails.

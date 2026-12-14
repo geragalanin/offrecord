@@ -130,7 +130,10 @@ Rules:
     doesn't look at it.
   - The lock is held for one load and save, never during a provider request or
     an ffmpeg run. Jobs do the slow part first and then apply the result to
-    the meeting as it is by then.
+    the meeting as it is by then. Changes to speakers (merging, separating,
+    applying a review, naming from the video) also read and save
+    `transcript.json` in the turn, and naming copies the review's frames
+    there: both take milliseconds, and keep the two files from disagreeing.
   - Where the folder can't be locked (some network drives) or another process
     holds the lock for over 5 seconds, the change is saved without it and the
     log says so: a rare lost edit is better than a library that can't be

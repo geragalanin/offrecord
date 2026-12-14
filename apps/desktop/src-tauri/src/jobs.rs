@@ -352,17 +352,20 @@ pub fn prune_review_frames(state: &AppState) {
     let Ok(entries) = std::fs::read_dir(&root) else {
         return;
     };
-    let waiting: Vec<String> = state
-        .library()
-        .map(|library| {
-            index::scan_library(&library)
-                .into_iter()
-                .filter_map(|dir| Meeting::load(&dir).ok())
-                .filter(|m| m.names_review.is_some())
-                .map(|m| m.id)
-                .collect()
-        })
-        .unwrap_or_default();
+    // The index was just rebuilt from the library: it knows which meetings
+    // have a review waiting, without reading every meeting.json again.
+    let rows = {
+        let conn = state.index.lock().expect("index lock");
+        index::list_meetings(&conn, &index::ListFilter::default())
+    };
+    let Ok(rows) = rows else {
+        return;
+    };
+    let waiting: Vec<String> = rows
+        .into_iter()
+        .filter(|r| r.speakers == "review")
+        .map(|r| r.id)
+        .collect();
     // A queued run writes its frames before its review is saved.
     let busy = state.busy.lock().expect("lock").clone();
     for entry in entries.flatten() {
@@ -394,9 +397,11 @@ pub fn resume_interrupted(state: &AppState) {
             // Whether it was a fresh transcript or the user asked is not
             // recorded: a review is the safe guess (nothing changes without
             // the user), and a fresh one still gets its first notes.
+            let config = state.config();
             let run = NamingRun::Review {
                 notes: m.stages.summarize.status == StageStatus::Pending
-                    && state.config().auto_summarize,
+                    && config.auto_summarize
+                    && within_budget(&config),
             };
             enqueue(
                 state,

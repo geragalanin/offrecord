@@ -939,50 +939,53 @@ async fn run(
     // Planned on the meeting as it is now, in its turn (`Meeting::update`):
     // the user may have renamed or merged while the frames were read. The
     // transcript is saved before the meeting, which changes only if that
-    // worked.
-    let (latest, step) = Meeting::update(dir, |m| -> Result<Step, NamingError> {
-        let mut transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
-        let plan = plan(m, &transcript, &verdicts);
-        match mode {
-            Mode::Apply => {
-                let before = transcript.clone();
-                let mut changed = m.clone();
-                let (named, merged) = apply(&mut changed, &mut transcript, &plan);
-                if changed.participants.is_empty() {
-                    changed.participants = participants_seen(&sightings);
+    // worked. A meeting.json being replaced just now (a sync tool) doesn't
+    // throw the paid reading away: it is applied to the meeting as read at
+    // the start.
+    let (latest, step) =
+        Meeting::update_or(dir, meeting.clone(), |m| -> Result<Step, NamingError> {
+            let mut transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
+            let plan = plan(m, &transcript, &verdicts);
+            match mode {
+                Mode::Apply => {
+                    let before = transcript.clone();
+                    let mut changed = m.clone();
+                    let (named, merged) = apply(&mut changed, &mut transcript, &plan);
+                    if changed.participants.is_empty() {
+                        changed.participants = participants_seen(&sightings);
+                    }
+                    if transcript != before {
+                        transcript.save(dir)?;
+                    }
+                    *m = changed;
+                    Ok(Step::Applied {
+                        named,
+                        merged,
+                        transcript,
+                    })
                 }
-                if transcript != before {
-                    transcript.save(dir)?;
+                Mode::Review { frames_dir } => {
+                    let changes = review_changes(m, &plan, &seen, frames_dir)?;
+                    if changes.is_empty() {
+                        // Nothing new: the meeting stays as it is, read all the same.
+                        m.names_review = None;
+                        return Ok(Step::Nothing);
+                    }
+                    let n = changes.len();
+                    m.names_review = Some(NamesReview {
+                        info: info.clone(),
+                        frames_read,
+                        changes,
+                        participants: if m.participants.is_empty() {
+                            participants_seen(&sightings)
+                        } else {
+                            Vec::new()
+                        },
+                    });
+                    Ok(Step::Review(n))
                 }
-                *m = changed;
-                Ok(Step::Applied {
-                    named,
-                    merged,
-                    transcript,
-                })
             }
-            Mode::Review { frames_dir } => {
-                let changes = review_changes(m, &plan, &seen, frames_dir)?;
-                if changes.is_empty() {
-                    // Nothing new: the meeting stays as it is, read all the same.
-                    m.names_review = None;
-                    return Ok(Step::Nothing);
-                }
-                let n = changes.len();
-                m.names_review = Some(NamesReview {
-                    info: info.clone(),
-                    frames_read,
-                    changes,
-                    participants: if m.participants.is_empty() {
-                        participants_seen(&sightings)
-                    } else {
-                        Vec::new()
-                    },
-                });
-                Ok(Step::Review(n))
-            }
-        }
-    })?;
+        })?;
     match step? {
         Step::Applied {
             named,

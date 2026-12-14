@@ -490,7 +490,11 @@ function NamesReviewDialog({
     const c = changeFor(review, r.id);
     return !(c?.kind === "merge" && isOn(c));
   });
-  const kept = review.changes.filter(isOn).length;
+  // Changes for a speaker merged away or gone since are not shown, and so
+  // neither counted nor sent.
+  const shownIds = new Set(listed.map((r) => r.id));
+  const shown = review.changes.filter((c) => shownIds.has(c.kind === "merge" ? c.from : c.speaker));
+  const kept = shown.filter(isOn).length;
   const span = Math.max(
     meeting.duration_ms ?? 0,
     ...rows.flatMap((r) => r.segments.map((s) => s.end_ms)),
@@ -502,13 +506,13 @@ function NamesReviewDialog({
     setBusy(true);
     setError(null);
     const choice: NamesChoice = {
-      merges: review.changes.flatMap((c) => (c.kind === "merge" && isOn(c) ? [c.from] : [])),
+      merges: shown.flatMap((c) => (c.kind === "merge" && isOn(c) ? [c.from] : [])),
       names: Object.fromEntries(
-        review.changes.flatMap((c) =>
+        shown.flatMap((c) =>
           c.kind === "rename" && isOn(c) ? [[c.speaker, names[c.speaker]?.trim() || c.name]] : [],
         ),
       ),
-      me: review.changes.some((c) => c.kind === "me" && isOn(c)),
+      me: shown.some((c) => c.kind === "me" && isOn(c)),
     };
     try {
       await api.applyNames(meeting.id, choice, hasNotes && rewrite && kept > 0);

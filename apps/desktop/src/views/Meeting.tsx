@@ -392,6 +392,11 @@ function NameFromVideo({
       p === "asked" && working ? "working" : p === "working" && !working ? "settled" : p,
     );
   }, [working]);
+  // That run found something: once applied, "no new names" would be wrong.
+  const found = !!meeting.names_review;
+  useEffect(() => {
+    if (found) setPhase("idle");
+  }, [found]);
   if (meeting.media?.kind !== "video" || !detail.media_path || !detail.transcript) return null;
   // A review waiting for the user has its own banner.
   if (meeting.names_review) return null;

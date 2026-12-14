@@ -62,8 +62,8 @@ pub fn llm_price(provider: &str, model: &str) -> Option<LlmPrice> {
 pub fn stt_price_per_hour(provider: &str, model: &str) -> Option<f64> {
     match (provider, model) {
         ("xai", _) => Some(0.10),
-        ("openai", "gpt-4o-transcribe-diarize" | "whisper-1" | "gpt-4o-transcribe") => Some(0.36),
-        ("openai", "gpt-4o-mini-transcribe") => Some(0.18),
+        // $0.0045 a minute.
+        ("openai", "gpt-transcribe") => Some(0.27),
         // OpenRouter's catalog lists these per second of audio.
         ("openrouter", "elevenlabs/scribe-v2") => Some(0.22),
         ("openrouter", "deepgram/nova-3") => Some(0.258),

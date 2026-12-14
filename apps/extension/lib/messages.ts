@@ -1,4 +1,4 @@
-import type { HintEvent, RecordingMode, StopReason } from "@offrecord/protocol";
+import type { HintEvent, Participant, RecordingMode, StopReason } from "@offrecord/protocol";
 
 /** What the user picks before recording. */
 export interface RecordOptions {
@@ -23,6 +23,13 @@ export interface CallState {
   title: string | null;
   code: string | null;
   url: string;
+}
+
+/** Who the call page shows at the moment. */
+export interface CallParticipants {
+  participants: Participant[];
+  /** How many people it counts besides the user, listed or not; missing when it doesn't say. */
+  others?: number;
 }
 
 export type RecorderStatus = "idle" | "starting" | "recording" | "stopping";

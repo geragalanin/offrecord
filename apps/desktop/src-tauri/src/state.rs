@@ -7,7 +7,7 @@ use std::sync::{Mutex, RwLock};
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::index::{self, Connection};
-use offrecord_core::paths;
+use offrecord_core::{paths, providers};
 use tokio::sync::mpsc;
 
 use crate::jobs::Job;
@@ -21,6 +21,9 @@ pub struct AppState {
     pub queued_sessions: Mutex<BTreeSet<String>>,
     /// Meeting ids with a queued or running job (prevents double work).
     pub busy: Mutex<BTreeSet<String>>,
+    /// Of those, meetings whose job is reading names from the video (so the
+    /// page doesn't take a queued one for notes being written).
+    pub naming_queued: Mutex<BTreeSet<String>>,
     /// Folder of the bundled browser extension, if found.
     pub extension_dir: Option<PathBuf>,
 }
@@ -30,7 +33,12 @@ impl AppState {
         jobs: mpsc::UnboundedSender<Job>,
         extension_dir: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
-        let config = Config::load()?;
+        let mut config = Config::load()?;
+        if providers::forget_retired_models(&mut config)
+            && let Err(e) = config.save()
+        {
+            tracing::warn!("could not save the config without a retired model: {e}");
+        }
         let ffmpeg = match Ffmpeg::locate() {
             Ok(f) => Some(f),
             Err(e) => {
@@ -46,6 +54,7 @@ impl AppState {
             jobs,
             queued_sessions: Mutex::new(BTreeSet::new()),
             busy: Mutex::new(BTreeSet::new()),
+            naming_queued: Mutex::new(BTreeSet::new()),
             extension_dir,
         })
     }

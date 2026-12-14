@@ -8,13 +8,23 @@
 - Native messaging host with crash-safe chunked writes.
 - Library folder chosen by the user (changeable in Settings); recorded and
   imported meetings side by side; import of any audio/video file.
-- Transcription with speaker separation: xAI, OpenAI and OpenRouter (ElevenLabs
-  Scribe v2); long recordings in parallel parts.
+- Transcription with speaker separation: xAI and OpenRouter (ElevenLabs
+  Scribe v2), long recordings in parallel parts; OpenAI, which returns only
+  text, line by line: the user and everyone else, whom the video tells apart
+  where it clearly shows who talks.
 - AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama,
   LM Studio. Auto picks the best provider for each step and falls back when
   one fails.
-- Rename and merge speakers; export transcripts as Markdown, plain text, SRT
-  or WebVTT.
+- Rename, merge and separate speakers; export transcripts as Markdown, plain
+  text, SRT or WebVTT.
+- Speakers named from the video: frames taken while one voice talks go to
+  the notes provider, which reads the name the call app marks as talking;
+  speakers the frames show as one person are merged (and can be separated),
+  and one they show as several people is split line by line.
+  For older meetings, and when asked from a meeting, the names are read in
+  the background and wait for review: before and after, with the frames,
+  each change kept or dropped, names corrected, speakers the video doesn't
+  settle matched by hand, notes rewritten if asked.
 - Full-text search across titles, notes and transcripts.
 - Tags: add and remove them on a meeting, browse and search a tag from the
   sidebar, rename, merge and delete tags; agents can filter by tag and add
@@ -48,16 +58,15 @@
 - Linux on ARM (aarch64) and Windows on ARM builds.
 - Build releases and run CI on Apple-silicon runners again (`macos-latest`)
   before GitHub retires its Intel macOS images in fall 2027.
-- OpenAI without the deprecated diarization model (before 2027-02-26):
-  transcribe our own voice-activity segments of the microphone and meeting
-  tracks with `gpt-transcribe`, which returns text without timestamps.
 - Chat with a single meeting.
 - Optional notice to participants in the call chat.
 - Chrome Web Store listing.
 - Auto-record rules.
 - Inbox folder with automatic import.
 - Command palette (⌘K).
-- Local transcription (Parakeet v3 / whisper.cpp + local diarization).
+- Local transcription (Parakeet v3 / whisper.cpp + local diarization). The
+  diarization alone would also tell the others apart in group calls without
+  video that OpenAI transcribes, which returns no speakers.
 - More speech-to-text providers with their own keys: ElevenLabs (Scribe
   already works through OpenRouter), Deepgram, AssemblyAI, Soniox, Gladia,
   Mistral.
@@ -65,9 +74,14 @@
   tags with the AI notes.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
-- Long recordings: send OpenAI short samples of each voice from the first part
-  (known speaker references), so speakers stay linked even when silent where
-  two parts meet; keep each part's offset with the raw responses.
+- Speakers from the video, next: a frame for every line of a group that OpenAI
+  transcribed, read by a small model of the same provider (Claude's read the
+  frames of a real call as well as the largest, at a thirtieth of the price), so
+  that nobody stays "Others"; speakers
+  for imported calls that OpenAI transcribes; show the frame a name was read
+  from; check the reading on real Meet, Teams and Zoom layouts with each
+  provider, screen sharing included.
+- Long recordings: keep each part's offset with the raw responses.
 - Finalize long recordings faster: one ffmpeg pass for all outputs instead of
   one per file.
 

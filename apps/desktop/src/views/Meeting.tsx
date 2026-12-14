@@ -2,7 +2,9 @@ import { save } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   AudioLines,
+  ChevronDown,
   Download,
   FolderOpen,
   LocateFixed,
@@ -10,8 +12,10 @@ import {
   MoreHorizontal,
   Pencil,
   RefreshCw,
+  ScanFace,
   Search,
   Sparkles,
+  Split,
   Trash2,
   Users,
 } from "lucide-react";
@@ -37,16 +41,19 @@ import {
   type AppInfo,
   type AudioOnlyEstimate,
   api,
+  type ChosenBy,
   errorText,
   type KeptAudio,
   type MeetingDetail,
+  type NamesReview,
   type ProviderInfo,
   type Segment,
   type UsageRecord,
 } from "../lib/api";
-import { useMeeting, useMeetings } from "../lib/data";
+import { useMeeting, useMeetings, useReviewFrames } from "../lib/data";
 import { followDelta, isVisible } from "../lib/follow";
 import {
+  either,
   formatBytes,
   formatClock,
   formatDate,
@@ -59,6 +66,23 @@ import {
   sourceLabel,
   speakerColor,
 } from "../lib/format";
+import {
+  asRead,
+  changeFor,
+  choiceOf,
+  type Decisions,
+  endsAs,
+  fateOf,
+  isKept,
+  keep,
+  left,
+  match,
+  type Present,
+  restName,
+  reviewSummary,
+  stillFits,
+  upToDate,
+} from "../lib/review";
 import type { Router } from "../lib/route";
 import { tagCounts } from "../lib/tags";
 
@@ -164,12 +188,22 @@ function KeepAudioOnlyDialog({
 
 // ---------- speakers ----------
 
+/** The row of lines the transcript gives to nobody. */
+const NOBODY = "unknown";
+
+/** Lines without a speaker that the user gave no name either. */
+const isNobody = (row: SpeakerRow | undefined) => row?.id === NOBODY && row.name === "Unknown";
+
 interface SpeakerRow {
   id: string;
   name: string;
+  /** The name was read from the video (or typed by the user). */
+  namedBy?: ChosenBy;
   color: string;
   talkMs: number;
   segments: Segment[];
+  /** Speakers merged into this one, who can be separated again. */
+  merged: { from: string; name: string; by: ChosenBy }[];
 }
 
 function useSpeakers(detail: MeetingDetail): SpeakerRow[] {
@@ -177,15 +211,19 @@ function useSpeakers(detail: MeetingDetail): SpeakerRow[] {
     const segs = detail.transcript?.segments ?? [];
     const rows = new Map<string, SpeakerRow>();
     for (const s of segs) {
-      const id = s.speaker ?? "unknown";
+      const id = s.speaker ?? NOBODY;
       let row = rows.get(id);
       if (!row) {
         row = {
           id,
-          name: detail.meeting.speakers?.[id]?.name ?? (id === "unknown" ? "Unknown" : id),
+          name: detail.meeting.speakers?.[id]?.name ?? (id === NOBODY ? "Unknown" : id),
+          namedBy: detail.meeting.speakers?.[id]?.named_by,
           color: speakerColor(rows.size),
           talkMs: 0,
           segments: [],
+          merged: (detail.meeting.merges ?? [])
+            .filter((m) => m.into === id)
+            .map((m) => ({ from: m.from, name: m.speaker?.name ?? m.from, by: m.by })),
         };
         rows.set(id, row);
       }
@@ -202,13 +240,18 @@ function SpeakerTimeline({
   onSeek,
   onRename,
   onMerge,
+  onSeparate,
 }: {
   speakers: SpeakerRow[];
   durationMs: number;
   onSeek: Seek;
   onRename: (row: SpeakerRow) => void;
   onMerge: (row: SpeakerRow) => void;
+  onSeparate: (from: string) => void;
 }) {
+  // Speakers whose merges are listed. Folded until asked for: once the
+  // speakers are right, nobody needs them.
+  const [listed, setListed] = useState<Record<string, boolean>>({});
   const total = speakers.reduce((a, s) => a + s.talkMs, 0) || 1;
   const span = Math.max(durationMs, ...speakers.flatMap((s) => s.segments.map((x) => x.end_ms)), 1);
   return (
@@ -221,11 +264,28 @@ function SpeakerTimeline({
               type="button"
               onClick={() => onRename(s)}
               className="group inline-flex items-center gap-1 font-medium hover:underline"
-              title="Rename speaker"
+              title={s.namedBy === "video" ? "Name read from the video. Rename" : "Rename speaker"}
             >
               {s.name}
+              {s.namedBy === "video" ? (
+                <ScanFace className="h-3 w-3 text-fg-subtle" aria-label="Read from the video" />
+              ) : null}
               <Pencil className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60" />
             </button>
+            {s.merged.length ? (
+              <button
+                type="button"
+                aria-expanded={!!listed[s.id]}
+                onClick={() => setListed((l) => ({ ...l, [s.id]: !l[s.id] }))}
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[12px] text-fg-subtle hover:bg-subtle hover:text-fg"
+                title={`Includes ${s.merged.map((m) => m.name).join(", ")}`}
+              >
+                {s.merged.length} merged
+                <ChevronDown
+                  className={clsx("h-3 w-3 transition-transform", listed[s.id] && "rotate-180")}
+                />
+              </button>
+            ) : null}
             {speakers.length > 1 ? (
               <button
                 type="button"
@@ -258,9 +318,611 @@ function SpeakerTimeline({
               />
             ))}
           </div>
+          {(listed[s.id] ? s.merged : []).map((m) => (
+            <div
+              key={m.from}
+              className="mt-1.5 flex items-center gap-1.5 text-[12px] text-fg-subtle"
+            >
+              <Merge className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                Includes {m.name}
+                {m.by === "video" ? ", matched by the video" : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => onSeparate(m.from)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-subtle hover:text-fg"
+                title={`Give ${m.name}'s lines back to ${m.name}`}
+              >
+                <Split className="h-3 w-3" />
+                Separate
+              </button>
+            </div>
+          ))}
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * Why the others share one name, or nobody has any: the model that made the
+ * transcript doesn't tell voices apart. Says which providers do.
+ */
+function MixedVoices({
+  detail,
+  info,
+  speakers,
+  onSettings,
+}: {
+  detail: MeetingDetail;
+  info: AppInfo;
+  speakers: SpeakerRow[];
+  onSettings: (section: "keys" | "transcription") => void;
+}) {
+  if (detail.labels_speakers !== false) return null;
+  const nobody = speakers.every(isNobody);
+  // A name the video or the user gave them settles it.
+  const others = speakers.some((s) => s.id === "remote" && s.name === "Others");
+  // The video may still tell who they are.
+  const reading = detail.naming_queued || detail.meeting.stages.speakers?.status === "running";
+  if (!(nobody || others) || reading) return null;
+  // The video named those it clearly showed.
+  const some = speakers.some((s) => s.id.startsWith("remote-"));
+  const made = detail.transcript?.provider;
+  const provider = info.providers.find((p) => p.id === made)?.name;
+  const able = info.providers.filter((p) => p.labels_speakers && p.id !== made);
+  const ready = able.filter((p) => p.has_key);
+  // Settings may have changed since, or the first provider failed that time.
+  const next = info.stt_chain[0];
+  const link = (section: "keys" | "transcription", label: string) => (
+    <button
+      type="button"
+      onClick={() => onSettings(section)}
+      className="underline underline-offset-2 hover:text-fg"
+    >
+      {label}
+    </button>
+  );
+  return (
+    <Notice className={nobody ? undefined : "mt-3"}>
+      {provider ?? "This model"} doesn't tell voices apart
+      {nobody
+        ? ", so this transcript has no speakers"
+        : some
+          ? ". Lines are “Others” where the video doesn't clearly show who talks"
+          : ", so everyone but you is “Others”"}
+      .{" "}
+      {next?.labels_speakers ? (
+        `For separate speakers, transcribe again with ${next.name}.`
+      ) : ready.length ? (
+        <>
+          For separate speakers, choose {either(ready.map((p) => p.name))} in{" "}
+          {link("transcription", "Settings → Transcription")} and transcribe again.
+        </>
+      ) : able.length ? (
+        <>
+          For separate speakers, add a key for {either(able.map((p) => p.name))} in{" "}
+          {link("keys", "Settings → API keys")} and transcribe again.
+        </>
+      ) : null}
+    </Notice>
+  );
+}
+
+/**
+ * Reads who is talking from frames of the video: shown while it runs, and
+ * as a button to run it again (or for the first time, when it was off).
+ */
+function NameFromVideo({
+  detail,
+  info,
+  onError,
+}: {
+  detail: MeetingDetail;
+  info: AppInfo;
+  onError: (e: string) => void;
+}) {
+  const { meeting } = detail;
+  // After a run the user asked for: was there anything new?
+  const [phase, setPhase] = useState<"idle" | "asked" | "working" | "settled">("idle");
+  const working = detail.naming_queued || meeting.stages.speakers?.status === "running";
+  useEffect(() => {
+    setPhase((p) =>
+      p === "asked" && working ? "working" : p === "working" && !working ? "settled" : p,
+    );
+  }, [working]);
+  // That run found something: once applied, "no new names" would be wrong.
+  const found = !!meeting.names_review;
+  useEffect(() => {
+    if (found) setPhase("idle");
+  }, [found]);
+  if (meeting.media?.kind !== "video" || !detail.media_path || !detail.transcript) return null;
+  // A review waiting for the user has its own banner.
+  if (meeting.names_review) return null;
+  if (meeting.stages.speakers?.status === "running") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-[12px] text-fg-muted">
+        <Spinner className="h-3 w-3" /> Reading names from the video…
+      </span>
+    );
+  }
+  if (detail.naming_queued) {
+    return <span className="text-[12px] text-fg-muted">Waiting to read names from the video</span>;
+  }
+  const read = meeting.stages.speakers?.status === "done";
+  const nothingNew = phase === "settled" && read;
+  return (
+    <span className="inline-flex items-center gap-2">
+      {nothingNew ? (
+        <span className="text-[12px] text-fg-subtle">No new names in the video</span>
+      ) : null}
+      <button
+        type="button"
+        disabled={detail.busy || !!info.llm_error}
+        onClick={() => {
+          setPhase("asked");
+          void api.nameSpeakers(meeting.id).catch((e) => {
+            setPhase("idle");
+            onError(errorText(e));
+          });
+        }}
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-muted hover:bg-subtle hover:text-fg disabled:pointer-events-none disabled:opacity-50"
+        title={
+          info.llm_error ??
+          "Shows a few frames to your notes provider to read who is talking, in the background. You review the names before anything changes."
+        }
+      >
+        <ScanFace className="h-3 w-3" />
+        {read ? "Read names again" : "Name from video"}
+      </button>
+    </span>
+  );
+}
+
+/** Names read from the video are ready: the way to the review. */
+function NamesReviewBanner({ review, onReview }: { review: NamesReview; onReview: () => void }) {
+  return (
+    <div className="mb-3 flex items-center gap-3 rounded-lg border border-border bg-subtle px-3 py-2.5 text-[13px]">
+      <ScanFace className="h-4 w-4 shrink-0 text-fg-muted" />
+      <span className="min-w-0 flex-1">
+        Names from the video are ready: {reviewSummary(review)}. Nothing changes until you apply
+        them.
+      </span>
+      <Button size="sm" variant="primary" onClick={onReview}>
+        Review
+      </Button>
+    </div>
+  );
+}
+
+/** When a speaker talks, as a thin bar. */
+function MiniTimeline({
+  segments,
+  span,
+  color,
+}: {
+  segments: Segment[];
+  span: number;
+  color: string;
+}) {
+  return (
+    <div className="relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-subtle">
+      {segments.map((s) => (
+        <span
+          key={`${s.start_ms}-${s.end_ms}`}
+          className="absolute top-0 h-full transition-colors"
+          style={{
+            left: `${(s.start_ms / span) * 100}%`,
+            width: `max(2px, ${((s.end_ms - s.start_ms) / span) * 100}%)`,
+            background: color,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The speakers of a review: the transcript's, with the lines that the video
+ * shows to be another person's as a row of their own.
+ */
+function reviewRows(rows: SpeakerRow[], review: NamesReview): SpeakerRow[] {
+  const withLines = (row: SpeakerRow, segments: Segment[]) => ({
+    ...row,
+    segments,
+    talkMs: segments.reduce((ms, s) => ms + Math.max(0, s.end_ms - s.start_ms), 0),
+  });
+  let colors = rows.length;
+  return rows
+    .filter((r) => r.id !== NOBODY)
+    .flatMap((row) => {
+      const splits = review.splits?.filter((s) => s.from === row.id) ?? [];
+      const moved = new Set(splits.flatMap((s) => s.lines));
+      const own = row.segments.filter((s) => !moved.has(s.start_ms));
+      // Its other lines went elsewhere since: no more two people.
+      if (!own.length) return [row];
+      return [
+        withLines(row, own),
+        ...splits.map((split, i) =>
+          withLines(
+            {
+              ...row,
+              id: split.id,
+              name: `${row.name}, part ${i + 2}`,
+              color: speakerColor(colors++),
+              merged: [],
+            },
+            row.segments.filter((s) => split.lines.includes(s.start_ms)),
+          ),
+        ),
+      ];
+    })
+    .filter((row) => row.segments.length);
+}
+
+/** Why the video leaves a speaker as it is. */
+const WHY = {
+  short: "too little talk for a frame",
+  unread: "not clear in the video",
+  room: "in the room with you",
+  unsure: "not clear whose lines these are",
+};
+
+/**
+ * Before and after for names read from the video: each speaker as now, what
+ * it would become, when it talks and the frames that show it. The user keeps
+ * or drops each change, corrects a name, and says who a speaker is where the
+ * video doesn't; nothing changes before Apply.
+ */
+function NamesReviewDialog({
+  detail,
+  info,
+  rows: speakers,
+  open,
+  onClose,
+}: {
+  detail: MeetingDetail;
+  info: AppInfo;
+  rows: SpeakerRow[];
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { meeting } = detail;
+  const read = meeting.names_review;
+  const { data: images } = useReviewFrames(meeting.id, read?.info.at, open);
+  const urls = useMemo(() => new Map((images ?? []).map((i) => [i.file, i.url])), [images]);
+  const rows = useMemo(() => (read ? reviewRows(speakers, read) : []), [speakers, read]);
+  const now: Present = useMemo(
+    () => ({
+      shown: rows.map((r) => r.id),
+      mine: rows.filter((r) => meeting.speakers?.[r.id]?.is_me).map((r) => r.id),
+      named: rows.filter((r) => r.namedBy === "user").map((r) => r.id),
+      merges: meeting.merges ?? [],
+    }),
+    [rows, meeting.speakers, meeting.merges],
+  );
+  /** What was read, for the speakers as they are now. */
+  const review = useMemo(() => read && upToDate(read, now), [read, now]);
+  const [made, setDecisions] = useState<Decisions>(asRead);
+  const [rewrite, setRewrite] = useState(true);
+  const [zoom, setZoom] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: start over once per review
+  useEffect(() => {
+    setDecisions(asRead);
+    setZoom(null);
+    setError(null);
+  }, [read?.info.at]);
+
+  if (!review) return null;
+  const decisions = stillFits(review, made, now);
+  const ids = now.shown;
+  const rowOf = (id: string) => rows.find((r) => r.id === id);
+  const selfName = meeting.participants?.find((p) => p.is_self)?.name;
+  /** What the speaker who has `id`'s lines in the end is called. */
+  const finalName = (id: string): string => {
+    const end = endsAs(review, decisions, id);
+    const fate = fateOf(review, decisions, end);
+    if (fate.kind === "named") return fate.name;
+    if (fate.kind === "me") {
+      const change = changeFor(review, end);
+      return selfName ?? (change?.kind === "me" ? change.name : undefined) ?? "Me";
+    }
+    return restName(review, decisions, end) ?? rowOf(end)?.name ?? end;
+  };
+  const after = left(review, decisions, ids);
+  const before = speakers.filter((r) => r.id !== NOBODY).length;
+  const { changes, choice } = choiceOf(review, decisions, ids);
+  const span = Math.max(
+    meeting.duration_ms ?? 0,
+    ...rows.flatMap((r) => r.segments.map((s) => s.end_ms)),
+    1,
+  );
+  const hasNotes = !!detail.summary_markdown;
+  const setName = (id: string, name: string) =>
+    setDecisions((d) => ({ ...d, names: { ...d.names, [id]: name } }));
+  const pick = (id: string, value: string) =>
+    setDecisions((d) =>
+      match(review, d, id, value === "stays" ? undefined : value === "name" ? "" : value),
+    );
+
+  const apply = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.applyNames(meeting.id, choice, hasNotes && rewrite && changes > 0);
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => !o && onClose()}
+      width="max-w-2xl"
+      title="Names from the video"
+      description={`Read from ${review.frames_read} frames by ${providerName(info, review.info.provider)} · ${review.info.model}. Untick what is wrong or correct a name; nothing changes until you apply.`}
+      footer={
+        <>
+          <Button onClick={onClose}>Later</Button>
+          <Button
+            variant="primary"
+            loading={busy}
+            disabled={detail.busy}
+            onClick={() => void apply()}
+          >
+            {changes
+              ? `Apply ${changes === 1 ? "1 change" : `${changes} changes`}`
+              : "Keep everything as is"}
+          </Button>
+        </>
+      }
+    >
+      <div className="max-h-[min(58vh,560px)] divide-y divide-border overflow-y-auto rounded-lg border border-border">
+        {rows.map((r) => {
+          const c = changeFor(review, r.id);
+          const picked = decisions.picks[r.id];
+          const on = isKept(review, decisions, r.id);
+          const unclear = review.unclear?.find((u) => u.speaker === r.id);
+          const voice = review.splits?.find((s) => s.id === r.id)?.from;
+          const fate = fateOf(review, decisions, r.id);
+          const end = endsAs(review, decisions, r.id);
+          const target = end === r.id ? undefined : rowOf(end);
+          const frames = c?.frames.length ? c.frames : (unclear?.frames ?? []);
+          const zoomed = frames.find((f) => f.file === zoom);
+          const settled = meeting.speakers?.[r.id]?.is_me
+            ? "you, by your microphone"
+            : r.namedBy === "user" && !voice
+              ? "named by you"
+              : null;
+          const rest = restName(review, decisions, r.id);
+          const why = unclear
+            ? WHY[unclear.why]
+            : r.namedBy === "video"
+              ? "the video agrees"
+              : WHY.unread;
+          const longest = r.segments.reduce((a, b) =>
+            b.end_ms - b.start_ms > a.end_ms - a.start_ms ? b : a,
+          );
+          return (
+            <div key={r.id} className="px-3 py-2.5">
+              {review.splits?.some((s) => s.from === r.id) ? (
+                <p className="mb-2 pl-[26px] text-[12px] text-fg-muted">
+                  The video shows several people talking as {r.name}. Lines go to whoever is marked.
+                </p>
+              ) : null}
+              <div className="flex items-center gap-2.5">
+                {c ? (
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    onChange={(e) => setDecisions((d) => keep(review, d, r.id, e.target.checked))}
+                    aria-label={`Apply the change for ${r.name}`}
+                    className="h-4 w-4 shrink-0 accent-[var(--fg)]"
+                  />
+                ) : (
+                  <span className="w-4 shrink-0" />
+                )}
+                <span className="flex w-36 shrink-0 items-center gap-1.5 text-[13px]">
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: r.color }} />
+                  <span
+                    className={clsx(
+                      "truncate",
+                      (target || finalName(r.id) !== r.name) && "text-fg-muted line-through",
+                    )}
+                  >
+                    {r.name}
+                  </span>
+                </span>
+                <ArrowRight
+                  className={clsx(
+                    "h-3.5 w-3.5 shrink-0",
+                    settled ? "text-transparent" : "text-fg-muted",
+                  )}
+                />
+                <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
+                  {on && fate.kind === "named" ? (
+                    <Input
+                      value={decisions.names[r.id] ?? fate.name}
+                      onChange={(e) => setName(r.id, e.target.value)}
+                      aria-label={`New name for ${r.name}`}
+                      className="h-7"
+                    />
+                  ) : on && fate.kind === "same" ? (
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      Same person as
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ background: target?.color }}
+                      />
+                      <span className="truncate font-medium">{finalName(end)}</span>
+                    </span>
+                  ) : on && fate.kind === "me" ? (
+                    <span>You{finalName(r.id) === "Me" ? "" : ` (${finalName(r.id)})`}</span>
+                  ) : settled ? (
+                    <span className="text-[12px] text-fg-subtle">Stays: {settled}</span>
+                  ) : (
+                    <>
+                      <Select
+                        ariaLabel={`Who is ${r.name}`}
+                        value={picked === "" ? "name" : picked ? end : "stays"}
+                        onChange={(v) => pick(r.id, v)}
+                        options={[
+                          {
+                            value: "stays",
+                            label: voice
+                              ? `Stays with ${rowOf(voice)?.name ?? voice}`
+                              : c
+                                ? `Stays ${r.name}`
+                                : `${rest ? `Becomes ${rest}` : "Stays"}: ${why}`,
+                          },
+                          ...after
+                            .filter((id) => id !== r.id)
+                            .map((id) => ({
+                              value: id,
+                              label: `Same person as ${finalName(id)}`,
+                            })),
+                          { value: "name", label: "Someone else…" },
+                        ]}
+                        onCloseAutoFocus={(e) => {
+                          // Straight to the name after "Someone else…".
+                          const field = document.getElementById(`review-name-${r.id}`);
+                          if (!field) return;
+                          e.preventDefault();
+                          field.focus();
+                        }}
+                        className={clsx("h-7", picked === "" ? "w-36 shrink-0" : "w-full")}
+                      />
+                      {picked === "" ? (
+                        <Input
+                          id={`review-name-${r.id}`}
+                          value={decisions.names[r.id] ?? ""}
+                          onChange={(e) => setName(r.id, e.target.value)}
+                          placeholder="Name"
+                          aria-label={`New name for ${r.name}`}
+                          className="h-7"
+                        />
+                      ) : null}
+                    </>
+                  )}
+                </div>
+                <span className="tabular w-14 shrink-0 text-right text-[12px] text-fg-muted">
+                  {formatDuration(r.talkMs)}
+                </span>
+              </div>
+              <div className="mt-2 flex items-center gap-3 pl-[26px]">
+                <MiniTimeline
+                  segments={r.segments}
+                  span={span}
+                  color={target ? target.color : r.color}
+                />
+                {frames.length ? (
+                  <div className="flex shrink-0 gap-1.5">
+                    {frames.map((f) => {
+                      const url = urls.get(f.file);
+                      return (
+                        <button
+                          key={f.file}
+                          type="button"
+                          onClick={() => setZoom(zoom === f.file ? null : f.file)}
+                          className={clsx(
+                            "relative overflow-hidden rounded-md border",
+                            zoom === f.file ? "border-fg" : "border-border hover:border-fg-subtle",
+                          )}
+                          title={`The frame at ${formatClock(f.at_ms)}`}
+                        >
+                          {url ? (
+                            <img
+                              src={url}
+                              alt=""
+                              className="h-11 w-[78px] object-cover"
+                              draggable={false}
+                            />
+                          ) : (
+                            <span className="flex h-11 w-[78px] items-center justify-center bg-subtle">
+                              <ScanFace className="h-3.5 w-3.5 text-fg-subtle" />
+                            </span>
+                          )}
+                          <span className="tabular absolute right-0.5 bottom-0.5 rounded bg-black/70 px-1 text-[10px] text-white">
+                            {formatClock(f.at_ms)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+              {unclear && !frames.length ? (
+                <p className="mt-1.5 truncate pl-[26px] text-[12px] text-fg-muted">
+                  At {formatClock(longest.start_ms)}: “{longest.text}”
+                </p>
+              ) : null}
+              {zoomed ? (
+                <div
+                  className="mt-2 pl-[26px]"
+                  ref={(el) => el?.scrollIntoView({ block: "nearest", behavior: "smooth" })}
+                >
+                  {urls.get(zoomed.file) ? (
+                    <img
+                      src={urls.get(zoomed.file)}
+                      alt={`The frame at ${formatClock(zoomed.at_ms)}`}
+                      className="w-full rounded-lg border border-border"
+                      draggable={false}
+                    />
+                  ) : (
+                    <Notice>
+                      {meeting.media?.kind === "video"
+                        ? "This frame is no longer kept. Read the names again to see it."
+                        : "This frame was removed with the video."}
+                    </Notice>
+                  )}
+                  <p className="mt-1 text-[12px] text-fg-muted">
+                    At {formatClock(zoomed.at_ms)}, while {r.name} talked alone: the call app marks
+                    who is talking.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-3 text-[12px] text-fg-muted">
+        After: {after.length === 1 ? "1 speaker" : `${after.length} speakers`}
+        {after.length !== before ? ` (now ${before})` : ""}: {after.map(finalName).join(", ")}
+      </p>
+      {hasNotes ? (
+        <label className="mt-3 flex items-start gap-2.5 text-[13px]">
+          <input
+            type="checkbox"
+            checked={rewrite}
+            disabled={!changes}
+            onChange={(e) => setRewrite(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg)]"
+          />
+          <span>
+            Write the notes again with the new names
+            <span className="block text-[12px] text-fg-muted">
+              One more request to your AI notes provider, with the same template.
+            </span>
+          </span>
+        </label>
+      ) : null}
+      {detail.busy ? (
+        <Notice className="mt-3">Wait until processing finishes to apply the names.</Notice>
+      ) : null}
+      {error ? (
+        <Notice tone="danger" className="mt-3">
+          {error}
+        </Notice>
+      ) : null}
+    </Dialog>
   );
 }
 
@@ -359,7 +1021,7 @@ function MergeSpeaker({
   useEffect(() => {
     if (row) setInto(null);
   }, [row]);
-  const others = speakers.filter((s) => s.id !== row?.id && s.id !== "unknown");
+  const others = speakers.filter((s) => s.id !== row?.id && s.id !== NOBODY);
   const target = others.find((s) => s.id === into) ?? null;
   const merge = async () => {
     if (!target) return;
@@ -414,7 +1076,7 @@ function MergeSpeaker({
           </button>
         ))}
       </div>
-      <p className="mt-3 text-[12px] text-fg-subtle">To undo, transcribe the meeting again.</p>
+      <p className="mt-3 text-[12px] text-fg-subtle">You can separate them again later.</p>
     </Dialog>
   );
 }
@@ -436,9 +1098,19 @@ function NotesPanel({
     meeting.summary?.template ?? info.config.summary.template,
   );
   const [error, setError] = useState<string | null>(null);
+  // Busy after transcription with no names to read: notes are queued.
   const running =
-    stage.status === "running" || (detail.busy && meeting.stages.transcribe.status === "done");
+    stage.status === "running" ||
+    (detail.busy && meeting.stages.transcribe.status === "done" && !detail.naming_queued);
   const hasTranscript = !!detail.transcript;
+  // The notes still use the automatic names ("Speaker 2").
+  const namesNewer =
+    !!detail.summary_markdown &&
+    !!meeting.naming &&
+    !!meeting.summary &&
+    Date.parse(meeting.naming.at) > Date.parse(meeting.summary.at) &&
+    (Object.values(meeting.speakers ?? {}).some((s) => s.named_by === "video") ||
+      (meeting.merges ?? []).some((m) => m.by === "video"));
 
   const write = async () => {
     setError(null);
@@ -503,6 +1175,14 @@ function NotesPanel({
         <div className="flex items-center gap-2 text-[13px] text-fg-muted">
           <Spinner /> Writing notes…
         </div>
+      ) : null}
+      {namesNewer && !running ? (
+        <Notice>
+          Speaker names were read from the video after these notes were written.{" "}
+          <button type="button" onClick={() => void write()} className="font-medium underline">
+            Write them again
+          </button>
+        </Notice>
       ) : null}
       {detail.summary_markdown ? (
         <>
@@ -613,9 +1293,10 @@ function TranscriptPanel({
     const q = filter.trim().toLowerCase();
     for (const s of transcript?.segments ?? []) {
       if (q && !s.text.toLowerCase().includes(q)) continue;
-      const speaker = s.speaker ?? "unknown";
+      const speaker = s.speaker ?? NOBODY;
       const last = out[out.length - 1];
-      if (last && last.speaker === speaker && !q) last.segments.push(s);
+      // Lines of nobody in particular stay apart, each with its time.
+      if (last && last.speaker === speaker && speaker !== NOBODY && !q) last.segments.push(s);
       else out.push({ speaker, segments: [s] });
     }
     return out;
@@ -859,6 +1540,43 @@ function TranscriptPanel({
         {blocks.map((b) => {
           const sp = speakerOf(b.speaker);
           const first = b.segments[0] as Segment;
+          const time = (
+            <button
+              type="button"
+              onClick={() => onSeek(first.start_ms)}
+              className="tabular text-[12px] text-fg-subtle hover:text-fg"
+            >
+              {formatTimestamp(first.start_ms)}
+            </button>
+          );
+          const text = (
+            <p className="text-[14px] leading-relaxed">
+              {b.segments.map((s) => {
+                const active = s.start_ms === activeStart;
+                return (
+                  // biome-ignore lint/a11y/noStaticElementInteractions: double-click to seek is a shortcut; the timestamp button is the accessible control
+                  <span
+                    key={s.start_ms}
+                    ref={active ? activeRef : undefined}
+                    data-start={s.start_ms}
+                    onDoubleClick={() => onSeek(s.start_ms)}
+                    className={clsx("rounded-sm transition-colors", active ? "bg-muted" : "")}
+                  >
+                    {s.text}{" "}
+                  </span>
+                );
+              })}
+            </p>
+          );
+          // The transcript doesn't say who spoke: the time and the words.
+          if (isNobody(sp)) {
+            return (
+              <div key={`${b.speaker}-${first.start_ms}`} className="flex gap-3">
+                <div className="w-12 shrink-0 text-right leading-[23px]">{time}</div>
+                <div className="min-w-0 flex-1">{text}</div>
+              </div>
+            );
+          }
           return (
             <div key={`${b.speaker}-${first.start_ms}`} className="flex gap-3">
               <div
@@ -870,31 +1588,9 @@ function TranscriptPanel({
               <div className="min-w-0 flex-1">
                 <div className="mb-0.5 flex items-center gap-2 text-[13px]">
                   <span className="font-medium">{sp?.name ?? b.speaker}</span>
-                  <button
-                    type="button"
-                    onClick={() => onSeek(first.start_ms)}
-                    className="tabular text-[12px] text-fg-subtle hover:text-fg"
-                  >
-                    {formatTimestamp(first.start_ms)}
-                  </button>
+                  {time}
                 </div>
-                <p className="text-[14px] leading-relaxed">
-                  {b.segments.map((s) => {
-                    const active = s.start_ms === activeStart;
-                    return (
-                      // biome-ignore lint/a11y/noStaticElementInteractions: double-click to seek is a shortcut; the timestamp button is the accessible control
-                      <span
-                        key={s.start_ms}
-                        ref={active ? activeRef : undefined}
-                        data-start={s.start_ms}
-                        onDoubleClick={() => onSeek(s.start_ms)}
-                        className={clsx("rounded-sm transition-colors", active ? "bg-muted" : "")}
-                      >
-                        {s.text}{" "}
-                      </span>
-                    );
-                  })}
-                </p>
+                {text}
               </div>
             </div>
           );
@@ -930,12 +1626,15 @@ function CostBadge({ usage }: { usage?: UsageRecord[] }) {
     usage.filter((u) => u.kind === kind).reduce((a, u) => a + (u.cost_usd ?? 0), 0);
   const stt = sum("transcription");
   const notes = sum("notes");
+  const names = sum("speaker_names");
   return (
     <span
       className="tabular"
-      title={`Transcription ${formatUsd(stt)} · Notes ${formatUsd(notes)} (estimate)`}
+      title={`Transcription ${formatUsd(stt)} · Notes ${formatUsd(notes)}${
+        names ? ` · Names from the video ${formatUsd(names)}` : ""
+      } (estimate)`}
     >
-      {formatUsd(stt + notes)} spent
+      {formatUsd(stt + notes + names)} spent
     </span>
   );
 }
@@ -945,15 +1644,28 @@ function CostBadge({ usage }: { usage?: UsageRecord[] }) {
 export function MeetingView({
   id,
   at,
+  review,
   router,
   info,
 }: {
   id: string;
   at?: number;
+  /** Open the review of names read from the video (see `Route`). */
+  review?: number;
   router: Router;
   info: AppInfo;
 }) {
   const { data: detail, error } = useMeeting(id);
+  const [reviewing, setReviewing] = useState(false);
+  // Opened from the sidebar's Names to review: once per request.
+  const reviewOpened = useRef<number | undefined>(undefined);
+  const hasReview = !!detail?.meeting.names_review;
+  useEffect(() => {
+    if (review && hasReview && reviewOpened.current !== review) {
+      reviewOpened.current = review;
+      setReviewing(true);
+    }
+  }, [review, hasReview]);
   // Every tag in the library, for the tag picker.
   const { data: cards } = useMeetings();
   const libraryTags = useMemo(() => tagCounts(cards ?? []), [cards]);
@@ -971,6 +1683,7 @@ export function MeetingView({
   const speakers = useSpeakers(
     detail ?? ({ transcript: null, meeting: { speakers: {} } } as unknown as MeetingDetail),
   );
+  const named = speakers.some((s) => !isNobody(s));
   const spans = useSpans(speakers);
 
   const seek = useCallback<Seek>((ms) => {
@@ -1176,16 +1889,52 @@ export function MeetingView({
                 />
               }
             >
-              {speakers.length ? (
+              {named || (speakers.length && detail.labels_speakers === false) ? (
                 <section>
-                  <h3 className="mb-3 text-[13px] font-semibold text-fg-muted">Speakers</h3>
-                  <SpeakerTimeline
+                  <div className="mb-3 flex items-center justify-between gap-3">
+                    <h3 className="text-[13px] font-semibold text-fg-muted">Speakers</h3>
+                    {named ? (
+                      <NameFromVideo detail={detail} info={info} onError={setActionError} />
+                    ) : null}
+                  </div>
+                  {/* Without the video there is nothing to try again. */}
+                  {meeting.stages.speakers?.status === "failed" &&
+                  meeting.media?.kind === "video" ? (
+                    <Notice tone="danger" className="mb-3">
+                      Could not read names from the video: {meeting.stages.speakers.error}
+                    </Notice>
+                  ) : null}
+                  {meeting.names_review ? (
+                    <NamesReviewBanner
+                      review={meeting.names_review}
+                      onReview={() => setReviewing(true)}
+                    />
+                  ) : null}
+                  {named ? (
+                    <SpeakerTimeline
+                      speakers={speakers}
+                      durationMs={meeting.duration_ms ?? 0}
+                      onSeek={seek}
+                      onRename={setRenaming}
+                      onMerge={setMerging}
+                      onSeparate={(from) =>
+                        void api
+                          .separateSpeakers(meeting.id, from)
+                          .catch((e) => setActionError(errorText(e)))
+                      }
+                    />
+                  ) : null}
+                  <MixedVoices
+                    detail={detail}
+                    info={info}
                     speakers={speakers}
-                    durationMs={meeting.duration_ms ?? 0}
-                    onSeek={seek}
-                    onRename={setRenaming}
-                    onMerge={setMerging}
+                    onSettings={(section) => router.go({ view: "settings", section })}
                   />
+                  {meeting.naming ? (
+                    <div className="mt-3">
+                      <ProducedBy info={info} p={meeting.naming} what="Names read from the video" />
+                    </div>
+                  ) : null}
                 </section>
               ) : null}
             </PlayerColumn>
@@ -1219,6 +1968,13 @@ export function MeetingView({
         </div>
       </div>
 
+      <NamesReviewDialog
+        detail={detail}
+        info={info}
+        rows={speakers}
+        open={reviewing && hasReview}
+        onClose={() => setReviewing(false)}
+      />
       <RenameSpeaker
         row={renaming}
         participants={participants}

@@ -6,7 +6,9 @@ export type LibraryFilter = "all" | "recorded" | "imported" | { tag: string };
 
 export type Route =
   | { view: "library"; filter: LibraryFilter }
-  | { view: "meeting"; id: string; at?: number }
+  /** `review`: open the review of names read from the video (a timestamp, so
+   * asking again while on the page opens it again). */
+  | { view: "meeting"; id: string; at?: number; review?: number }
   | { view: "settings"; section: SettingsSection }
   | { view: "usage" };
 

@@ -10,7 +10,7 @@
 //! way, so only Scribe v2 counts as labeling speakers here.
 //!
 //! Upstream providers give up after 60 s per request, so audio goes in
-//! parts of a few minutes (see [`Client::max_duration_ms`]); the pipeline
+//! parts of a few minutes ([`MAX_PART_MS`]); the pipeline
 //! sends them in parallel.
 
 use std::path::Path;
@@ -21,7 +21,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::json;
 
-use super::{SpeakerIds, SttError, SttRequest, SttResult, error_message, secs_to_ms};
+use super::{
+    Capabilities, SpeakerIds, SttError, SttRequest, SttResult, answer_body, error_message,
+    secs_to_ms,
+};
 use crate::transcript::{Segment, SpeakerWord, segments_from_words};
 
 /// Models that label speakers, each with the option its provider reads
@@ -31,6 +34,23 @@ const DIARIZING: &[(&str, &str)] = &[("elevenlabs/scribe-v2", "elevenlabs")];
 /// Longest audio per request. Providers answer in a fraction of real time,
 /// but OpenRouter stops waiting after 60 s.
 const MAX_PART_MS: u64 = 10 * 60_000;
+
+/// The provider of a speaker-labeling model, for its options.
+fn provider_slug(model: &str) -> Option<&'static str> {
+    DIARIZING
+        .iter()
+        .find(|(m, _)| *m == model)
+        .map(|(_, slug)| *slug)
+}
+
+pub fn capabilities(model: &str) -> Capabilities {
+    Capabilities {
+        diarization: provider_slug(model).is_some(),
+        timestamps: true,
+        max_upload_bytes: 24 * 1024 * 1024,
+        max_duration_ms: Some(MAX_PART_MS),
+    }
+}
 
 pub struct Client {
     http: reqwest::Client,
@@ -100,20 +120,8 @@ impl Client {
         }
     }
 
-    pub fn diarizes(&self) -> bool {
-        self.provider_slug().is_some()
-    }
-
-    /// The provider of a speaker-labeling model, for its options.
-    fn provider_slug(&self) -> Option<&'static str> {
-        DIARIZING
-            .iter()
-            .find(|(model, _)| *model == self.model)
-            .map(|(_, slug)| *slug)
-    }
-
-    pub fn max_duration_ms(&self) -> Option<u64> {
-        Some(MAX_PART_MS)
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     pub async fn transcribe(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
@@ -128,7 +136,7 @@ impl Client {
             "input_audio": { "data": BASE64.encode(&bytes), "format": format },
             "response_format": "verbose_json",
         });
-        if let Some(slug) = self.provider_slug().filter(|_| req.diarize) {
+        if let Some(slug) = provider_slug(&self.model).filter(|_| req.diarize) {
             body["diarize"] = json!(true);
             body["provider"] = json!({ "options": { slug: { "diarize": true } } });
         }
@@ -143,16 +151,7 @@ impl Client {
             .json(&body)
             .send()
             .await?;
-        let status = resp.status();
-        let body = resp.text().await?;
-        if !status.is_success() {
-            return Err(SttError::Api {
-                provider: "openrouter",
-                status: status.as_u16(),
-                message: error_message(&body),
-            });
-        }
-        parse(&body)
+        parse(&answer_body("openrouter", resp).await?)
     }
 }
 
@@ -162,6 +161,17 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
         message: e.to_string(),
     };
     let raw: serde_json::Value = serde_json::from_str(body).map_err(parse_error)?;
+    // OpenRouter can report an upstream failure inside a 200 answer. Without
+    // this check it would read as a recording without speech.
+    if let Some(error) = raw.get("error").filter(|e| !e.is_null()) {
+        let code = error.get("code").and_then(|c| c.as_u64());
+        return Err(SttError::Api {
+            provider: "openrouter",
+            status: code.and_then(|c| u16::try_from(c).ok()).unwrap_or(502),
+            message: error_message(body),
+            retry_after: None,
+        });
+    }
     let resp: Response = serde_json::from_value(raw.clone()).map_err(parse_error)?;
     let mut ids = SpeakerIds::new();
 
@@ -188,6 +198,7 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
                 start_ms: secs_to_ms(s.start),
                 end_ms: secs_to_ms(s.end),
                 speaker: s.speaker.as_ref().map(|v| ids.get(&label(v))),
+                original_speaker: None,
                 text: s.text.trim().to_string(),
                 words: Vec::new(),
             })
@@ -200,6 +211,7 @@ fn parse(body: &str) -> Result<SttResult, SttError> {
                 start_ms: 0,
                 end_ms: resp.duration.map(secs_to_ms).unwrap_or(0),
                 speaker: None,
+                original_speaker: None,
                 text: text.trim().to_string(),
                 words: Vec::new(),
             })
@@ -280,6 +292,22 @@ mod tests {
         assert_eq!(r.segments[0].end_ms, 4_000);
     }
 
+    #[test]
+    fn an_error_inside_a_200_answer_is_an_error() {
+        let err =
+            parse(r#"{"error": {"code": 503, "message": "Provider overloaded"}}"#).unwrap_err();
+        assert!(matches!(err, SttError::Api { status: 503, .. }), "{err}");
+        assert!(err.to_string().contains("Provider overloaded"), "{err}");
+        assert!(parse(r#"{"error": "no luck"}"#).is_err());
+        // Silence is a valid answer.
+        assert!(
+            parse(r#"{"text": "", "error": null}"#)
+                .unwrap()
+                .segments
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn asks_for_speakers_from_models_that_label_them() {
         let server = MockServer::start().await;
@@ -310,6 +338,7 @@ mod tests {
         );
         let req = SttRequest {
             language: None,
+            expected: Vec::new(),
             diarize: true,
         };
         let r = client.transcribe(&audio, &req).await.unwrap();

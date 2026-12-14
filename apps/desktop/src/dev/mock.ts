@@ -5,7 +5,14 @@
  */
 import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AgentClient, AppInfo, MeetingCard, MeetingDetail, OtherAgent } from "../lib/api";
+import type {
+  AgentClient,
+  AppInfo,
+  MeetingCard,
+  MeetingDetail,
+  NamesChoice,
+  OtherAgent,
+} from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
 import { normalizeTag, sameTag, tagCounts } from "../lib/tags";
@@ -26,6 +33,7 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "done",
+    speakers: "done",
     summarize: "done",
     tags: ["Product", "Weekly"],
   },
@@ -39,6 +47,7 @@ const cards: MeetingCard[] = [
     media_kind: "audio",
     thumbnail: null,
     transcribe: "done",
+    speakers: "pending",
     summarize: "running",
     tags: [],
   },
@@ -52,6 +61,7 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "running",
+    speakers: "pending",
     summarize: "pending",
     tags: ["Hiring"],
   },
@@ -65,6 +75,7 @@ const cards: MeetingCard[] = [
     media_kind: "audio",
     thumbnail: null,
     transcribe: "failed",
+    speakers: "pending",
     summarize: "pending",
     tags: ["Acme", "Customers"],
   },
@@ -78,8 +89,23 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "done",
+    speakers: "review",
     summarize: "done",
     tags: ["Design", "Product"],
+  },
+  {
+    id: "m7",
+    title: "Sprint planning",
+    started_at: iso(5 * 24 * H),
+    duration_ms: 38 * 60_000,
+    source: "recorded",
+    platform: "microsoft-teams",
+    media_kind: "video",
+    thumbnail: null,
+    transcribe: "done",
+    speakers: "running",
+    summarize: "done",
+    tags: [],
   },
   {
     id: "m5",
@@ -91,6 +117,7 @@ const cards: MeetingCard[] = [
     media_kind: "video",
     thumbnail: null,
     transcribe: "pending",
+    speakers: "pending",
     summarize: "pending",
     tags: [],
   },
@@ -103,6 +130,7 @@ const info: AppInfo = {
     theme: "system",
     auto_transcribe: true,
     auto_summarize: true,
+    name_speakers_from_video: true,
     transcription: { provider: null, model: null, language: null, fallback: true },
     summary: {
       provider: null,
@@ -128,6 +156,7 @@ const info: AppInfo = {
       stt_models: ["grok-voice-transcribe-2.0"],
       llm_models: ["grok-4.7"],
       stt_usd_per_hour: 0.1,
+      labels_speakers: true,
     },
     {
       id: "openai",
@@ -135,9 +164,10 @@ const info: AppInfo = {
       has_key: true,
       needs_key: true,
       key_url: "",
-      stt_models: ["gpt-4o-transcribe-diarize", "whisper-1"],
+      stt_models: ["gpt-transcribe"],
       llm_models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"],
-      stt_usd_per_hour: 0.36,
+      stt_usd_per_hour: 0.27,
+      labels_speakers: false,
     },
     {
       id: "anthropic",
@@ -146,8 +176,9 @@ const info: AppInfo = {
       needs_key: true,
       key_url: "",
       stt_models: [],
-      llm_models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+      llm_models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
     {
       id: "gemini",
@@ -158,16 +189,18 @@ const info: AppInfo = {
       stt_models: [],
       llm_models: ["gemini-3.8-flash"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
     {
       id: "openrouter",
       name: "OpenRouter",
-      has_key: false,
+      has_key: true,
       needs_key: true,
       key_url: "",
-      stt_models: [],
+      stt_models: ["elevenlabs/scribe-v2"],
       llm_models: ["openrouter/auto"],
-      stt_usd_per_hour: null,
+      stt_usd_per_hour: 0.22,
+      labels_speakers: true,
     },
     {
       id: "ollama",
@@ -178,17 +211,40 @@ const info: AppInfo = {
       stt_models: [],
       llm_models: ["llama3.3"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
   ],
   stt_chain: [
-    { provider: "xai", name: "xAI (Grok)", model: "grok-voice-transcribe-2.0" },
-    { provider: "openai", name: "OpenAI", model: "gpt-4o-transcribe-diarize" },
+    {
+      provider: "openrouter",
+      name: "OpenRouter",
+      model: "elevenlabs/scribe-v2",
+      labels_speakers: true,
+    },
+    {
+      provider: "xai",
+      name: "xAI (Grok)",
+      model: "grok-voice-transcribe-2.0",
+      labels_speakers: true,
+    },
+    { provider: "openai", name: "OpenAI", model: "gpt-transcribe", labels_speakers: false },
   ],
   stt_error: null,
   llm_chain: [
-    { provider: "anthropic", name: "Anthropic (Claude)", model: "claude-opus-5-5" },
-    { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol" },
-    { provider: "xai", name: "xAI (Grok)", model: "grok-4.7" },
+    {
+      provider: "anthropic",
+      name: "Anthropic (Claude)",
+      model: "claude-sonnet-5-5",
+      labels_speakers: false,
+    },
+    { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol", labels_speakers: false },
+    { provider: "xai", name: "xAI (Grok)", model: "grok-4.7", labels_speakers: false },
+    {
+      provider: "openrouter",
+      name: "OpenRouter",
+      model: "openrouter/auto",
+      labels_speakers: false,
+    },
   ],
   llm_error: null,
   templates: [
@@ -304,10 +360,29 @@ const segments = Array.from({ length: 8 }, (_, round) =>
   .flat()
   .map(([speaker, start, text], i, all) => ({
     speaker,
+    // Anna's lines in the last rounds came back as a new speaker (s4) and
+    // were merged from the video.
+    original_speaker: speaker === "s2" && start >= 6 * ROUND_MS ? "s4" : undefined,
     start_ms: start,
     end_ms: (all[i + 1]?.[1] ?? start + 8000) - 500,
     text,
   }));
+
+/** Older video meetings not named from the video (Settings → General). */
+let namingBacklog = { meetings: 7 };
+
+/** Preview naming speakers from the video with `?names=running|failed|stale`. */
+function namingStage(): MeetingDetail["meeting"]["stages"]["speakers"] {
+  const mode = new URLSearchParams(location.search).get("names");
+  if (mode === "running") return { status: "running" };
+  if (mode === "stale") return { status: "done", updated_at: iso(H / 2) };
+  if (mode === "failed")
+    return {
+      status: "failed",
+      error: "every provider failed to read the video: ollama: llama3.3 does not support images",
+    };
+  return { status: "done" };
+}
 
 const detail: MeetingDetail = {
   meeting: {
@@ -327,12 +402,14 @@ const detail: MeetingDetail = {
     speakers: {
       ...moreSpeakers,
       s1: { name: "Georgy", is_me: true },
-      s2: { name: "Anna Petrova" },
-      s3: { name: "Sergey Ivanov" },
+      s2: { name: "Anna Petrova", named_by: "video" },
+      s3: { name: "Sergey Ivanov", named_by: "video" },
     },
+    merges: [{ from: "s4", into: "s2", speaker: { name: "Speaker 3" }, by: "video", at: iso(H) }],
     stages: {
       finalize: { status: "done" },
       transcribe: { status: "done" },
+      speakers: namingStage(),
       summarize: { status: "done" },
     },
     recording: { mic_captured: true },
@@ -347,6 +424,15 @@ const detail: MeetingDetail = {
       },
       {
         at: iso(H),
+        kind: "speaker_names",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        input_tokens: 9_800,
+        output_tokens: 600,
+        cost_usd: 0.051,
+      },
+      {
+        at: iso(H),
         kind: "notes",
         provider: "anthropic",
         model: "claude-opus-5-5",
@@ -356,6 +442,11 @@ const detail: MeetingDetail = {
       },
     ],
     transcription: { provider: "xai", model: "grok-voice-transcribe-2.0", at: iso(H) },
+    naming: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      at: new URLSearchParams(location.search).get("names") === "stale" ? iso(H / 2) : iso(H),
+    },
     summary: {
       provider: "anthropic",
       model: "claude-opus-5-5",
@@ -376,9 +467,242 @@ const detail: MeetingDetail = {
   summary_markdown:
     "# Weekly product sync\n\nThe team confirmed the Friday release and agreed to start the onboarding redesign next sprint.\n\n## Key points\n\n- QA signed off; the release stays on Friday [00:09].\n- Analytics events for the new signup flow are the only blocker [00:20].\n- Onboarding mockups are final; the checklist moves into the sidebar [00:44].\n\n## Decisions\n\n- Ship the release first, start onboarding next sprint [01:02].\n\n## Action items\n\n- [ ] Merge the signup analytics events — **Sergey Ivanov** (due Wednesday) [00:31]\n- [ ] Write and share the release notes — **Anna Petrova** (due Thursday) [01:11]\n",
   busy: false,
-  estimated_cost_usd: 0.08,
-  stt_provider: "xAI (Grok)",
+  naming_queued: false,
+  estimated_cost_usd: 0.17,
+  stt_provider: "OpenRouter",
+  labels_speakers: true,
 };
+
+/**
+ * Transcripts by a model that doesn't tell voices apart, with `?stt=openai`
+ * (an OpenAI key only) or `?stt=openai-first` (chosen although another key
+ * is there): "Microsoft Teams call" has the user and everyone else,
+ * "Customer call — Acme", an import, has no speakers.
+ */
+const stt = new URLSearchParams(location.search).get("stt");
+if (stt) {
+  const openai = info.stt_chain.filter((c) => c.provider === "openai");
+  const others = info.stt_chain.filter((c) => c.provider !== "openai");
+  info.stt_chain = stt === "openai" ? openai : [...openai, ...others];
+  if (stt === "openai") {
+    for (const p of info.providers) p.has_key = p.id === "openai" || !p.needs_key;
+  } else {
+    info.config.transcription.provider = "openai";
+  }
+  const acme = cards.find((c) => c.id === "m3");
+  if (acme) acme.transcribe = "done";
+}
+
+/** A meeting as such a model leaves it. */
+function withoutVoices(d: MeetingDetail, tracks: boolean): MeetingDetail {
+  const out = structuredClone(d);
+  out.labels_speakers = false;
+  out.meeting.merges = undefined;
+  out.meeting.naming = undefined;
+  out.meeting.transcription = { provider: "openai", model: "gpt-transcribe", at: iso(H) };
+  out.meeting.speakers = tracks
+    ? { me: { name: "Georgy", is_me: true }, remote: { name: "Others" } }
+    : {};
+  if (out.transcript) {
+    out.transcript.provider = "openai";
+    out.transcript.model = "gpt-transcribe";
+  }
+  for (const s of out.transcript?.segments ?? []) {
+    s.speaker = tracks ? (s.speaker === "s1" ? "me" : "remote") : undefined;
+    s.original_speaker = undefined;
+  }
+  return out;
+}
+
+/** A call frame for the review: four tiles, one marked as talking. */
+function fakeFrame(names: string[], talking: number): string {
+  const tiles = names.map((name, i) => {
+    const x = 8 + (i % 2) * 316;
+    const y = 8 + Math.floor(i / 2) * 176;
+    const initials = name
+      .split(" ")
+      .map((p) => p[0])
+      .join("")
+      .slice(0, 2);
+    const on = i === talking;
+    return [
+      `<rect x="${x}" y="${y}" width="308" height="168" rx="10" fill="#3f3f46"`,
+      on ? ' stroke="#60a5fa" stroke-width="5"/>' : "/>",
+      `<circle cx="${x + 154}" cy="${y + 76}" r="30" fill="#71717a"/>`,
+      `<text x="${x + 154}" y="${y + 84}" font-family="sans-serif" font-size="22" fill="#fafafa" text-anchor="middle">${initials}</text>`,
+      `<text x="${x + 12}" y="${y + 156}" font-family="sans-serif" font-size="15" fill="#fafafa">${name}</text>`,
+      on ? `<circle cx="${x + 290}" cy="${y + 20}" r="7" fill="#60a5fa"/>` : "",
+    ].join("");
+  });
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#18181b"/>${tiles.join("")}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const tiles = ["Georgy", "Anna Petrova", "Sergey Ivanov", "Maria Lopez"];
+const reviewFrames: Record<string, string> = {
+  "frame-01.jpg": fakeFrame(tiles, 1),
+  "frame-04.jpg": fakeFrame(tiles, 1),
+  "frame-02.jpg": fakeFrame(tiles, 2),
+  "frame-05.jpg": fakeFrame(tiles, 2),
+  "frame-07.jpg": fakeFrame(tiles, 1),
+  "frame-08.jpg": fakeFrame(tiles, 2),
+  "frame-09.jpg": fakeFrame(tiles, 1),
+  "frame-10.jpg": fakeFrame(tiles, -1),
+  "frame-11.jpg": fakeFrame(tiles, -1),
+  "frame-12.jpg": fakeFrame(tiles, -1),
+};
+
+/**
+ * Design review: an older meeting whose names were read from the video in
+ * the background and wait for review. The transcript gave Anna a second id
+ * (s4) in its last part and took her and Sergey for one voice (s5) in the
+ * middle, where the frames don't tell whose every line is (an earlier reading
+ * called all of it Anna); nobody is marked while s6 talks, and s7 says too
+ * little.
+ */
+const reviewed: MeetingDetail = (() => {
+  const d = structuredClone(detail);
+  d.meeting = {
+    ...d.meeting,
+    id: "m4",
+    title: "Design review: onboarding",
+    started_at: iso(4 * 24 * H),
+    duration_ms: 25 * 60_000,
+    speakers: {
+      s1: { name: "Georgy", is_me: true },
+      s2: { name: "Speaker 1" },
+      s3: { name: "Speaker 2" },
+      s4: { name: "Speaker 3" },
+      s5: { name: "Anna Petrova", named_by: "video" },
+      s6: { name: "Speaker 5" },
+      s7: { name: "Speaker 6" },
+    },
+    merges: undefined,
+    naming: undefined,
+    stages: {
+      finalize: { status: "done" },
+      transcribe: { status: "done" },
+      speakers: { status: "done" },
+      summarize: { status: "done" },
+    },
+    names_review: {
+      info: { provider: "anthropic", model: "claude-opus-5-5", at: iso(H / 4) },
+      frames_read: 27,
+      changes: [
+        {
+          kind: "rename",
+          speaker: "s2",
+          name: "Anna Petrova",
+          frames: [
+            { file: "frame-01.jpg", at_ms: 9_500 },
+            { file: "frame-04.jpg", at_ms: 92_000 },
+          ],
+        },
+        {
+          kind: "rename",
+          speaker: "s3",
+          name: "Sergey Ivanov",
+          frames: [
+            { file: "frame-02.jpg", at_ms: 32_000 },
+            { file: "frame-05.jpg", at_ms: 113_000 },
+          ],
+        },
+        {
+          kind: "merge",
+          from: "s4",
+          into: "s2",
+          frames: [{ file: "frame-07.jpg", at_ms: 497_000 }],
+        },
+        {
+          kind: "merge",
+          from: "s5-2",
+          into: "s2",
+          frames: [{ file: "frame-09.jpg", at_ms: 252_000 }],
+        },
+        {
+          kind: "merge",
+          from: "s5-3",
+          into: "s3",
+          frames: [{ file: "frame-08.jpg", at_ms: 272_000 }],
+        },
+      ],
+      splits: [
+        { from: "s5", id: "s5-2", lines: [], rest: "Speaker 4" },
+        { from: "s5", id: "s5-3", lines: [], rest: "Speaker 4" },
+      ],
+      unclear: [
+        {
+          speaker: "s5",
+          why: "unsure",
+          frames: [{ file: "frame-12.jpg", at_ms: 262_000 }],
+        },
+        {
+          speaker: "s6",
+          why: "unread",
+          frames: [
+            { file: "frame-10.jpg", at_ms: 112_000 },
+            { file: "frame-11.jpg", at_ms: 135_000 },
+          ],
+        },
+        { speaker: "s7", why: "short", frames: [] },
+      ],
+    },
+  };
+  for (const s of d.transcript?.segments ?? []) {
+    s.original_speaker = undefined;
+    const round = Math.floor(s.start_ms / ROUND_MS);
+    if (round === 1 && s.speaker === "s3") s.speaker = "s6";
+    if (round === 5 && s.speaker === "s3") {
+      s.speaker = "s7";
+      s.text = "Yeah, exactly.";
+    }
+    if (round === 3 || round === 4) {
+      const [anna, sergey] = d.meeting.names_review?.splits ?? [];
+      if (s.speaker === "s3") sergey?.lines.push(s.start_ms);
+      if (s.speaker === "s2" && s.start_ms % ROUND_MS > 25_000) anna?.lines.push(s.start_ms);
+      if (s.speaker !== "s1") s.speaker = "s5";
+    }
+    if (s.speaker === "s2" && round >= 6) s.speaker = "s4";
+  }
+  return d;
+})();
+
+/** What the app does with the choices made in a review, on the mock. */
+function applyReview(choice: NamesChoice) {
+  const m = reviewed.meeting;
+  const review = m.names_review;
+  if (!review) return;
+  const segments = reviewed.transcript?.segments ?? [];
+  const speakers = { ...m.speakers };
+  for (const split of review.splits ?? []) {
+    if (!choice.splits.includes(split.id)) continue;
+    for (const s of segments) {
+      if (s.speaker === split.from && split.lines.includes(s.start_ms)) s.speaker = split.id;
+    }
+    if (split.rest) speakers[split.from] = { name: split.rest };
+    speakers[split.id] = speakers[split.from] ?? { name: split.id };
+  }
+  for (const [from, into] of Object.entries(choice.merges)) {
+    for (const s of segments) {
+      if (s.speaker !== from) continue;
+      s.speaker = into;
+      s.original_speaker ??= from;
+    }
+    const suggested = review.changes.some((c) => c.kind === "merge" && c.from === from);
+    const by = suggested ? "video" : "user";
+    m.merges = [...(m.merges ?? []), { from, into, speaker: speakers[from], by, at: iso(0) }];
+    delete speakers[from];
+  }
+  for (const [id, name] of Object.entries(choice.names)) {
+    const read = review.changes.some((c) => c.kind === "rename" && c.name === name);
+    if (speakers[id]) speakers[id] = { name, named_by: read ? "video" : "user" };
+  }
+  m.speakers = speakers;
+  m.naming = { ...review.info, at: iso(0) };
+  m.names_review = undefined;
+  const card = cards.find((c) => c.id === "m4");
+  if (card) card.speakers = "done";
+}
 
 const teams: CallAppView = {
   id: "microsoft-teams",
@@ -690,12 +1014,21 @@ export function install() {
         return structuredClone(cards);
       case "get_meeting": {
         const card = cards.find((c) => c.id === a.id);
-        if (!card) return detail;
-        if (a.id === "m1") return { ...detail, meeting: { ...detail.meeting, tags: card.tags } };
+        // A new object each time, as a real answer is: the page re-renders.
+        if (!card) return structuredClone(detail);
+        if (a.id === "m1")
+          return structuredClone({ ...detail, meeting: { ...detail.meeting, tags: card.tags } });
+        if (a.id === "m4")
+          return structuredClone({
+            ...reviewed,
+            meeting: { ...reviewed.meeting, tags: card.tags },
+          });
+        const base =
+          stt && (a.id === "m6" || a.id === "m3") ? withoutVoices(detail, a.id === "m6") : detail;
         return {
-          ...detail,
+          ...base,
           meeting: {
-            ...detail.meeting,
+            ...base.meeting,
             id: card.id,
             title: card.title,
             source: card.source,
@@ -709,8 +1042,11 @@ export function install() {
                 card.transcribe === "failed"
                   ? { status: "failed", error: "xai returned HTTP 402: Insufficient balance" }
                   : { status: card.transcribe },
+              speakers: { status: card.speakers },
               summarize: { status: card.summarize },
             },
+            merges: undefined,
+            naming: undefined,
             summary: undefined,
             tags: card.tags,
           },
@@ -718,9 +1054,48 @@ export function install() {
             card.media_kind === "audio" ? { total_bytes: 21_400_000, video_bytes: 0 } : detail.size,
           media_path:
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
-          transcript: card.transcribe === "done" ? detail.transcript : null,
+          transcript: card.transcribe === "done" ? base.transcript : null,
           summary_markdown: card.summarize === "done" ? detail.summary_markdown : null,
         };
+      }
+      case "separate_speakers": {
+        const m = detail.meeting;
+        const merge = m.merges?.find((x) => x.from === a.speaker);
+        if (merge) {
+          m.merges = m.merges?.filter((x) => x !== merge);
+          for (const s of detail.transcript?.segments ?? []) {
+            if (s.original_speaker === merge.from) {
+              s.speaker = merge.from;
+              s.original_speaker = undefined;
+            }
+          }
+          if (merge.speaker) m.speakers = { ...m.speakers, [merge.from]: merge.speaker };
+        }
+        setTimeout(() => void invalidateAll());
+        return null;
+      }
+      case "naming_backlog":
+        return namingBacklog;
+      case "name_speakers_in_library": {
+        const queued = namingBacklog.meetings;
+        namingBacklog = { meetings: 0 };
+        setTimeout(() => void invalidateAll());
+        return queued;
+      }
+      case "names_review_frames":
+        return Object.entries(reviewFrames).map(([file, url]) => ({ file, url }));
+      case "apply_names":
+        applyReview(a.choice as NamesChoice);
+        setTimeout(() => void invalidateAll());
+        return null;
+      case "name_speakers": {
+        detail.meeting.stages.speakers = { status: "running" };
+        setTimeout(() => {
+          detail.meeting.stages.speakers = { status: "done" };
+          void invalidateAll();
+        }, 3000);
+        setTimeout(() => void invalidateAll());
+        return null;
       }
       case "skip_transcription": {
         const card = cards.find((c) => c.id === a.id);

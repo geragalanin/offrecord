@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::meeting::Meeting;
-use crate::transcript::{Transcript, format_timestamp, render_markdown, speaker_name};
+use crate::transcript::{Segment, Transcript, format_timestamp, render_markdown, speaker_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -44,6 +44,15 @@ fn subtitle_time(ms: u64, sep: char) -> String {
     format!("{h:02}:{m:02}:{s:02}{sep}{milli:03}")
 }
 
+/// The name in front of a line, with what separates them; nothing when the
+/// transcript doesn't say who spoke.
+fn named(meeting: &Meeting, s: &Segment, name: impl Fn(&str) -> String) -> String {
+    match s.speaker.as_deref() {
+        Some(id) => name(&speaker_name(&meeting.speakers, Some(id))),
+        None => String::new(),
+    }
+}
+
 pub fn render(format: Format, meeting: &Meeting, transcript: &Transcript) -> String {
     let mut out = String::new();
     match format {
@@ -52,9 +61,9 @@ pub fn render(format: Format, meeting: &Meeting, transcript: &Transcript) -> Str
             for s in &transcript.segments {
                 let _ = writeln!(
                     out,
-                    "[{}] {}: {}",
+                    "[{}] {}{}",
                     format_timestamp(s.start_ms),
-                    speaker_name(&meeting.speakers, s.speaker.as_deref()),
+                    named(meeting, s, |n| format!("{n}: ")),
                     s.text
                 );
             }
@@ -63,11 +72,11 @@ pub fn render(format: Format, meeting: &Meeting, transcript: &Transcript) -> Str
             for (i, s) in transcript.segments.iter().enumerate() {
                 let _ = write!(
                     out,
-                    "{}\n{} --> {}\n{}: {}\n\n",
+                    "{}\n{} --> {}\n{}{}\n\n",
                     i + 1,
                     subtitle_time(s.start_ms, ','),
                     subtitle_time(s.end_ms.max(s.start_ms + 500), ','),
-                    speaker_name(&meeting.speakers, s.speaker.as_deref()),
+                    named(meeting, s, |n| format!("{n}: ")),
                     s.text
                 );
             }
@@ -77,10 +86,10 @@ pub fn render(format: Format, meeting: &Meeting, transcript: &Transcript) -> Str
             for s in &transcript.segments {
                 let _ = write!(
                     out,
-                    "{} --> {}\n<v {}>{}\n\n",
+                    "{} --> {}\n{}{}\n\n",
                     subtitle_time(s.start_ms, '.'),
                     subtitle_time(s.end_ms.max(s.start_ms + 500), '.'),
-                    speaker_name(&meeting.speakers, s.speaker.as_deref()),
+                    named(meeting, s, |n| format!("<v {n}>")),
                     s.text
                 );
             }
@@ -93,20 +102,14 @@ pub fn render(format: Format, meeting: &Meeting, transcript: &Transcript) -> Str
 mod tests {
     use super::*;
     use crate::meeting::{Source, Speaker};
-    use crate::transcript::{SCHEMA_VERSION, Segment};
+    use crate::transcript::SCHEMA_VERSION;
     use chrono::Utc;
 
     #[test]
     fn subtitles() {
         let mut m = Meeting::new("T", Source::Imported, Utc::now());
-        m.speakers.insert(
-            "s1".into(),
-            Speaker {
-                name: "Anna".into(),
-                is_me: false,
-            },
-        );
-        let t = Transcript {
+        m.speakers.insert("s1".into(), Speaker::new("Anna", false));
+        let mut t = Transcript {
             schema_version: SCHEMA_VERSION,
             language: None,
             provider: "x".into(),
@@ -115,6 +118,7 @@ mod tests {
                 start_ms: 3_723_456,
                 end_ms: 3_725_000,
                 speaker: Some("s1".into()),
+                original_speaker: None,
                 text: "Hi".into(),
                 words: vec![],
             }],
@@ -126,5 +130,11 @@ mod tests {
         assert!(render(Format::Vtt, &m, &t).contains("01:02:03.456 --> 01:02:05.000\n<v Anna>Hi"));
         assert_eq!(render(Format::Text, &m, &t), "[01:02:03] Anna: Hi\n");
         assert_eq!(Format::parse("SRT"), Some(Format::Srt));
+
+        // A transcript that doesn't say who spoke.
+        t.segments[0].speaker = None;
+        assert!(render(Format::Srt, &m, &t).ends_with("05,000\nHi\n\n"));
+        assert!(render(Format::Vtt, &m, &t).ends_with("05.000\nHi\n\n"));
+        assert_eq!(render(Format::Text, &m, &t), "[01:02:03] Hi\n");
     }
 }

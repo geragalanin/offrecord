@@ -23,7 +23,8 @@ pub enum Theme {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TranscriptionConfig {
-    /// Provider id (`xai`, `openai`); `None` picks the first one with a key.
+    /// Provider id (`openrouter`, `xai`, `openai`); `None` picks the first one
+    /// with a key.
     pub provider: Option<String>,
     /// Model override; `None` uses the provider default.
     pub model: Option<String>,
@@ -154,6 +155,9 @@ pub struct Config {
     pub theme: Theme,
     pub auto_transcribe: bool,
     pub auto_summarize: bool,
+    /// After transcribing a video meeting, show a few frames to the notes
+    /// provider to read who is talking ([`crate::naming`]).
+    pub name_speakers_from_video: bool,
     /// Keep only the audio of recordings older than this many days (their
     /// videos go to the Trash); `None` = never.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,6 +190,7 @@ impl Default for Config {
             theme: Theme::default(),
             auto_transcribe: true,
             auto_summarize: true,
+            name_speakers_from_video: true,
             auto_audio_only_days: None,
             transcription: TranscriptionConfig::default(),
             summary: SummaryConfig::default(),
@@ -236,7 +241,7 @@ mod tests {
         let c = Config::load_from(&p).unwrap();
         assert_eq!(c.library_dir.as_deref(), Some(Path::new("/tmp/lib")));
         assert_eq!(c.theme, Theme::Dark);
-        assert!(c.auto_transcribe);
+        assert!(c.auto_transcribe && c.name_speakers_from_video);
         assert_eq!(c.transcription.provider, None);
         assert!(c.transcription.fallback && c.summary.fallback);
         assert!(c.calls.detect && c.calls.record_mic && c.calls.ignored_apps.is_empty());

@@ -9,6 +9,7 @@ import {
   FolderOpen,
   KeyRound,
   Plus,
+  ScanFace,
   Trash2,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -40,8 +41,8 @@ import {
   type Template,
   type Theme,
 } from "../lib/api";
-import { keys } from "../lib/data";
-import { formatAgo, formatDateTime, LANGUAGES } from "../lib/format";
+import { keys, useNamingBacklog } from "../lib/data";
+import { either, formatAgo, formatDateTime, LANGUAGES } from "../lib/format";
 import type { Router, SettingsSection } from "../lib/route";
 import { RELEASES_URL, type UpdateStatus, updatesApi, useUpdateStatus } from "../lib/updates";
 import { CallsSettings } from "./CallsSettings";
@@ -261,7 +262,88 @@ function General({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
           label="Auto notes"
         />
       </Field>
+      <Field
+        label="Name speakers from the video"
+        hint="After a video meeting is transcribed, a few frames go to your AI notes provider to read who is talking. Speakers it shows as one person are merged, and one it shows as several is split."
+      >
+        <Switch
+          checked={c.name_speakers_from_video}
+          onChange={(v) => patch({ name_speakers_from_video: v })}
+          label="Name speakers from the video"
+        />
+      </Field>
+      <NameOlderMeetings info={info} />
     </Section>
+  );
+}
+
+const meetings = (n: number) => (n === 1 ? "1 meeting" : `${n} meetings`);
+
+/**
+ * Names the speakers of video meetings transcribed before naming from the
+ * video existed (or while it was off, or when it failed), all at once.
+ */
+function NameOlderMeetings({ info }: { info: AppInfo }) {
+  const { data } = useNamingBacklog();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const n = data?.meetings ?? 0;
+  if (!n && !result) return null;
+
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const queued = await api.nameSpeakersInLibrary();
+      setResult(
+        queued
+          ? `Reading names in ${meetings(queued)}, one at a time. Those with new names wait for your review under Names to review in the sidebar.`
+          : "Nothing to read: these meetings are being processed.",
+      );
+      setConfirm(false);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Field
+        label="Older video meetings"
+        hint={
+          n
+            ? `${meetings(n)} with video ${n === 1 ? "has" : "have"} no speaker names from the video yet.`
+            : "None left to name."
+        }
+      >
+        <Button disabled={!n || !!info.llm_error} onClick={() => setConfirm(true)}>
+          <ScanFace className="h-3.5 w-3.5" />
+          Name speakers…
+        </Button>
+      </Field>
+      {info.llm_error && n ? <Notice tone="danger">{info.llm_error}</Notice> : null}
+      {result ? <Notice>{result}</Notice> : null}
+      <Dialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={`Name speakers in ${meetings(n)}?`}
+        description="A few frames of each video go to your AI notes provider, one meeting at a time, in the background. Nothing changes until you review each meeting's names and apply them."
+        footer={
+          <>
+            <Button onClick={() => setConfirm(false)}>Cancel</Button>
+            <Button variant="primary" loading={busy} onClick={() => void start()}>
+              Read names
+            </Button>
+          </>
+        }
+      >
+        {error ? <Notice tone="danger">{error}</Notice> : null}
+      </Dialog>
+    </>
   );
 }
 
@@ -458,18 +540,21 @@ function providerOptions(info: AppInfo, kind: "stt" | "llm"): Option[] {
 function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void }) {
   const t = info.config.transcription;
   const chosen = info.providers.find((p) => p.id === t.provider);
-  const usesOpenAi = info.stt_chain.some((c) => c.provider === "openai");
+  const first = info.stt_chain[0];
+  const able = info.providers.filter((p) => p.labels_speakers && p.id !== first?.provider);
+  const ready = able.filter((p) => p.has_key);
+  const byVideo = info.config.name_speakers_from_video && !info.llm_error;
   return (
     <Section
       title="Transcription"
-      description="Speech to text with speaker separation. Audio is sent only to the providers below, in this order, with your keys."
+      description="Speech to text. Audio is sent only to the providers below, in this order, with your keys."
     >
       <div className="mb-4">
         <Chain items={info.stt_chain} error={info.stt_error} />
       </div>
       <Field
         label="Provider"
-        hint="Auto picks xAI, then OpenAI, then OpenRouter, from the keys you added. For long calls with several speakers OpenRouter is the fastest; OpenAI takes about a third of the call's length."
+        hint="Auto picks OpenRouter (ElevenLabs Scribe v2), then xAI, then OpenAI, from the keys you added. OpenAI comes last because it doesn't tell voices apart."
       >
         <Select
           ariaLabel="Transcription provider"
@@ -511,10 +596,16 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
           label="Fallback"
         />
       </Field>
-      {usesOpenAi ? (
+      {first && !first.labels_speakers ? (
         <Notice className="mt-4">
-          OpenAI plans to shut down its speaker-labeling transcription model on February 26, 2027.
-          Offrecord will switch to OpenAI's newer models before then.
+          {first.name} writes down what is said but doesn't tell voices apart.{" "}
+          {byVideo
+            ? "Offrecord finds your own lines by the microphone and names others where the video clearly shows who talks. The rest of them are “Others”, and imported files get times but no speakers. For separate speakers, "
+            : "Offrecord finds your own lines by the microphone. Several people on the call are all “Others”, and imported files get times but no speakers. For separate speakers, "}
+          {ready.length
+            ? `choose ${either(ready.map((p) => p.name))} above`
+            : `add a key for ${either(able.map((p) => p.name))}`}
+          .
         </Notice>
       ) : null}
     </Section>
@@ -534,7 +625,10 @@ function Notes({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void
       <div className="mb-4">
         <Chain items={info.llm_chain} error={info.llm_error} />
       </div>
-      <Field label="Provider" hint="Auto picks Claude, then OpenAI, Grok, Gemini, OpenRouter.">
+      <Field
+        label="Provider"
+        hint="Auto picks Claude, then OpenAI, Grok, Gemini, OpenRouter. Choose one to pick its model, for example Claude Opus."
+      >
         <Select
           ariaLabel="Notes provider"
           value={s.provider ?? ""}

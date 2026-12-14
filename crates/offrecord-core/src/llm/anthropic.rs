@@ -72,21 +72,24 @@ impl Client {
         if supports_effort(&self.model) {
             output_config["effort"] = json!("medium");
         }
+        let mut content = vec![json!({
+            "type": "text",
+            "text": req.document,
+            "cache_control": { "type": "ephemeral" }
+        })];
+        for image in &req.images {
+            content.push(json!({ "type": "text", "text": image.caption }));
+            content.push(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": "image/jpeg", "data": image.base64() }
+            }));
+        }
+        content.push(json!({ "type": "text", "text": req.instruction }));
         let mut body = json!({
             "model": self.model,
             "max_tokens": req.max_tokens,
             "system": req.system,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": req.document,
-                        "cache_control": { "type": "ephemeral" }
-                    },
-                    { "type": "text", "text": req.instruction }
-                ]
-            }],
+            "messages": [{ "role": "user", "content": content }],
             "output_config": output_config,
         });
         if supports_fallbacks(&self.model) {
@@ -196,7 +199,9 @@ mod tests {
         JsonRequest {
             system: "sys".into(),
             document: "transcript".into(),
+            images: vec![],
             instruction: "do it".into(),
+            schema_name: "meeting_notes",
             schema: json!({"type": "object", "properties": {"title": {"type": "string"}},
                            "required": ["title"], "additionalProperties": false}),
             max_tokens: 1000,
@@ -231,6 +236,30 @@ mod tests {
         let b = old.body(&request());
         assert!(b["output_config"].get("effort").is_none());
         assert!(b.get("fallbacks").is_none());
+    }
+
+    #[test]
+    fn images_follow_the_document_each_after_its_caption() {
+        let c = Client::new(
+            reqwest::Client::new(),
+            "http://x",
+            "k".into(),
+            "claude-opus-5-5",
+        );
+        let mut req = request();
+        req.images = vec![super::super::Image {
+            caption: "Frame 1".into(),
+            jpeg: vec![0xff, 0xd8, 0xff],
+        }];
+        let b = c.body(&req);
+        let content = b["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 4);
+        assert_eq!(content[0]["text"], "transcript");
+        assert_eq!(content[1]["text"], "Frame 1");
+        assert_eq!(content[2]["type"], "image");
+        assert_eq!(content[2]["source"]["media_type"], "image/jpeg");
+        assert_eq!(content[2]["source"]["data"], "/9j/");
+        assert_eq!(content[3]["text"], "do it");
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 import type { Participant } from "@offrecord/protocol";
-import type { CallState } from "../messages";
-import { displayName, SELF_LABEL } from "./common";
+import type { CallParticipants, CallState } from "../messages";
+import { plainName, SELF_LABEL } from "./common";
 
 /**
  * Everything Offrecord reads from the Google Meet page lives here.
@@ -18,8 +18,15 @@ export const MEET_SELECTORS = {
   icon: "i, span.google-symbols, span.material-icons-extended, span.google-material-icons",
   /** Toggle buttons that expose their state. */
   toggles: "button[data-is-muted], div[role='button'][data-is-muted]",
-  /** Participant tiles and list entries. */
+  /**
+   * Tiles, and the rows of the People panel (on the page from the first time
+   * it is opened, also while it is closed).
+   */
   participant: "[data-participant-id]",
+  /** Text that page translation must leave alone: names, and icons. */
+  untranslated: ".notranslate",
+  /** The faces on the People button, next to the number of participants. */
+  faces: "[data-avatar-count]",
   /** Meeting title attribute rendered in the call info area, when present. */
   meetingTitle: "[data-meeting-title]",
 } as const;
@@ -72,21 +79,124 @@ export function readTitle(doc: Document = document): string | null {
   return title || null;
 }
 
-export function readParticipants(doc: Document = document): Participant[] {
-  const byId = new Map<string, Participant>();
-  for (const el of Array.from(doc.querySelectorAll(MEET_SELECTORS.participant))) {
-    const id = el.getAttribute("data-participant-id");
-    if (!id || byId.has(id)) continue;
-    const raw =
-      el.getAttribute("data-self-name") ??
-      el.querySelector("[data-self-name]")?.getAttribute("data-self-name") ??
-      el.getAttribute("aria-label") ??
-      "";
-    const name = displayName(raw);
-    if (!name) continue;
-    byId.set(id, { id, name, is_self: SELF_LABEL.test(raw) });
+/** Controls that only the user's own tile has: framing and effects of the camera. */
+const OWN_TILE_ICONS = ["frame_person", "visual_effects"];
+/** Stands before the name on a shared screen's tile ("Anna Petrova (Presentation)"). */
+const SHARED_SCREEN_ICON = "present_to_all";
+/** Makes the stage fill the screen, or the user's minimized tile a tile again. */
+const EXPAND_ICON = "open_in_full";
+/**
+ * Controls of a shared screen in front, which has no name. A person in front
+ * has one, and a tile too small for a name has none of these controls.
+ */
+const SCREEN_IN_FRONT_ICONS = [EXPAND_ICON, "keep_off"];
+
+interface PictureInPicture {
+  documentPictureInPicture?: { window: Window | null };
+}
+
+/**
+ * The page, and the picture-in-picture window if it is open: Meet moves all
+ * the tiles there, for example while the user shares their screen.
+ */
+function callDocuments(doc: Document): Document[] {
+  try {
+    const view = doc.defaultView as (Window & PictureInPicture) | null;
+    const pip = view?.documentPictureInPicture?.window?.document;
+    return pip ? [doc, pip] : [doc];
+  } catch {
+    return [doc];
   }
-  return Array.from(byId.values());
+}
+
+/** The first text in an element that is neither an icon nor up for translation: a name. */
+function untranslatedText(el: Element): string | null {
+  for (const text of Array.from(el.querySelectorAll(MEET_SELECTORS.untranslated))) {
+    if (text.matches(MEET_SELECTORS.icon) || text.querySelector(MEET_SELECTORS.icon)) continue;
+    const label = text.textContent?.trim();
+    if (label) return label;
+  }
+  return null;
+}
+
+/** "(You)" stands by itself next to the user's name in the People panel. */
+function hasSelfLabel(el: Element): boolean {
+  return Array.from(el.querySelectorAll("span")).some((span) => {
+    const text = span.textContent?.trim();
+    return !!text && text.replace(SELF_LABEL, "") === "";
+  });
+}
+
+/** The name on the user's minimized tile: a bar on the stage with a button to expand it, and no id. */
+function minimizedName(doc: Document): string | null {
+  for (const button of Array.from(doc.querySelectorAll("main button"))) {
+    if (!iconText(button).includes(EXPAND_ICON)) continue;
+    let bar = button.closest(MEET_SELECTORS.participant) ? null : button.parentElement;
+    while (bar && bar.localName !== "main" && !bar.querySelector(MEET_SELECTORS.participant)) {
+      const name = untranslatedText(bar);
+      if (name) return name;
+      bar = bar.parentElement;
+    }
+  }
+  return null;
+}
+
+/** How many Meet counts in the call: the user, everyone else and shared screens. */
+function readCount(doc: Document): number | null {
+  const button = doc.querySelector(MEET_SELECTORS.faces)?.closest("button, [role='button']");
+  const number = Array.from(button?.querySelectorAll("*") ?? [])
+    .filter((el) => el.childElementCount === 0)
+    .map((el) => (el.textContent ?? "").trim())
+    .find((text) => /^\d+$/.test(text));
+  return number ? Number(number) : null;
+}
+
+/**
+ * Everyone with a tile or a row in the People panel. Meet gives an id to
+ * every device that joins, so the same person may be listed twice, and to
+ * every shared screen, which is not a person.
+ *
+ * Layouts that show one person, and small windows, leave the others out of the
+ * page, so the list may be incomplete: `others` is what Meet's own count says.
+ */
+export function readParticipants(doc: Document = document): CallParticipants {
+  const pages = callDocuments(doc);
+  const shown = new Map<string, { name: string | null; isSelf: boolean; isScreen: boolean }>();
+  for (const el of pages.flatMap((page) =>
+    Array.from(page.querySelectorAll(MEET_SELECTORS.participant)),
+  )) {
+    const id = el.getAttribute("data-participant-id");
+    if (!id) continue;
+    const icons = iconText(el);
+    const has = (icon: string) => icons.includes(icon);
+    // A row of the People panel has the name as its label.
+    const label = untranslatedText(el) ?? el.getAttribute("aria-label");
+    const seen = shown.get(id) ?? { name: null, isSelf: false, isScreen: false };
+    seen.name ??= plainName(label);
+    seen.isSelf ||= OWN_TILE_ICONS.some(has) || hasSelfLabel(el);
+    seen.isScreen ||= has(SHARED_SCREEN_ICON) || (!label && SCREEN_IN_FRONT_ICONS.some(has));
+    shown.set(id, seen);
+  }
+
+  const participants: Participant[] = [];
+  let userShown = false;
+  let screens = 0;
+  for (const [id, { name, isSelf, isScreen }] of shown) {
+    userShown ||= isSelf;
+    if (isScreen) screens++;
+    else participants.push({ id, name: name ?? "", is_self: isSelf });
+  }
+  if (!userShown) {
+    const name = plainName(pages.map(minimizedName).find(Boolean));
+    if (name) participants.push({ id: "minimized", name, is_self: true });
+  }
+
+  const count = readCount(doc);
+  if (count === 1) return { participants, others: 0 };
+  // Without a single tile the call is in a window this can't see, perhaps with
+  // a shared screen among those counted.
+  if (count === null || shown.size === 0) return { participants };
+  return { participants, others: Math.max(count - 1 - screens, 0) };
 }
 
 export function readState(doc: Document = document, loc: Location = location): CallState {

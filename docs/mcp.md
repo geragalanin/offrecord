@@ -16,7 +16,7 @@ app started it and when, for Settings → Agents.
 | `list_tags` | Your tags, with how many meetings have each |
 | `search_transcripts` | Matching lines across all transcripts, titles and notes, with meeting, time and speaker; `meeting_id` searches one meeting, `tag` the meetings with that tag (any case), `context` adds up to 10 lines before and after each match; `limit` (default 20, at most 200) |
 | `get_recording` | Title, date, duration, tags, participants, speakers, processing status and the AI notes |
-| `get_transcript` | `[time] Speaker: text` lines; `start`/`end` (`mm:ss`, `hh:mm:ss` or seconds) read around a moment; a long transcript comes in parts, continued with `from_line` |
+| `get_transcript` | `[time] Speaker: text` lines, without a name when the transcript doesn't say who spoke; `start`/`end` (`mm:ss`, `hh:mm:ss` or seconds) read around a moment; a long transcript comes in parts, continued with `from_line` |
 | `get_recording_files` | Absolute paths of the video/audio, the separate microphone and meeting tracks, transcript and notes |
 | `add_tags` | Adds `tags` to the meetings in `ids` (up to 500 meetings and 20 tags); a tag you already have keeps its spelling. Returns each meeting's tags afterwards, ids that match no meeting and meetings it could not update |
 | `remove_tags` | Removes `tags` (any case) from the meetings in `ids`; the meetings stay |

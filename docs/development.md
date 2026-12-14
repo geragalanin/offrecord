@@ -71,7 +71,20 @@ The call windows can be reviewed in the browser too:
 `recording`, `notice`, `saved`, `saved&key`, `error`; `prompt&audio` for an
 app set to audio only) and `setup.html` for the first-launch permission setup.
 Settings → About and the sidebar take
-`?update=ready|password|downloading|installing|checking|failed|source|never`.
+`?update=ready|password|downloading|installing|checking|failed|source|never`. The
+first meeting (Weekly product sync) shows names read from the video and a
+merge made from it (**1 merged** unfolds it, **Separate** works in the mock, and
+**Read names again** ends with "No new names in the video");
+`?names=running|failed` shows
+naming in progress or failed, and `?names=stale` notes older than the
+names. Design review: onboarding has names waiting for review (**Names to
+review** in the sidebar opens it, with drawn frames, and **Apply** works):
+two names, a merge, a speaker who is two people, and two the video doesn't
+settle.
+Settings → General lists seven older video meetings to name.
+`?stt=openai` is an app with only an OpenAI key, whose model doesn't tell
+voices apart: today's Microsoft Teams call has "Others", the imported Customer
+call no speakers. `?stt=openai-first` has another key too.
 
 ## Testing desktop call recording (macOS 14.2+)
 
@@ -102,6 +115,23 @@ open -n --env OFFRECORD_HOME=/tmp/offrecord-test --env OFFRECORD_SKIP_HELPER_INS
 - A solo "Meet now" in Teams is enough to test detection, recording and the
   automatic stop when you leave.
 - A debug bundle needs several GB in `target/`.
+
+## Testing what the extension reads from a call
+
+Google changes Meet's page without notice, and the only sign is that names
+are missing from later recordings. An empty call is enough to check it:
+
+1. Start one at <https://meet.google.com/new> and join it again from a second
+   tab (**Other ways to join → Join here too**).
+2. Record half a minute in the first tab and open `speaker-hints.jsonl` in the
+   meeting's folder. It should have a line with two devices, `is_self` on one
+   of them, and `"others":1`.
+3. With a third tab and **Adjust view → Spotlight**, which shows one person, a
+   line names one other device but says `"others":2`. Meet keeps the layout for
+   later calls, so set it back.
+
+`apps/extension/tests/platforms.test.ts` holds a cut-down copy of the page.
+When Meet changes, bring it up to date, with made-up names.
 
 ## Building from source
 
@@ -339,7 +369,9 @@ pinned by version and hash in the workflow).
    Cursor, run the Claude Code command, restart each app but Claude and ask
    it to list your recordings; every row should say "Last loaded just now".
    If one doesn't, fix `agents.rs` or `claude_extension.rs` and the manual
-   steps first. Publish it. A full release becomes the latest one, which
+   steps first. Check too that the extension still
+   [reads who is in a Meet call](#testing-what-the-extension-reads-from-a-call).
+   Publish it. A full release becomes the latest one, which
    installed apps pick up within a day; a version with a `-` is published as
    a pre-release, which they never get.
 
@@ -417,8 +449,17 @@ cargo run -p offrecord-cli -- set-key xai          # or openai, anthropic, ...
 cargo run -p offrecord-cli -- info                 # shows which providers will be used
 cargo run -p offrecord-cli -- import ~/Downloads/call.mp4
 cargo run -p offrecord-cli -- transcribe --pending
+cargo run -p offrecord-cli -- name-speakers "<meeting folder>"   # or --pending, --review
 cargo run -p offrecord-cli -- search budget
 ```
+
+`name-speakers` sends the meeting's frames to the notes provider and prints
+how many speakers it named, merged and split (`--pending`: every transcribed video
+meeting not named yet). It applies the names at once; `--review` leaves
+them for review in the app instead, as **Name from video** does.
+`raw/names-video.json` in the meeting folder has each frame's time, the
+speaker it was taken for, what the model read and which look it was (the
+second one is for speakers the first left open).
 
 When the keychain has no key, the app and the CLI also read `XAI_API_KEY`,
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`

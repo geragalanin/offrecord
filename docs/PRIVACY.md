@@ -11,6 +11,8 @@ Offrecord has no servers and no telemetry.
 - Which AI apps started the MCP server and when (the app's name and version),
   in the app data folder, so Settings → Agents can show that a connection
   works.
+- Frames of a video whose speaker names wait for your review, in the app data
+  folder, until you apply the review or remove the video.
 - Deleted meetings, and videos removed by **Keep audio only**, go to the
   system Trash, so they stay on your computer until you empty it.
 
@@ -19,10 +21,11 @@ Offrecord has no servers and no telemetry.
 Only to the providers you have API keys for. Once you add a key, new
 recordings and imports are transcribed and summarized automatically (both on
 by default; Settings → General turns them off). Each step goes to the
-provider you chose, or under **Auto** to the best one you have a key for. If
-it fails, the audio or transcript goes to the next provider you have a key
-for, unless you turn off **Use another provider if this one fails** (Settings
-→ Transcription and Settings → AI notes).
+provider you chose, or under **Auto** to the first one you have a key for
+(audio: OpenRouter, xAI, OpenAI; transcripts: Anthropic, OpenAI, xAI, Gemini,
+OpenRouter). If it fails, the audio or transcript goes to the next provider
+you have a key for, unless you turn off **Use another provider if this one
+fails** (Settings → Transcription and Settings → AI notes).
 
 - **Speech-to-text:** the meeting audio is sent to the provider (for example
   xAI, OpenAI, or OpenRouter, which passes it to the model's own provider such
@@ -32,6 +35,18 @@ for, unless you turn off **Use another provider if this one fails** (Settings
   OpenAI, xAI, Gemini, or OpenRouter, which passes it to the model it picks)
   or to a local model (Ollama, LM Studio). A local model keeps the notes on
   your computer only while fallback is off or no cloud keys are saved.
+- **Speaker names from the video:** after a video meeting is transcribed,
+  still frames of the video, taken while someone talks, go to the same
+  provider as the notes (and in the same order when one fails), with the
+  participant names the call page listed: 24 at most, and once up to 36 more
+  when those don't show who talks. The frames show what the video
+  shows: people's faces and names, and a shared screen if one was on.
+  Offrecord keeps only the names read, except for a meeting whose names you
+  review before they apply (an older meeting, or **Name from video**): up to
+  three frames per speaker stay in the app data folder, to show you
+  where each name was read, until you apply the review, or the video is
+  removed, or the meeting is transcribed again or deleted. Turn off **Settings → General → Name
+  speakers from the video** to send no frames from new recordings.
 
 Each provider's own data policy applies to what you send them.
 

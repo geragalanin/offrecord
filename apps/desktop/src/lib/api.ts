@@ -11,6 +11,8 @@ export interface Config {
   theme: Theme;
   auto_transcribe: boolean;
   auto_summarize: boolean;
+  /** Show a few frames of video meetings to the notes provider to read who talks. */
+  name_speakers_from_video: boolean;
   /** Keep only the audio of recordings older than this many days. */
   auto_audio_only_days?: number | null;
   transcription: {
@@ -42,12 +44,16 @@ export interface ProviderView {
   stt_models: string[];
   llm_models: string[];
   stt_usd_per_hour: number | null;
+  /** Its transcription model tells voices apart. */
+  labels_speakers: boolean;
 }
 
 export interface ChainItem {
   provider: string;
   name: string;
   model: string;
+  /** The model tells voices apart (transcription only). */
+  labels_speakers: boolean;
 }
 
 export interface Template {
@@ -136,6 +142,8 @@ export interface MeetingCard {
   media_kind: "video" | "audio" | null;
   thumbnail: string | null;
   transcribe: StageStatus;
+  /** Naming speakers from the video; "review": the names wait for the user. */
+  speakers: StageStatus | "review";
   summarize: StageStatus;
   /** Sorted without regard to case. */
   tags: string[];
@@ -163,7 +171,7 @@ export interface ProviderInfo {
 
 export interface UsageRecord {
   at: string;
-  kind: "transcription" | "notes";
+  kind: "transcription" | "notes" | "speaker_names";
   provider: string;
   model: string;
   meeting_id?: string;
@@ -213,9 +221,22 @@ export interface UsageView {
   prices_as_of: string;
 }
 
+export type ChosenBy = "user" | "video";
+
 export interface Speaker {
   name: string;
   is_me?: boolean;
+  /** Who gave the name when it is not the automatic one. */
+  named_by?: ChosenBy;
+}
+
+/** Two speakers made one person; `speaker` is `from`'s entry, given back when separated. */
+export interface SpeakerMerge {
+  from: string;
+  into: string;
+  speaker?: Speaker;
+  by: ChosenBy;
+  at: string;
 }
 
 export interface Meeting {
@@ -236,19 +257,84 @@ export interface Meeting {
   language?: string;
   participants?: { name: string; id?: string; is_self?: boolean }[];
   speakers?: Record<string, Speaker>;
-  stages: { finalize: Stage; transcribe: Stage; summarize: Stage };
+  merges?: SpeakerMerge[];
+  stages: { finalize: Stage; transcribe: Stage; speakers: Stage; summarize: Stage };
   recording?: { interrupted?: boolean; mic_captured?: boolean };
   import?: { original_path: string; imported_at: string; mode: string };
   transcription?: ProviderInfo;
   summary?: ProviderInfo;
+  /** Who read the speakers' names from the video. */
+  naming?: ProviderInfo;
+  /** Names read from the video, waiting for the user's review. */
+  names_review?: NamesReview;
   usage?: UsageRecord[];
   tags?: string[];
+}
+
+/** A frame kept to show in a review (fetched with `namesReviewFrames`). */
+export interface ReviewFrame {
+  file: string;
+  at_ms: number;
+}
+
+/** One change the video suggests, with the frames that show it. */
+export type NameChange =
+  | { kind: "rename"; speaker: string; name: string; frames: ReviewFrame[] }
+  | { kind: "merge"; from: string; into: string; frames: ReviewFrame[] }
+  | { kind: "me"; speaker: string; name?: string; frames: ReviewFrame[] };
+
+/** Lines of one speaker that are another person's. */
+export interface VoiceSplit {
+  from: string;
+  /** The speaker those lines get once a change for it is kept. */
+  id: string;
+  /** When they start. */
+  lines: number[];
+  /**
+   * What the voice is called from then on, if not as before: it keeps lines
+   * that may be anybody's, and its name was read for all of it.
+   */
+  rest?: string;
+}
+
+/** A speaker the video did not settle. */
+export interface UnclearVoice {
+  speaker: string;
+  /**
+   * Too little talk for a frame, nobody to read in the frames, somebody in the
+   * user's room, or lines left of several people that may be anybody's.
+   */
+  why: "short" | "unread" | "room" | "unsure";
+  frames: ReviewFrame[];
+}
+
+export interface NamesReview {
+  info: ProviderInfo;
+  frames_read: number;
+  changes: NameChange[];
+  splits?: VoiceSplit[];
+  unclear?: UnclearVoice[];
+  participants?: { name: string; id?: string; is_self?: boolean }[];
+}
+
+/** What the user decided in a review, as it ends: nobody is merged into a speaker who is merged too. */
+export interface NamesChoice {
+  /** Parts of voices to split off. */
+  splits: string[];
+  /** Speakers who are somebody else in the list, each with who that is. */
+  merges: Record<string, string>;
+  /** Names to give, as read or typed. */
+  names: Record<string, string>;
+  /** The speaker who is the user. */
+  me?: string;
 }
 
 export interface Segment {
   start_ms: number;
   end_ms: number;
   speaker?: string;
+  /** The speaker the transcription gave this line, before a merge. */
+  original_speaker?: string;
   text: string;
 }
 
@@ -283,8 +369,12 @@ export interface MeetingDetail {
   notes: Notes | null;
   summary_markdown: string | null;
   busy: boolean;
+  /** The job queued or running is reading names from the video. */
+  naming_queued: boolean;
   estimated_cost_usd: number | null;
   stt_provider: string | null;
+  /** The model that made the transcript tells voices apart. */
+  labels_speakers: boolean | null;
 }
 
 export interface SearchHit {
@@ -300,6 +390,7 @@ export type ConfigPatch = Partial<{
   theme: Theme;
   auto_transcribe: boolean;
   auto_summarize: boolean;
+  name_speakers_from_video: boolean;
   transcription_provider: string | null;
   transcription_model: string | null;
   transcription_language: string | null;
@@ -330,6 +421,21 @@ export const api = {
   /** Makes `from` the same person as `into` ("unknown": lines without a speaker). */
   mergeSpeakers: (id: string, from: string, into: string) =>
     invoke<void>("merge_speakers", { id, from, into }),
+  /** Undoes the merge of `speaker` into another one. */
+  separateSpeakers: (id: string, speaker: string) =>
+    invoke<void>("separate_speakers", { id, speaker }),
+  /** Reads the speakers' names from the meeting's video. */
+  nameSpeakers: (id: string) => invoke<void>("name_speakers", { id }),
+  /** Older video meetings whose speakers were never named from the video. */
+  namingBacklog: () => invoke<NamingBacklog>("naming_backlog"),
+  /** Reads them all, one at a time, each for review; returns how many were queued. */
+  nameSpeakersInLibrary: () => invoke<number>("name_speakers_in_library"),
+  /** Applies what the user kept from a meeting's review of names. */
+  applyNames: (id: string, choice: NamesChoice, rewriteNotes: boolean) =>
+    invoke<void>("apply_names", { id, choice, rewriteNotes }),
+  /** The review's frames, as data URLs. */
+  namesReviewFrames: (id: string) =>
+    invoke<{ file: string; url: string }[]>("names_review_frames", { id }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
   /** Returns the tag as saved, in the library's spelling if it has one. */
   addMeetingTag: (id: string, tag: string) => invoke<string>("add_meeting_tag", { id, tag }),
@@ -377,6 +483,10 @@ export const api = {
   setAutoAudioOnly: (days: number | null, runNow: boolean) =>
     invoke<number>("set_auto_audio_only", { days, runNow }),
 };
+
+export interface NamingBacklog {
+  meetings: number;
+}
 
 /** Loudness overview of a meeting's audio, for the player. */
 export interface Waveform {

@@ -794,11 +794,10 @@ impl OffrecordServer {
                         .map_err(|e| e.to_string())?
                         .into_iter()
                         .map(|l| {
-                            format!(
-                                "[{}] {}: {}",
-                                format_timestamp(l.start_ms.max(0) as u64),
-                                l.speaker.as_deref().unwrap_or("Unknown"),
-                                parts::shorten(&l.text, max_line)
+                            parts::line_text(
+                                l.start_ms.max(0) as u64,
+                                l.speaker.as_deref(),
+                                &parts::shorten(&l.text, max_line),
                             )
                         })
                         .collect()
@@ -983,13 +982,7 @@ mod tests {
         );
         m.duration_ms = Some(125_000);
         m.tags = vec!["Acme".into()];
-        m.speakers.insert(
-            "s1".into(),
-            Speaker {
-                name: "Anna".into(),
-                is_me: false,
-            },
-        );
+        m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let dir = lib.join("2026").join("2026-12-01 10.00 Budget review");
         std::fs::create_dir_all(&dir).unwrap();
         m.save(&dir).unwrap();
@@ -1003,6 +996,7 @@ mod tests {
                     start_ms: 0,
                     end_ms: 4000,
                     speaker: Some("s1".into()),
+                    original_speaker: None,
                     text: "Let's review the marketing budget.".into(),
                     words: vec![],
                 },
@@ -1010,6 +1004,7 @@ mod tests {
                     start_ms: 65_000,
                     end_ms: 70_000,
                     speaker: Some("s1".into()),
+                    original_speaker: None,
                     text: "Approved.".into(),
                     words: vec![],
                 },
@@ -1179,13 +1174,7 @@ mod tests {
             Source::Recorded,
             Utc.with_ymd_and_hms(2026, 12, 2, 10, 0, 0).unwrap(),
         );
-        m.speakers.insert(
-            "s1".into(),
-            Speaker {
-                name: "Anna".into(),
-                is_me: false,
-            },
-        );
+        m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let dir = lib.join("2026").join("2026-12-02 10.00 Long");
         std::fs::create_dir_all(&dir).unwrap();
         m.save(&dir).unwrap();
@@ -1199,6 +1188,7 @@ mod tests {
                     start_ms: i * 10_000,
                     end_ms: i * 10_000 + 9_000,
                     speaker: Some("s1".into()),
+                    original_speaker: None,
                     text: match i {
                         500 => "Решили отложить marketing до весны.".into(),
                         _ => format!("Обычная реплика номер {i} про разные дела на неделю."),
@@ -1360,6 +1350,7 @@ mod tests {
                         start_ms,
                         end_ms,
                         speaker: None,
+                        original_speaker: None,
                         text: text.into(),
                         words: vec![],
                     })
@@ -1423,6 +1414,8 @@ mod tests {
                 .unwrap();
             assert_eq!((r.hits.len(), r.hits[0].lines.len()), (1, 3));
             assert!(r.hits[0].snippet.contains("«бюджет»"));
+            // Nobody knows who spoke: no "Unknown" in front.
+            assert!(r.hits[0].lines[0].starts_with("[00:00] обычная"));
             let bytes = serde_json::to_string(&r).unwrap().len();
             assert!(bytes < parts::MAX_BYTES + 1000, "{context}: {bytes}");
         }

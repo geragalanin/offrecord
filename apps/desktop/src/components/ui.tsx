@@ -137,12 +137,15 @@ export function Select({
   options,
   className,
   ariaLabel,
+  onCloseAutoFocus,
 }: {
   value: string;
   onChange: (v: string) => void;
   options: Option[];
   className?: string;
   ariaLabel?: string;
+  /** The list gives focus back to its button; prevent that to focus something else. */
+  onCloseAutoFocus?: (e: Event) => void;
 }) {
   const EMPTY = "__none__";
   const current = options.find((o) => o.value === value);
@@ -165,6 +168,7 @@ export function Select({
         <S.Content
           position="popper"
           sideOffset={4}
+          onCloseAutoFocus={onCloseAutoFocus}
           className="z-50 max-h-80 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-border bg-bg"
         >
           <S.Viewport className="p-1">

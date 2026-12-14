@@ -18,6 +18,9 @@ pub const USAGE_FILE: &str = "usage.jsonl";
 pub enum UsageKind {
     Transcription,
     Notes,
+    /// Reading speakers' names from the video: a request to the notes
+    /// provider, so it counts with notes in the totals.
+    SpeakerNames,
 }
 
 /// One billed request (or a group of parts sent for one meeting).
@@ -206,7 +209,7 @@ pub fn summarize(
                 s.transcription_usd += cost;
                 p.transcription_usd += cost;
             }
-            UsageKind::Notes => {
+            UsageKind::Notes | UsageKind::SpeakerNames => {
                 s.notes_usd += cost;
                 p.notes_usd += cost;
             }
@@ -222,7 +225,7 @@ pub fn summarize(
             m.last_at = Some(m.last_at.map_or(r.at, |a| a.max(r.at)));
             match r.kind {
                 UsageKind::Transcription => m.transcription_usd += cost,
-                UsageKind::Notes => m.notes_usd += cost,
+                UsageKind::Notes | UsageKind::SpeakerNames => m.notes_usd += cost,
             }
         }
         let day = r.at.with_timezone(&Local).format("%Y-%m-%d").to_string();

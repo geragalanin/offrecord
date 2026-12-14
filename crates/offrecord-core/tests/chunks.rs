@@ -92,7 +92,7 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
         return;
     };
     secrets::init_mock();
-    secrets::set_api_key("openai", "k").unwrap();
+    secrets::set_api_key("openrouter", "k").unwrap();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/audio/transcriptions"))
@@ -127,8 +127,8 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
     m.save(&dir).unwrap();
 
     let mut cfg = Config::default();
-    cfg.transcription.provider = Some("openai".into());
-    cfg.endpoints.insert("openai".into(), server.uri());
+    cfg.transcription.provider = Some("openrouter".into());
+    cfg.endpoints.insert("openrouter".into(), server.uri());
     transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
 
     let t: Transcript =
@@ -144,6 +144,10 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
     );
 }
 
+/// How long the mocked provider takes to answer: well over what a slow CI
+/// machine needs to encode a part (4.4 s on the Intel Mac).
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Notes when each request arrives, then answers after a delay.
 struct Arrivals(std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>);
 
@@ -151,7 +155,7 @@ impl wiremock::Respond for Arrivals {
     fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
         self.0.lock().unwrap().push(std::time::Instant::now());
         ResponseTemplate::new(200)
-            .set_delay(std::time::Duration::from_secs(4))
+            .set_delay(ANSWER)
             .set_body_json(json!({
                 "segments": [{"speaker": "A", "start": 1.0, "end": 3.0, "text": "Hello."}]
             }))
@@ -165,7 +169,7 @@ async fn parts_are_sent_at_the_same_time() {
         return;
     };
     secrets::init_mock();
-    secrets::set_api_key("openai", "k").unwrap();
+    secrets::set_api_key("openrouter", "k").unwrap();
     let arrivals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -174,11 +178,11 @@ async fn parts_are_sent_at_the_same_time() {
         .mount(&server)
         .await;
 
-    // 30 minutes: over the 1400 s OpenAI takes per request, so two parts.
+    // 15 minutes: over the 10 OpenRouter takes per request, so two parts.
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
-    speechlike(&ff, &dir.join("a.m4a"), 1800);
+    speechlike(&ff, &dir.join("a.m4a"), 900);
     let mut m = Meeting::new("Long call", Source::Imported, Utc::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
@@ -189,13 +193,14 @@ async fn parts_are_sent_at_the_same_time() {
     m.save(&dir).unwrap();
 
     let mut cfg = Config::default();
-    cfg.transcription.provider = Some("openai".into());
-    cfg.endpoints.insert("openai".into(), server.uri());
+    cfg.transcription.provider = Some("openrouter".into());
+    cfg.endpoints.insert("openrouter".into(), server.uri());
     transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
 
     let times = arrivals.lock().unwrap().clone();
     assert_eq!(times.len(), 2);
-    // Sent one after the other, the second would come 4 s (one answer) later.
+    // Sent one after the other, the second would come only after the first
+    // answer. Encoding a part alone takes seconds on a slow CI machine.
     let gap = times[1].duration_since(times[0]);
-    assert!(gap.as_secs_f64() < 2.0, "parts sent {gap:?} apart");
+    assert!(gap < ANSWER, "parts sent {gap:?} apart");
 }

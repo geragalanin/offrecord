@@ -63,20 +63,27 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
         return;
     };
     secrets::init_mock();
-    for p in ["xai", "openai", "anthropic"] {
+    for p in ["openrouter", "xai", "openai", "anthropic"] {
         secrets::set_api_key(p, "k").unwrap();
     }
 
+    // A refusal only this provider gives must not end the job either.
+    let openrouter = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": {"code": 400, "message": "diarize is not supported by this provider"}
+        })))
+        .expect(1)
+        .mount(&openrouter)
+        .await;
     let xai = out_of_balance().await;
     let anthropic = out_of_balance().await;
     let openai = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/audio/transcriptions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "segments": [
-                {"speaker": "A", "start": 0.0, "end": 1.0, "text": "We ship on Friday."},
-                {"speaker": "B", "start": 1.2, "end": 1.9, "text": "I'll write the release notes."}
-            ]
+            "text": "We ship on Friday. I'll write the release notes.",
+            "languages": [{"code": "en"}]
         })))
         .expect(1)
         .mount(&openai)
@@ -98,6 +105,7 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
         .await;
 
     let mut cfg = Config::default();
+    cfg.endpoints.insert("openrouter".into(), openrouter.uri());
     cfg.endpoints.insert("xai".into(), xai.uri());
     cfg.endpoints.insert("openai".into(), openai.uri());
     cfg.endpoints.insert("anthropic".into(), anthropic.uri());
@@ -106,19 +114,21 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     let dir = tmp.path().join("m");
     audio_meeting(&ff, &dir);
 
-    // Auto: xAI first (out of balance), then OpenAI.
+    // Auto: OpenRouter (turns the request down), then xAI (out of balance),
+    // then OpenAI.
     let stt_usage = transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
     assert_eq!(stt_usage.provider, "openai");
     let audio_ms = stt_usage.audio_ms.unwrap();
     assert!((1_900..=2_200).contains(&audio_ms), "{audio_ms}");
-    let expected = 0.36 * audio_ms as f64 / 3_600_000.0;
+    let expected = 0.27 * audio_ms as f64 / 3_600_000.0;
     assert!((stt_usage.cost_usd.unwrap() - expected).abs() < 1e-9);
     let m = Meeting::load(&dir).unwrap();
     let info = m.transcription.unwrap();
     assert_eq!(info.provider, "openai");
-    assert_eq!(info.failed.len(), 1);
-    assert_eq!(info.failed[0].provider, "xai");
-    assert!(info.failed[0].error.contains("Insufficient balance"));
+    let failed: Vec<&str> = info.failed.iter().map(|f| f.provider.as_str()).collect();
+    assert_eq!(failed, ["openrouter", "xai"]);
+    assert!(info.failed[0].error.contains("diarize is not supported"));
+    assert!(info.failed[1].error.contains("Insufficient balance"));
 
     // Auto: Claude first (out of balance), then OpenAI.
     let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
@@ -148,6 +158,50 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
         2,
         "both requests are recorded on the meeting"
     );
+}
+
+#[tokio::test]
+async fn transcribing_again_asks_for_the_language_in_settings() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openrouter", "k").unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "language": "eng",
+            "words": [{"word": "Hi", "start": 0.0, "end": 0.5, "speaker": 0}]
+        })))
+        .mount(&server)
+        .await;
+    let mut cfg = Config::default();
+    cfg.transcription.provider = Some("openrouter".into());
+    cfg.transcription.fallback = false;
+    cfg.endpoints.insert("openrouter".into(), server.uri());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    audio_meeting(&ff, &dir);
+    // Picked for this recording.
+    Meeting::update(&dir, |m| m.language = Some("de".into())).unwrap();
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    // From here on "eng" is only what the provider heard.
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.language.as_deref(), Some("eng"));
+    cfg.transcription.language = Some("ru".into());
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+
+    let asked: Vec<Option<String>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.body_json::<serde_json::Value>().unwrap())
+        .map(|b| b["language"].as_str().map(String::from))
+        .collect();
+    assert_eq!(asked, [Some("de".into()), None, Some("ru".into())]);
 }
 
 #[tokio::test]
@@ -227,6 +281,7 @@ async fn empty_notes_are_asked_for_again() {
             start_ms: 0,
             end_ms: 2_000,
             speaker: Some("s1".into()),
+            original_speaker: None,
             text: "We ship on Friday.".into(),
             words: vec![],
         }],
@@ -278,6 +333,7 @@ async fn empty_notes_that_never_fill_in_still_count() {
             start_ms: 0,
             end_ms: 2_000,
             speaker: Some("s1".into()),
+            original_speaker: None,
             text: "We ship on Friday.".into(),
             words: vec![],
         }],
@@ -319,7 +375,7 @@ async fn a_paid_transcription_counts_when_the_meeting_file_is_unreadable() {
         .respond_with(move |_: &wiremock::Request| {
             std::fs::write(&file, "{\"id\":").unwrap();
             ResponseTemplate::new(200).set_body_json(json!({
-                "segments": [{"speaker": "A", "start": 0.0, "end": 1.0, "text": "We ship on Friday."}]
+                "text": "We ship on Friday.", "languages": [{"code": "en"}]
             }))
         })
         .expect(1)
@@ -370,6 +426,7 @@ async fn answers_that_are_not_notes_still_count() {
             start_ms: 0,
             end_ms: 2_000,
             speaker: Some("s1".into()),
+            original_speaker: None,
             text: "We ship on Friday.".into(),
             words: vec![],
         }],

@@ -41,15 +41,34 @@ impl LlmError {
 }
 
 /// One request: a stable system prompt, a large document (the transcript,
-/// cached where supported) and the instruction for this run.
+/// cached where supported), pictures, and the instruction for this run.
 #[derive(Debug, Clone)]
 pub struct JsonRequest {
     pub system: String,
     pub document: String,
+    /// Shown after the document, each after its caption; the model must
+    /// be able to see images.
+    pub images: Vec<Image>,
     pub instruction: String,
+    /// Name of the answer's format (OpenAI-compatible `json_schema.name`).
+    pub schema_name: &'static str,
     /// JSON Schema the answer must follow (all objects `additionalProperties: false`).
     pub schema: serde_json::Value,
     pub max_tokens: u32,
+}
+
+/// A JPEG picture with the line of text that introduces it.
+#[derive(Debug, Clone)]
+pub struct Image {
+    pub caption: String,
+    pub jpeg: Vec<u8>,
+}
+
+impl Image {
+    pub(crate) fn base64(&self) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(&self.jpeg)
+    }
 }
 
 #[derive(Debug, Clone)]

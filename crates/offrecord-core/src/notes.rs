@@ -140,13 +140,16 @@ pub fn transcript_for_model(meeting: &Meeting, transcript: &Transcript) -> Strin
     }
     let _ = writeln!(out, "\nTranscript:");
     for s in &transcript.segments {
-        let _ = writeln!(
-            out,
-            "[{}] {}: {}",
-            format_timestamp(s.start_ms),
-            speaker_name(&meeting.speakers, s.speaker.as_deref()),
-            s.text
-        );
+        let time = format_timestamp(s.start_ms);
+        // Without a speaker there is no name to give: "Unknown" would end up
+        // in the notes as one.
+        let _ = match s.speaker.as_deref() {
+            Some(id) => {
+                let name = speaker_name(&meeting.speakers, Some(id));
+                writeln!(out, "[{time}] {name}: {}", s.text)
+            }
+            None => writeln!(out, "[{time}] {}", s.text),
+        };
     }
     out
 }
@@ -315,7 +318,9 @@ async fn run(
     let req = JsonRequest {
         system: SYSTEM.to_string(),
         document: transcript_for_model(meeting, &transcript),
+        images: Vec::new(),
         instruction: instruction(&template, language),
+        schema_name: "meeting_notes",
         schema: schema(),
         max_tokens: 16_000,
     };

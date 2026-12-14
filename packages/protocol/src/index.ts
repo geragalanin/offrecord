@@ -106,13 +106,24 @@ export type TimelineEvent =
 
 export interface Participant {
   id: string;
+  /** Empty when the page gives none that can be used, like a phone number. */
   name: string;
   is_self: boolean;
 }
 
 /** Lines of `speaker-hints.jsonl`. `t` is wall-clock Unix ms. */
 export type HintEvent =
-  | { kind: "participants"; t: number; participants: Participant[] }
+  | {
+      kind: "participants";
+      t: number;
+      participants: Participant[];
+      /**
+       * How many people are in the call besides the user, by the page's own
+       * count: more than it lists when a layout hides somebody. Missing when
+       * the page doesn't say.
+       */
+      others?: number;
+    }
   | { kind: "speaking"; t: number; id: string; name: string; speaking: boolean };
 
 /** Session ids double as directory names: lowercase ASCII, digits and dashes. */

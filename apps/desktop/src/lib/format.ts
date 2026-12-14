@@ -88,6 +88,12 @@ export function parseTimestamp(s: string): number | null {
   return parts.reduce((acc, n) => acc * 60 + n, 0) * 1000;
 }
 
+/** A choice in words: "a", "a or b", "a, b or c". */
+export function either(names: string[]): string {
+  const last = names[names.length - 1] ?? "";
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${last}` : last;
+}
+
 export function initials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   const first = words[0]?.[0] ?? "?";

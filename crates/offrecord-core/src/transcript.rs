@@ -32,6 +32,11 @@ pub struct Segment {
     /// Speaker id; see `Meeting::speakers` for display names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
+    /// The speaker the transcription gave this line, once it was merged
+    /// into another one (see `Meeting::merges`), so the two can be
+    /// separated again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_speaker: Option<String>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<Word>,
@@ -59,12 +64,52 @@ impl Transcript {
 
     /// Gives the lines of `from` (`None`: lines without a speaker) to
     /// `into`, for one person the transcript split in two (a long
-    /// recording is transcribed in parts). Returns how many lines moved.
+    /// recording is transcribed in parts). Moved lines keep their first
+    /// speaker in `original_speaker`. Returns how many lines moved.
     pub fn merge_speaker(&mut self, from: Option<&str>, into: &str) -> usize {
         let mut moved = 0;
         for s in &mut self.segments {
             if s.speaker.as_deref() == from && from != Some(into) {
+                if let Some(from) = from {
+                    s.original_speaker.get_or_insert_with(|| from.to_string());
+                }
                 s.speaker = Some(into.to_string());
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// Gives the lines that the transcription gave to any of `originals`
+    /// back to `to`: undoes merges. Returns how many lines moved.
+    pub fn separate_speaker(&mut self, originals: &[&str], to: &str) -> usize {
+        let mut moved = 0;
+        for s in &mut self.segments {
+            let Some(original) = s.original_speaker.as_deref() else {
+                continue;
+            };
+            if !originals.contains(&original) {
+                continue;
+            }
+            if s.speaker.as_deref() != Some(to) {
+                s.speaker = Some(to.to_string());
+                moved += 1;
+            }
+            if original == to {
+                s.original_speaker = None;
+            }
+        }
+        moved
+    }
+
+    /// Gives the lines of `from` that start at `starts` a speaker of their
+    /// own. Returns how many lines moved.
+    pub fn split_speaker(&mut self, from: &str, starts: &[u64], id: &str) -> usize {
+        let mut moved = 0;
+        for s in &mut self.segments {
+            if s.speaker.as_deref() == Some(from) && starts.contains(&s.start_ms) {
+                s.speaker = Some(id.to_string());
+                s.original_speaker = None;
                 moved += 1;
             }
         }
@@ -135,6 +180,7 @@ pub fn segments_from_words(words: &[SpeakerWord]) -> Vec<Segment> {
                 start_ms: w.start_ms,
                 end_ms: w.end_ms,
                 speaker: w.speaker.clone(),
+                original_speaker: None,
                 text: String::new(),
                 words: Vec::new(),
             });
@@ -197,7 +243,7 @@ pub fn speaker_name(speakers: &BTreeMap<String, Speaker>, id: Option<&str>) -> S
 }
 
 /// Renders `transcript.md`; consecutive segments of the same speaker merge
-/// into one paragraph block.
+/// into one paragraph block, lines without a speaker stand alone.
 pub fn render_markdown(meeting: &Meeting, transcript: &Transcript) -> String {
     let mut md = String::new();
     let _ = writeln!(md, "# {}", meeting.title);
@@ -211,16 +257,24 @@ pub fn render_markdown(meeting: &Meeting, transcript: &Transcript) -> String {
     let mut last_speaker: Option<&str> = None;
     for seg in &transcript.segments {
         let speaker = seg.speaker.as_deref();
-        if last_speaker != Some(speaker.unwrap_or("")) || last_speaker.is_none() {
-            let _ = write!(
-                md,
-                "\n**{}** [{}]\n",
-                speaker_name(&meeting.speakers, speaker),
-                format_timestamp(seg.start_ms)
-            );
-            last_speaker = Some(speaker.unwrap_or(""));
+        match speaker {
+            // Nobody to name: every line keeps its time instead.
+            None => {
+                let _ = writeln!(md, "\n[{}] {}", format_timestamp(seg.start_ms), seg.text);
+            }
+            Some(_) => {
+                if last_speaker != speaker {
+                    let _ = write!(
+                        md,
+                        "\n**{}** [{}]\n",
+                        speaker_name(&meeting.speakers, speaker),
+                        format_timestamp(seg.start_ms)
+                    );
+                }
+                let _ = writeln!(md, "{}", seg.text);
+            }
         }
-        let _ = writeln!(md, "{}", seg.text);
+        last_speaker = speaker;
     }
     md
 }
@@ -247,6 +301,7 @@ mod tests {
             start_ms: 0,
             end_ms: 1,
             speaker: speaker.map(Into::into),
+            original_speaker: None,
             text: "x".into(),
             words: vec![],
         };
@@ -297,15 +352,30 @@ mod tests {
     }
 
     #[test]
+    fn lines_without_a_speaker_keep_their_times() {
+        let line = |start_ms, text: &str| Segment {
+            start_ms,
+            end_ms: start_ms + 1000,
+            speaker: None,
+            original_speaker: None,
+            text: text.into(),
+            words: vec![],
+        };
+        let t = Transcript {
+            schema_version: SCHEMA_VERSION,
+            language: None,
+            provider: "openai".into(),
+            model: "gpt-transcribe".into(),
+            segments: vec![line(1_000, "One."), line(65_000, "Two.")],
+        };
+        let md = render_markdown(&Meeting::new("Import", Source::Imported, Utc::now()), &t);
+        assert!(md.ends_with("\n[00:01] One.\n\n[01:05] Two.\n"), "{md}");
+    }
+
+    #[test]
     fn markdown_uses_speaker_names_and_merges_blocks() {
         let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
-        m.speakers.insert(
-            "s1".into(),
-            Speaker {
-                name: "Anna".into(),
-                is_me: false,
-            },
-        );
+        m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let t = Transcript {
             schema_version: SCHEMA_VERSION,
             language: Some("en".into()),
@@ -316,6 +386,7 @@ mod tests {
                     start_ms: 0,
                     end_ms: 1000,
                     speaker: Some("s1".into()),
+                    original_speaker: None,
                     text: "One.".into(),
                     words: vec![],
                 },
@@ -323,6 +394,7 @@ mod tests {
                     start_ms: 1000,
                     end_ms: 2000,
                     speaker: Some("s1".into()),
+                    original_speaker: None,
                     text: "Two.".into(),
                     words: vec![],
                 },
@@ -330,6 +402,7 @@ mod tests {
                     start_ms: 65_000,
                     end_ms: 66_000,
                     speaker: Some("s2".into()),
+                    original_speaker: None,
                     text: "Three.".into(),
                     words: vec![],
                 },

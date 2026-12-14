@@ -398,12 +398,19 @@ for s1, s2… stay and go to whoever gets those ids in the new one.
 The player and the thumbnails load library files by `asset:` addresses. The
 app answers them itself (`media.rs`), in place of Tauri's handler, which sends
 at most 1000 KB per request. macOS asks for each table of an MP4 by its exact
-size and doesn't ask again when less arrives. In a call longer than about an
-hour the sound table is bigger than 1000 KB, so the video played without
-sound. A request that names its end now gets all of it; one without an end
-still gets 1000 KB at a time, so hours of video stay out of memory. The asset
-protocol scope still decides which files can be read: those in the library
-folder.
+size and doesn't ask again when less arrives. The tables grow with the length:
+after about an hour the one of the sound is bigger than 1000 KB, so the video
+played without sound, and an audio file of more than an hour and a half didn't
+open. A request that names its end now gets all of it, whatever the length of
+the recording. One without an end still gets 1000 KB at a time, so hours of
+video stay out of memory. The asset protocol scope still decides which files
+can be read: those in the library folder.
+
+What plays is up to the web view. On macOS MP4 and M4A, the formats Offrecord
+records in, are read in small parts, so a ten-hour recording opens as fast as
+a short one. An imported WebM is loaded whole (WebKit's player for it works
+that way) and takes three to four times its size in memory. MKV, AVI and WMA
+don't play there; they are transcribed like the rest.
 
 ### Following playback in the transcript
 

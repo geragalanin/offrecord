@@ -5,8 +5,10 @@
 //! request even when the player names the exact bytes it needs. macOS reads
 //! the tables of an MP4 that way and never asks for the rest. In a call longer
 //! than about an hour the table of the sound is bigger than that, so the video
-//! played without sound. Here a request that names its end gets all of it.
-//! Which files may be read is still up to the asset protocol scope.
+//! played without sound, and a long audio file did not open at all. Here a
+//! request that names its end gets all of it, however long: the WebM player of
+//! macOS takes the end of an answer for the end of the recording. Which files
+//! may be read is still up to the asset protocol scope.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -21,10 +23,6 @@ use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 /// Sent for "from here to the end", the same as Tauri does. The player asks
 /// again where the answer stopped, and hours of video stay out of memory.
 const OPEN_END_BYTES: u64 = 1000 * 1024;
-
-/// Most that is sent when the request names its end. Only a guard for memory:
-/// the biggest table of a ten-hour call is about 10 MB.
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Handler for `asset:` requests.
 pub fn serve<R: Runtime>(
@@ -130,13 +128,11 @@ fn part(range: &str, len: u64) -> Part {
         return Part::Whole;
     };
     let (start, end) = match (from.parse::<u64>(), to.parse::<u64>()) {
-        (Ok(start), Ok(end)) if start <= end => {
-            (start, end.min(start.saturating_add(MAX_BYTES - 1)))
-        }
+        (Ok(start), Ok(end)) if start <= end => (start, end),
         (Ok(start), Err(_)) if to.is_empty() => (start, start.saturating_add(OPEN_END_BYTES - 1)),
         // `-500`: the last 500 bytes.
         (Err(_), Ok(count)) if from.is_empty() && count > 0 => {
-            (len.saturating_sub(count.min(MAX_BYTES)), u64::MAX)
+            (len.saturating_sub(count), u64::MAX)
         }
         // Several parts at once, or not a range: HTTP allows the whole file.
         _ => return Part::Whole,
@@ -255,13 +251,12 @@ mod tests {
             assert_eq!(part(other, 100), Part::Whole, "{other}");
         }
 
-        let len = 10 * MAX_BYTES;
+        // The WebM player of macOS names the length as the last byte.
+        let len = 3_000_000_000;
         assert_eq!(
-            part(&format!("bytes=5-{len}"), len),
-            bytes(5, MAX_BYTES + 4)
+            part(&format!("bytes=1024000-{len}"), len),
+            bytes(1_024_000, len - 1)
         );
-        let last = part(&format!("bytes=-{len}"), len);
-        assert_eq!(last, bytes(len - MAX_BYTES, len - 1));
         let end = u64::MAX;
         assert_eq!(part(&format!("bytes=7-{end}"), 100), bytes(7, 99));
         assert_eq!(part(&format!("bytes={end}-"), 100), Part::Outside);

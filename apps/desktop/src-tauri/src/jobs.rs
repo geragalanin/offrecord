@@ -1,5 +1,6 @@
-//! Background work: finalize recordings, transcribe, write notes. Jobs run
-//! one at a time; every finished step notifies the UI.
+//! Background work: finalize recordings, transcribe, name speakers from the
+//! video, write notes. Jobs run one at a time; every finished step notifies
+//! the UI.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,11 +9,12 @@ use offrecord_core::config::Config;
 use offrecord_core::finalize::finalize_session;
 use offrecord_core::index;
 use offrecord_core::meeting::{Meeting, Stage, StageStatus};
+use offrecord_core::naming::{self, name_speakers};
 use offrecord_core::notes::summarize_meeting;
-use offrecord_core::paths;
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::staging::{SessionState, StagedSession, list_sessions};
 use offrecord_core::usage;
+use offrecord_core::{paths, providers, secrets};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
@@ -25,11 +27,30 @@ pub enum Job {
         id: String,
         dir: PathBuf,
     },
+    /// Names speakers from the video, at once or for the user's review.
+    NameSpeakers {
+        id: String,
+        dir: PathBuf,
+        run: NamingRun,
+    },
     Summarize {
         id: String,
         dir: PathBuf,
         template: Option<String>,
     },
+}
+
+/// What naming speakers from the video does with what it finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamingRun {
+    /// Right after transcription: the names go in at once (every name is
+    /// automatic then), and the first notes follow when `notes`.
+    AfterTranscript { notes: bool },
+    /// A meeting that already had speakers: the changes wait for the user's
+    /// review (`Meeting::names_review`), which writes the notes again if
+    /// they ask. `notes`: first notes follow anyway (a run resumed after a
+    /// crash, see `resume_interrupted`).
+    Review { notes: bool },
 }
 
 /// Payload of the `library-changed` event.
@@ -60,10 +81,15 @@ fn mark_running(
 
 /// Queues a job unless the meeting already has one.
 pub fn enqueue(state: &AppState, job: Job) -> bool {
-    if let Job::Transcribe { id, .. } | Job::Summarize { id, .. } = &job {
+    if let Job::Transcribe { id, .. } | Job::NameSpeakers { id, .. } | Job::Summarize { id, .. } =
+        &job
+    {
         let mut busy = state.busy.lock().expect("busy lock");
         if !busy.insert(id.clone()) {
             return false;
+        }
+        if matches!(job, Job::NameSpeakers { .. }) {
+            state.naming_queued.lock().expect("lock").insert(id.clone());
         }
     }
     state.jobs.send(job).is_ok()
@@ -134,18 +160,76 @@ async fn run(app: &AppHandle, job: Job) {
                 }
             });
             match result {
-                Ok(()) if config.auto_summarize && within_budget(&config) => {
-                    enqueue(
-                        &state,
-                        Job::Summarize {
-                            id,
-                            dir,
-                            template: None,
-                        },
-                    );
+                Ok(()) => {
+                    let notes = config.auto_summarize && within_budget(&config);
+                    if names_from_video(&config, &dir) {
+                        enqueue(
+                            &state,
+                            Job::NameSpeakers {
+                                id,
+                                dir,
+                                run: NamingRun::AfterTranscript { notes },
+                            },
+                        );
+                    } else if notes {
+                        enqueue(
+                            &state,
+                            Job::Summarize {
+                                id,
+                                dir,
+                                template: None,
+                            },
+                        );
+                    }
                 }
-                Ok(()) => {}
                 Err(e) => tracing::warn!(meeting = %id, "transcription failed: {e}"),
+            }
+        }
+        Job::NameSpeakers { id, dir, run } => {
+            mark_running(app, &state, &id, &dir, |m| &mut m.stages.speakers);
+            let config = state.config();
+            let mode = match run {
+                NamingRun::AfterTranscript { .. } => naming::Mode::Apply,
+                NamingRun::Review { .. } => naming::Mode::Review {
+                    frames_dir: naming::review_frames_dir(&id),
+                },
+            };
+            let (result, records) = match state.ffmpeg() {
+                Ok(ff) => {
+                    let (r, records) = name_speakers(&dir, &config, ff, &mode).await;
+                    (r.map_err(|e| e.to_string()), records)
+                }
+                Err(e) => {
+                    let _ = Meeting::update(&dir, |m| {
+                        m.stages.speakers.set(StageStatus::Failed, Some(e.clone()));
+                    });
+                    (Err(e), Vec::new())
+                }
+            };
+            if let Err(e) = usage::append(&records) {
+                tracing::warn!("usage log: {e}");
+            }
+            if let Err(e) = result {
+                tracing::warn!(meeting = %id, "naming speakers from the video failed: {e}");
+            }
+            state.naming_queued.lock().expect("lock").remove(&id);
+            state.busy.lock().expect("lock").remove(&id);
+            state.reindex(&dir);
+            notify(app, Some(id.clone()));
+            // First notes follow either way: without names from the video
+            // they use the automatic ones.
+            if matches!(
+                run,
+                NamingRun::AfterTranscript { notes: true } | NamingRun::Review { notes: true }
+            ) {
+                enqueue(
+                    &state,
+                    Job::Summarize {
+                        id,
+                        dir,
+                        template: None,
+                    },
+                );
             }
         }
         Job::Summarize { id, dir, template } => {
@@ -260,6 +344,38 @@ pub fn spawn_library_watcher(app: AppHandle) {
     });
 }
 
+/// Removes the frames of reviews that are gone: applied in another copy of
+/// the library, or a meeting deleted or a library left outside the app. They
+/// show faces and screens, and stay only while their review waits.
+pub fn prune_review_frames(state: &AppState) {
+    let root = naming::review_frames_dir("");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    // The index was just rebuilt from the library: it knows which meetings
+    // have a review waiting, without reading every meeting.json again.
+    let rows = {
+        let conn = state.index.lock().expect("index lock");
+        index::list_meetings(&conn, &index::ListFilter::default())
+    };
+    let Ok(rows) = rows else {
+        return;
+    };
+    let waiting: Vec<String> = rows
+        .into_iter()
+        .filter(|r| r.speakers == "review")
+        .map(|r| r.id)
+        .collect();
+    // A queued run writes its frames before its review is saved.
+    let busy = state.busy.lock().expect("lock").clone();
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !waiting.contains(&id) && !busy.contains(&id) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// After a crash, stages left "running" are queued again.
 pub fn resume_interrupted(state: &AppState) {
     let Some(library) = state.library() else {
@@ -277,6 +393,24 @@ pub fn resume_interrupted(state: &AppState) {
                     dir,
                 },
             );
+        } else if m.stages.speakers.status == StageStatus::Running {
+            // Whether it was a fresh transcript or the user asked is not
+            // recorded: a review is the safe guess (nothing changes without
+            // the user), and a fresh one still gets its first notes.
+            let config = state.config();
+            let run = NamingRun::Review {
+                notes: m.stages.summarize.status == StageStatus::Pending
+                    && config.auto_summarize
+                    && within_budget(&config),
+            };
+            enqueue(
+                state,
+                Job::NameSpeakers {
+                    id: m.id.clone(),
+                    dir,
+                    run,
+                },
+            );
         } else if m.stages.summarize.status == StageStatus::Running {
             enqueue(
                 state,
@@ -288,6 +422,16 @@ pub fn resume_interrupted(state: &AppState) {
             );
         }
     }
+}
+
+/// Whether a newly transcribed meeting gets its speakers named from the
+/// video: it has one, the user wants it, a notes provider is set up, and
+/// the budget allows.
+fn names_from_video(config: &Config, dir: &Path) -> bool {
+    config.name_speakers_from_video
+        && Meeting::load(dir).is_ok_and(|m| naming::video_path(dir, &m).is_some())
+        && providers::llm_candidates(config, &secrets::has_api_key).is_ok()
+        && within_budget(config)
 }
 
 /// Automatic processing pauses once this month's spend reaches the budget

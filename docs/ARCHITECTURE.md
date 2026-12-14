@@ -42,6 +42,8 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
   extension/                   Linux AppImage: a stable copy of the extension
   templates/                   your note templates (the same id replaces a built-in)
   cache/waveforms/             player loudness overviews (rebuildable)
+  cache/names-review/<id>/     frames a review of speaker names shows, until
+                               it is applied
   logs/
 ```
 
@@ -98,6 +100,7 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
       speaker-hints.jsonl   participant lists from the Meet or Teams page (none
                             for desktop calls or other tabs)
       raw/stt-<provider>.json
+      raw/names-video.json  the frames' moments and what the model read in each
       transcript.json       canonical transcript (segments, speakers, words)
       transcript.md         human-readable transcript
       notes.json            the notes as JSON
@@ -127,7 +130,10 @@ Rules:
     doesn't look at it.
   - The lock is held for one load and save, never during a provider request or
     an ffmpeg run. Jobs do the slow part first and then apply the result to
-    the meeting as it is by then.
+    the meeting as it is by then. Changes to speakers (merging, separating,
+    applying a review, naming from the video) also read and save
+    `transcript.json` in the turn, and naming copies the review's frames
+    there: both take milliseconds, and keep the two files from disagreeing.
   - Where the folder can't be locked (some network drives) or another process
     holds the lock for over 5 seconds, the change is saved without it and the
     log says so: a rare lost edit is better than a library that can't be
@@ -321,8 +327,9 @@ listed in `offrecord_capture::apps` and work the same way).
    "Zoom meeting", "Webex meeting", "Slack huddle"). Quitting Offrecord
    mid-call stops and saves the recording. A failure (an encoder error, or
    less than 500 MB free) stops it with an error card. Desktop calls have no
-   participant list, so the other speakers stay "Speaker 1..n"; with **Record
-   my microphone** off there is no microphone track.
+   participant list, so the other speakers stay "Speaker 1..n" unless the
+   call has video (see [Naming speakers from the video](#naming-speakers-from-the-video));
+   with **Record my microphone** off there is no microphone track.
 
 Permissions are sorted out before the first call, never during one: new users
 get a "Get ready to record calls" step in onboarding, and installs that were
@@ -390,10 +397,10 @@ A recording shows up in the library at once, not when it is saved
   meeting replaces it. Failed sessions keep their own notice instead.
 - The staging watcher sends `library-changed` whenever the sessions or their
   states change, and the call recorder sends it when it starts and stops.
-- A transcription or notes job marks its stage `running` in `meeting.json`
-  and in the index as soon as it starts (the pipeline itself only reports when
-  it ends), so the card shows **Transcribing…** or **Writing notes…** over its
-  picture for the whole job. A crash mid-job leaves the stage `running`; the
+- A transcription, naming or notes job marks its stage `running` in
+  `meeting.json` and in the index as soon as it starts (the pipeline itself
+  only reports when it ends), so the card shows **Transcribing…**, **Naming
+  speakers…** or **Writing notes…** over its picture for the whole job. A crash mid-job leaves the stage `running`; the
   next launch queues it again.
 - **Don't transcribe** sets the transcription stage to `skipped` (refused
   while the meeting is queued or running). A skipped meeting shows no status
@@ -424,7 +431,8 @@ Attribution compares microphone and remote loudness per segment to find the
 user (named as on the call page, else "Me"; further voices heard mostly on the
 microphone are "Room 2", "Room 3"…). Remote voices take the other
 participant's name when the call page listed exactly one, otherwise they are
-"Speaker 1..n" ("Others" for an undiarized remote track). Raw provider
+"Speaker 1..n" ("Others" for an undiarized remote track) until the video
+names them. Raw provider
 responses are kept in `raw/stt-<provider>.json`; nothing re-runs attribution
 from them yet.
 
@@ -476,10 +484,169 @@ lost.
 The meeting page's Speakers block has **Merge** next to each name (on hover,
 and as a link in the rename dialog): the user picks who this speaker really
 is, with each candidate's talk time and first line to tell them apart. Their
-lines move to that speaker, who keeps their name (`Transcript::merge_speaker`,
+lines move to that speaker, who keeps their name (`offrecord_core::speakers`,
 command `merge_speakers`). It rewrites `transcript.json`, `meeting.json` and
-`transcript.md`. Transcribing again replaces the transcript, but names saved
-for s1, s2… stay and go to whoever gets those ids in the new one.
+`transcript.md`. Merging, separating and applying a review of names change
+the first two together in the meeting's turn (`Meeting::update`), the
+transcript first and the meeting only if that worked, so a failed save leaves
+both as they were and no other writer comes between them. Naming from the
+video does the same once the frames are read: the plan is made on the
+meeting as it is by then, so edits made during the reading are kept.
+
+Merges can be undone, whoever made them (the user, or naming from the video
+below). Each moved line keeps the id the transcription gave it
+(`Segment::original_speaker`), and `meeting.json` lists the merges in order
+with the absorbed speaker's entry (`merges`: from, into, by `user` or
+`video`). The speaker who absorbed another shows "Includes Speaker 3" under
+their row with **Separate** (command `separate_speakers`): the lines whose
+original id is that speaker, or a speaker merged into it before, go back to
+it, and so does its name. Keeping the original id on the line instead of
+the list of moved lines in `meeting.json` keeps the transcript readable on
+its own, and a merge chain (s3 into s2, then s2 into s1) undoes in either
+order. Lines without a speaker merged into someone are not recorded and
+can't be separated. A separated pair is remembered (`kept_apart`), so
+reading names from the video again doesn't merge it back; merging the two
+by hand forgets it.
+
+Transcribing again replaces the transcript, whose diarization numbers
+speakers its own way, so speakers start over instead of keeping what was
+said about s1, s2…: attribution names them afresh (who is "you" comes from
+the microphone again), and the merges, kept-apart pairs, names read from
+the video and a waiting review are dropped. Names the user typed follow
+their voices (`speakers::carry_typed_names`): each goes to the new speaker
+who talks at the same moments its old speaker did, when that is at least
+half of the new speaker's talk time, each name once. Keeping them by id, as
+before, could put "Anna" on someone else after a provider or the parts
+changed, and the video, which never overrides a typed name, could not fix
+it. With **Name speakers from the video** on, names are then read again and
+go in at once, as for a new recording (the typed ones stay), and the notes
+follow when automatic notes are on.
+
+### Naming speakers from the video
+
+Call apps mark who is talking: a colored outline around their tile, a
+speaking indicator next to their name, or the main tile of a layout that
+follows whoever talks. So a frame taken while one voice talks alone shows
+that voice's name, and the voice gets a name instead of "Speaker 2"
+(`offrecord_core::naming`, a job between transcription and notes, so the
+notes use the names; Settings → General → **Name speakers from the video**,
+on by default). For a meeting that already had speakers, **Name from video**
+in the Speakers block reads them in the background and leaves the changes
+for review (below).
+
+1. **Moments.** For each speaker, the stretches where no one else talks
+   within a second (diarized segments; parts of a segment where someone
+   else cuts in don't count), at least 2.5 s long. A frame is taken in the
+   middle, but at least 1.5 s in (apps mark a speaker after a moment of
+   speech and keep the mark a moment after) and, when the provider gave
+   word times, inside a word (a pause can take the mark away). The longest
+   stretches first, a minute apart where the talk allows: three per
+   speaker, 24 in all, those who talk most first. Left out: the user
+   (found by the microphone), speakers the user named, and the undiarized
+   "everyone else" track.
+2. **Frames.** ffmpeg reads each frame (at most 1280 wide, enough for the
+   names on small tiles) into `.work-names/`, deleted afterwards. A frame
+   that takes over 30 s means few keyframes (ffmpeg decodes from the last
+   one); the remaining frames are skipped rather than decoding the video
+   many times over.
+3. **One request** to the notes provider chain (the same order and fallback
+   as notes; any error answer hands over, since a model that can't see
+   images refuses with a 400 of its own). The JSON request carries the
+   frames as images, each after a caption with its number and time, and
+   the participant list from the call page as spelling help. The model is
+   never told which voice a frame belongs to: per frame it reports the
+   name marked as talking (empty when unsure, never guessed from a face or
+   read from a shared screen), whether that is the person recording ("You"),
+   and every name it can read. A name marked as talking that is not among
+   the names read in the same frame counts as a guess and is dropped: a
+   model that can't see images, but doesn't refuse them, may answer anyway.
+4. **Tally**, in code: a speaker's name needs a majority of the frames that
+   named anyone, and two agreeing frames when two or more were taken, so
+   one misread frame doesn't name anyone. Telling the model which frames
+   belong together would make it force them to agree, and hide exactly
+   the disagreements the tally needs.
+5. **Plan.** Speakers whose frames agree on the same person (names compared
+   without case and spacing) are one person the transcript split in two:
+   a long recording is transcribed in parts and someone silent where two
+   parts meet gets a new id (see [Long recordings](#long-recordings)), and
+   diarizers split voices too. They are merged into the one who talks
+   most, marked `by: video`, unless they talk at the same moments for 1.5 s
+   or more (two people, whatever the frames say). Names replace automatic
+   ones and are marked `named_by: video` (a small icon on the meeting page);
+   a name the user typed is never replaced. The microphone, not the
+   frames, says who the user is: a voice the frames give the user's name
+   is someone in the same room (they talk into the user's microphone, so
+   the app marks the user's tile) and keeps "Room 2". When nothing else
+   found the user (an import, no microphone track), speakers the frames
+   show as "You" become the user. Meetings whose call page listed no participants
+   (desktop calls, imports) get the names read in the frames, for the
+   rename dialog and the notes.
+
+**Review for meetings that already had speakers.** Right after
+transcription the changes go in at once (`naming::Mode::Apply`): every name
+is automatic then, and the notes wait for them. A meeting the user already
+read, renamed or merged in is another matter, so there the run only
+suggests (`Mode::Review`): **Name from video** on its page, and **Settings
+→ General → Older video meetings → Name speakers…** for every transcribed
+video meeting never named (`stages.speakers` pending or failed; the button
+queues them all, one at a time).
+
+- **In the background.** The run is a job like the others: the card says
+  **Naming speakers…**, the Speakers block **Reading names from the
+  video…**, and the user can go anywhere meanwhile.
+- **When it is ready.** The changes go into `meeting.json`
+  (`names_review`: who read them, how many frames, and each change with
+  the frames that show it) and the index marks the meeting `review`. Three
+  places say so: **Names to review** at the bottom of the sidebar (any
+  page; it opens the newest meeting's review), a **Names to review** badge
+  on the library card, and a banner in the Speakers block with
+  **Review**. Nothing pops up by itself: the user decides when to look. A
+  run that finds nothing new says "No new names in the video".
+- **The review** (`NamesReviewDialog` in `Meeting.tsx`) lists every
+  speaker as it is now: the current name crossed out, an arrow and what it
+  becomes (a name field with the name read, "Same person as Anna" for a
+  merge, "You" for the user), when they talk (a bar, which a kept merge
+  colors as the person it joins), and up to three frames where the name was
+  read; a frame opens large below its row. Speakers with no change say why
+  they stay: the microphone found the user, the user named them, or the
+  video was not clear. Each change has a checkbox, a name can be corrected
+  (it then counts as typed by the user), and a line shows the result
+  ("After: 3 speakers (now 4): …"). With notes, **Write the notes again
+  with the new names** (on) queues them with the same template.
+- **Applying** (`naming::apply_review`, command `apply_names`) makes the
+  kept merges (marked `by: video`, so **Separate** still works), gives the
+  names and marks the user, against the meeting as it is then: a change
+  that no longer fits (a speaker merged or gone since) is left out. A merge
+  left unticked is kept apart (`kept_apart`): the user said they are two
+  people. With nothing ticked the button reads **Keep everything as is**;
+  **Later** (or closing) keeps the review for another time. A new
+  transcript drops the review.
+- **Frames** are kept in the app data cache (`cache/names-review/<meeting
+  id>/`, `naming::review_frames_dir`), not in the library, which keeps only
+  the meeting's own files; the webview gets them as data URLs
+  (`names_review_frames`), since it may read only the library folder.
+  Applying the review, a new transcript or deleting the meeting removes
+  them, and at launch frames whose review is gone (a meeting deleted or a
+  library left outside the app) are removed too; a lost cache costs only
+  the pictures.
+- **After a crash** mid-run the job is queued again as a review: whether
+  it was a fresh transcript or the user's request is not recorded, and a
+  review changes nothing without the user (a fresh transcript still gets
+  its first notes).
+
+Names typed in older meetings carry no `named_by` mark, so a name without
+one counts as typed unless it is an automatic one ("Speaker 2", "Room 2",
+"Others", "Me", the user's name from the call page, or the other
+participant's when the page listed only one), and stays: a participant
+picked from the rename dialog's list counts as typed. A name a speaker
+already has is no change.
+
+The answers are kept in `raw/names-video.json`, the request is counted in
+usage (`speaker_names`, with notes in the totals). Naming that fails leaves
+the automatic names and an error in the Speakers block; notes run either
+way. Joining speakers after the parts are stitched, not during, keeps the
+stitching free of a second provider and works the same for a one-part
+transcript whose diarizer split a voice.
 
 ### Playing recordings
 
@@ -619,8 +786,9 @@ the user renamed the meeting; an empty answer is asked for once more.
 ## Usage and costs
 
 Each finished transcription (one record for all its parts, from the provider
-that finished) and every answered notes request, empty or unusable answers
-included, becomes a `UsageRecord` (`offrecord_core::usage`): provider, model,
+that finished), every answered notes request, empty or unusable answers
+included, and every answered request for speaker names from the video
+becomes a `UsageRecord` (`offrecord_core::usage`): provider, model,
 audio length or token counts, and a cost. Estimates count the recording's
 length, not the overlap between parts; parts a failed provider already
 transcribed are not counted. Costs are estimated from a dated price table
@@ -828,8 +996,9 @@ works while the app is closed. Tools: `list_recordings`, `list_tags`,
 `get_recording`, `get_transcript`, `search_transcripts`, `get_recording_files`,
 `add_tags` and `remove_tags`. `list_recordings` and `search_transcripts` take
 a `tag`, so an agent can work with one client's or one project's meetings. A
-new index schema (tags came with schema 2) is built by the app at its next
-launch; until then the server says to open the app.
+new index schema (tags came with schema 2, the naming stage with schema 3) is
+built by the app at its next launch; until then the server says to open the
+app.
 
 Tags are the one thing the server changes: an agent asked to "tag every Acme
 call" should not need the user to click through them. Everything else stays

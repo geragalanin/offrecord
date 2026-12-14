@@ -94,6 +94,10 @@ pub struct Stages {
     pub finalize: Stage,
     #[serde(default)]
     pub transcribe: Stage,
+    /// Naming speakers from the video ([`crate::naming`]); stays pending
+    /// for meetings without video.
+    #[serde(default)]
+    pub speakers: Stage,
     #[serde(default)]
     pub summarize: Stage,
 }
@@ -143,6 +147,101 @@ pub struct Speaker {
     pub name: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_me: bool,
+    /// Who gave the name, when it is not the automatic one ("Speaker 2",
+    /// "Me", the one participant the call page listed). A name the user
+    /// typed is never replaced by one read from the video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_by: Option<ChosenBy>,
+}
+
+impl Speaker {
+    /// An automatic name.
+    pub fn new(name: impl Into<String>, is_me: bool) -> Self {
+        Self {
+            name: name.into(),
+            is_me,
+            named_by: None,
+        }
+    }
+}
+
+/// Who made a decision about speakers: the user, or Offrecord from what the
+/// video showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChosenBy {
+    User,
+    Video,
+}
+
+/// Two speakers made one person. Kept so that they can be separated again:
+/// the moved lines remember their speaker in
+/// [`crate::transcript::Segment::original_speaker`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakerMerge {
+    /// The speaker whose lines moved.
+    pub from: String,
+    /// The speaker who has them now.
+    pub into: String,
+    /// `from`'s entry in `speakers`, given back when they are separated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<Speaker>,
+    pub by: ChosenBy,
+    pub at: DateTime<Utc>,
+}
+
+/// Names read from the video of a meeting that already had speakers,
+/// waiting for the user: nothing changes until they apply them (see
+/// [`crate::naming::apply_review`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamesReview {
+    /// Who read the frames, and when.
+    pub info: ProviderInfo,
+    /// How many frames the model looked at.
+    pub frames_read: usize,
+    pub changes: Vec<NameChange>,
+    /// Participants seen in the frames, for a meeting whose call page listed
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<Participant>,
+}
+
+/// One change the video suggests, with the frames that show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NameChange {
+    /// `speaker` is called `name`.
+    Rename {
+        speaker: String,
+        name: String,
+        #[serde(default)]
+        frames: Vec<ReviewFrame>,
+    },
+    /// `from` is the same person as `into`.
+    Merge {
+        from: String,
+        into: String,
+        #[serde(default)]
+        frames: Vec<ReviewFrame>,
+    },
+    /// `speaker` is the person who recorded the call (the name read on
+    /// their tile, if any).
+    Me {
+        speaker: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default)]
+        frames: Vec<ReviewFrame>,
+    },
+}
+
+/// A frame kept to show in a review, in the app data cache (see
+/// [`crate::naming::review_frames_dir`]): the library keeps only the
+/// meeting's own files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewFrame {
+    pub file: String,
+    pub at_ms: u64,
 }
 
 /// Details captured while recording.
@@ -228,6 +327,14 @@ pub struct Meeting {
     pub participants: Vec<Participant>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub speakers: BTreeMap<String, Speaker>,
+    /// Speakers joined into one, in the order it was done; a new transcript
+    /// clears them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges: Vec<SpeakerMerge>,
+    /// Speaker pairs the user separated: the video never merges them again.
+    /// A new transcript clears them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_apart: Vec<[String; 2]>,
     #[serde(default)]
     pub stages: Stages,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +345,12 @@ pub struct Meeting {
     pub transcription: Option<ProviderInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<ProviderInfo>,
+    /// Who read the speakers' names from the video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naming: Option<ProviderInfo>,
+    /// Names read from the video, waiting for the user's review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names_review: Option<NamesReview>,
     /// What processing this meeting cost (one record per billed request).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<crate::usage::UsageRecord>,
@@ -267,11 +380,15 @@ impl Meeting {
             language: None,
             participants: Vec::new(),
             speakers: BTreeMap::new(),
+            merges: Vec::new(),
+            kept_apart: Vec::new(),
             stages: Stages::default(),
             recording: None,
             import: None,
             transcription: None,
             summary: None,
+            naming: None,
+            names_review: None,
             usage: Vec::new(),
             tags: Vec::new(),
         }
@@ -404,13 +521,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = Meeting::new("Weekly sync", Source::Recorded, Utc::now());
         m.platform = Some("google-meet".into());
-        m.speakers.insert(
-            "me".into(),
-            Speaker {
-                name: "Me".into(),
-                is_me: true,
-            },
-        );
+        m.speakers.insert("me".into(), Speaker::new("Me", true));
         m.stages.finalize = Stage::done();
         m.save(dir.path()).unwrap();
         let loaded = Meeting::load(dir.path()).unwrap();
@@ -458,7 +569,7 @@ mod tests {
             s.spawn(writer(|m, i| m.tags.push(format!("T{i}"))));
             s.spawn(writer(|m, i| {
                 let name = format!("Speaker {i}");
-                let speaker = Speaker { name, is_me: false };
+                let speaker = Speaker::new(name, false);
                 m.speakers.insert(format!("s{i}"), speaker);
             }));
             s.spawn(writer(|m, i| {

@@ -82,6 +82,17 @@ enum Command {
         #[arg(long)]
         template: Option<String>,
     },
+    /// Name a video meeting's speakers from frames of its video (sent to
+    /// the notes provider), joining speakers the frames show as one person;
+    /// --pending: every transcribed video meeting not named yet.
+    NameSpeakers {
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        pending: bool,
+        /// Leave the changes for review in the app instead of applying them.
+        #[arg(long)]
+        review: bool,
+    },
     /// List note templates.
     Templates,
     /// Rebuild the search index from the library folder.
@@ -322,6 +333,59 @@ async fn main() -> Result<()> {
                     Ok(n) => {
                         reindex_one(&d)?;
                         println!("done: {}", n.title);
+                    }
+                    Err(e) => println!("failed: {e}"),
+                }
+            }
+        }
+        Command::NameSpeakers {
+            dir,
+            pending,
+            review,
+        } => {
+            let ff = Ffmpeg::locate()?;
+            let dirs: Vec<PathBuf> = match (dir, pending) {
+                (Some(d), _) => vec![d],
+                (None, true) => index::scan_library(&library(&config)?)
+                    .into_iter()
+                    .filter(|d| {
+                        Meeting::load(d).is_ok_and(|m| offrecord_core::naming::wants_names(d, &m))
+                    })
+                    .collect(),
+                (None, false) => bail!("pass a meeting folder or --pending"),
+            };
+            for d in dirs {
+                print!("{} … ", d.display());
+                let mode = if review {
+                    let id = Meeting::load(&d)?.id;
+                    offrecord_core::naming::Mode::Review {
+                        frames_dir: offrecord_core::naming::review_frames_dir(&id),
+                    }
+                } else {
+                    offrecord_core::naming::Mode::Apply
+                };
+                let (result, records) =
+                    offrecord_core::naming::name_speakers(&d, &config, &ff, &mode).await;
+                offrecord_core::usage::append(&records)?;
+                match result {
+                    Ok(o) if review => {
+                        reindex_one(&d)?;
+                        println!(
+                            "{} frames: {} changes to review in the app (see {})",
+                            o.frames,
+                            o.review,
+                            offrecord_core::naming::RAW_FILE
+                        );
+                    }
+                    Ok(o) => {
+                        reindex_one(&d)?;
+                        println!(
+                            "{} frames: {} named, {} merged (see {})",
+                            o.frames,
+                            o.named,
+                            o.merged,
+                            offrecord_core::naming::RAW_FILE
+                        );
                     }
                     Err(e) => println!("failed: {e}"),
                 }

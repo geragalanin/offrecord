@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
-use offrecord_core::meeting::{Meeting, StageStatus};
+use offrecord_core::meeting::{ChosenBy, Meeting, NameChange, StageStatus};
 use offrecord_core::native_host::EXTENSION_ID;
 use offrecord_core::notes::{NOTES_JSON, Notes};
 use offrecord_core::pipeline::{self, Strategy};
@@ -15,13 +15,13 @@ use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::storage::{MeetingSize, meeting_size};
 use offrecord_core::templates::{self, Template};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{fsutil, paths, secrets, tags};
+use offrecord_core::{fsutil, naming, paths, secrets, speakers, tags};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agents;
 use crate::claude_extension;
-use crate::jobs::{self, Changed, Job};
+use crate::jobs::{self, Changed, Job, NamingRun};
 use crate::state::AppState;
 
 type CmdResult<T> = Result<T, String>;
@@ -249,6 +249,7 @@ pub struct ConfigPatch {
     theme: Option<Theme>,
     auto_transcribe: Option<bool>,
     auto_summarize: Option<bool>,
+    name_speakers_from_video: Option<bool>,
     /// `null` = Auto.
     transcription_provider: Option<Option<String>>,
     transcription_model: Option<Option<String>>,
@@ -276,6 +277,9 @@ pub fn update_config(state: State<'_, AppState>, patch: ConfigPatch) -> CmdResul
     }
     if let Some(v) = patch.auto_summarize {
         config.auto_summarize = v;
+    }
+    if let Some(v) = patch.name_speakers_from_video {
+        config.name_speakers_from_video = v;
     }
     if let Some(v) = patch.transcription_provider {
         config.transcription.provider = empty_none(v);
@@ -451,6 +455,7 @@ pub struct MeetingCard {
     media_kind: Option<String>,
     thumbnail: Option<String>,
     transcribe: String,
+    speakers: String,
     summarize: String,
     tags: Vec<String>,
 }
@@ -490,6 +495,7 @@ pub fn list_meetings(
                 media_kind: r.media_kind,
                 thumbnail: thumb.is_file().then(|| thumb.display().to_string()),
                 transcribe: r.transcribe,
+                speakers: r.speakers,
                 summarize: r.summarize,
                 tags: r.tags,
             }
@@ -507,6 +513,8 @@ pub struct MeetingDetail {
     notes: Option<Notes>,
     summary_markdown: Option<String>,
     busy: bool,
+    /// The job queued or running is reading names from the video.
+    naming_queued: bool,
     estimated_cost_usd: Option<f64>,
     stt_provider: Option<String>,
 }
@@ -537,6 +545,7 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         notes: fsutil::read_json(&dir.join(NOTES_JSON)).ok(),
         summary_markdown: std::fs::read_to_string(dir.join(SUMMARY_MD)).ok(),
         busy: state.busy.lock().expect("lock").contains(&id),
+        naming_queued: state.naming_queued.lock().expect("lock").contains(&id),
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
             (Some(s), Some(d)) => pipeline::estimate_stt_cost(s.provider.id, d, strategy),
             _ => None,
@@ -580,11 +589,10 @@ pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String)
         let entry = m
             .speakers
             .entry(speaker)
-            .or_insert(offrecord_core::meeting::Speaker {
-                name: String::new(),
-                is_me: false,
-            });
+            .or_insert_with(|| offrecord_core::meeting::Speaker::new("", false));
         entry.name = name.to_string();
+        // Never replaced by a name read from the video.
+        entry.named_by = Some(ChosenBy::User);
     })
     .map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
@@ -593,29 +601,221 @@ pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String)
     Ok(())
 }
 
+/// Changes a meeting's speakers in `meeting.json` and `transcript.json`
+/// together, in the meeting's turn (`Meeting::update`), so no other writer
+/// comes between the two files. The transcript is saved first, and the
+/// meeting only if that worked: a failed save leaves both as they were.
+fn with_transcript<T>(
+    dir: &Path,
+    change: impl FnOnce(&mut Meeting, &mut Transcript) -> T,
+) -> CmdResult<T> {
+    let (_, out) = Meeting::update(dir, |m| -> std::io::Result<T> {
+        let mut t = Transcript::load(dir)?;
+        let before = t.clone();
+        let mut changed = m.clone();
+        let out = change(&mut changed, &mut t);
+        if t != before {
+            t.save(dir)?;
+        }
+        *m = changed;
+        Ok(out)
+    })
+    .map_err(err)?;
+    out.map_err(err)
+}
+
 /// Makes `from` the same person as `into` in a meeting (`from` = "unknown":
 /// lines without a speaker). `into` keeps its name.
 #[tauri::command]
 pub fn merge_speakers(app: AppHandle, id: String, from: String, into: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
-    let mut t = Transcript::load(&dir).map_err(err)?;
     let from_id = (from != "unknown").then_some(from.as_str());
-    if t.merge_speaker(from_id, &into) == 0 {
+    let moved = with_transcript(&dir, |m, t| {
+        speakers::merge(m, t, from_id, &into, ChosenBy::User)
+    })?;
+    if moved == 0 {
         return Ok(());
     }
-    t.save(&dir).map_err(err)?;
-    Meeting::update(&dir, |m| {
-        if let Some(gone) = m.speakers.remove(&from) {
-            let kept = m.speakers.entry(into).or_insert_with(|| gone.clone());
-            kept.is_me |= gone.is_me;
-        }
-    })
-    .map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id));
     Ok(())
+}
+
+/// Undoes the merge of `speaker` into another one, by the user or from the
+/// video: its lines go back to it, with its own name.
+#[tauri::command]
+pub fn separate_speakers(app: AppHandle, id: String, speaker: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    if !with_transcript(&dir, |m, t| speakers::separate(m, t, &speaker))? {
+        return Err("These speakers are no longer merged.".into());
+    }
+    let _ = pipeline::rerender_transcript(&dir);
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    Ok(())
+}
+
+/// Reads the speakers' names from the meeting's video, in the background;
+/// the changes wait for the user's review.
+#[tauri::command]
+pub fn name_speakers(app: AppHandle, id: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let m = Meeting::load(&dir).map_err(err)?;
+    if naming::video_path(&dir, &m).is_none() {
+        return Err("This meeting has no video.".into());
+    }
+    if !dir.join("transcript.json").is_file() {
+        return Err("Transcribe the meeting first.".into());
+    }
+    if !jobs::enqueue(
+        &state,
+        Job::NameSpeakers {
+            id: id.clone(),
+            dir,
+            run: NamingRun::Review { notes: false },
+        },
+    ) {
+        return Err("This meeting is already being processed.".into());
+    }
+    changed(&app, Some(id));
+    Ok(())
+}
+
+/// Applies the changes the user kept in a meeting's review of names read
+/// from the video; with `rewrite_notes`, the notes are written again with
+/// the new names.
+#[tauri::command]
+pub fn apply_names(
+    app: AppHandle,
+    id: String,
+    choice: naming::Choice,
+    rewrite_notes: bool,
+) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    if state.busy.lock().expect("lock").contains(&id) {
+        return Err("Wait until processing finishes.".into());
+    }
+    let dir = meeting_dir(&state, &id)?;
+    let Some((named, merged)) = with_transcript(&dir, |m, t| naming::apply_review(m, t, &choice))?
+    else {
+        return Err("These names were already applied or dismissed.".into());
+    };
+    let _ = std::fs::remove_dir_all(naming::review_frames_dir(&id));
+    let _ = pipeline::rerender_transcript(&dir);
+    state.reindex(&dir);
+    changed(&app, Some(id.clone()));
+    if rewrite_notes && named + merged > 0 && dir.join(SUMMARY_MD).is_file() {
+        let template = Meeting::load(&dir)
+            .ok()
+            .and_then(|m| m.summary.and_then(|s| s.template));
+        jobs::enqueue(&state, Job::Summarize { id, dir, template });
+    }
+    Ok(())
+}
+
+/// A frame of a review, as a data URL: the frames live in the app data
+/// cache, outside the folders the webview may read.
+#[derive(Serialize)]
+pub struct ReviewFrameImage {
+    file: String,
+    url: String,
+}
+
+/// The frames a meeting's review shows. A frame no longer in the cache is
+/// left out (the review shows the moment without its picture).
+#[tauri::command(async)]
+pub fn names_review_frames(app: AppHandle, id: String) -> CmdResult<Vec<ReviewFrameImage>> {
+    use base64::Engine as _;
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let m = Meeting::load(&dir).map_err(err)?;
+    let Some(review) = m.names_review else {
+        return Ok(Vec::new());
+    };
+    let frames_dir = naming::review_frames_dir(&id);
+    let mut out = Vec::new();
+    for change in &review.changes {
+        let (NameChange::Rename { frames, .. }
+        | NameChange::Merge { frames, .. }
+        | NameChange::Me { frames, .. }) = change;
+        for f in frames {
+            // Only plain file names: the review comes from a file on disk.
+            if f.file.contains(['/', '\\'])
+                || out.iter().any(|o: &ReviewFrameImage| o.file == f.file)
+            {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(frames_dir.join(&f.file)) {
+                out.push(ReviewFrameImage {
+                    file: f.file.clone(),
+                    url: format!(
+                        "data:image/jpeg;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    ),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Older video meetings whose speakers were never named from the video.
+#[derive(Serialize)]
+pub struct NamingBacklog {
+    meetings: usize,
+}
+
+/// Transcribed video meetings to name, from the index alone (asked on every
+/// library change while Settings is open).
+fn meetings_to_name(state: &AppState) -> CmdResult<Vec<index::MeetingRow>> {
+    let rows = {
+        let conn = state.index.lock().expect("index lock");
+        index::list_meetings(&conn, &ListFilter::default()).map_err(err)?
+    };
+    let busy = state.busy.lock().expect("lock").clone();
+    Ok(rows
+        .into_iter()
+        .filter(|r| {
+            r.media_kind.as_deref() == Some("video")
+                && r.has_transcript
+                && matches!(r.speakers.as_str(), "pending" | "failed")
+                && !busy.contains(&r.id)
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn naming_backlog(state: State<'_, AppState>) -> CmdResult<NamingBacklog> {
+    let list = meetings_to_name(&state)?;
+    Ok(NamingBacklog {
+        meetings: list.len(),
+    })
+}
+
+/// Reads the speakers' names of every older video meeting from its video,
+/// one at a time; each meeting's changes wait for the user's review.
+/// Returns how many were queued.
+#[tauri::command(async)]
+pub fn name_speakers_in_library(app: AppHandle) -> CmdResult<usize> {
+    let state = app.state::<AppState>();
+    let mut queued = 0;
+    for r in meetings_to_name(&state)? {
+        // The files decide: the video may be gone (Keep audio only).
+        let dir = PathBuf::from(&r.dir);
+        if !Meeting::load(&dir).is_ok_and(|m| naming::wants_names(&dir, &m)) {
+            continue;
+        }
+        let run = NamingRun::Review { notes: false };
+        if jobs::enqueue(&state, Job::NameSpeakers { id: r.id, dir, run }) {
+            queued += 1;
+        }
+    }
+    changed(&app, None);
+    Ok(queued)
 }
 
 // ---------- tags ----------
@@ -704,6 +904,7 @@ pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<()> {
     }
     let dir = meeting_dir(&state, &id)?;
     move_to_trash(&dir).map_err(|e| format!("Could not move to the Trash: {e}"))?;
+    let _ = std::fs::remove_dir_all(naming::review_frames_dir(&id));
     let conn = state.index.lock().expect("index lock");
     index::remove_meeting(&conn, &id).map_err(err)?;
     drop(conn);

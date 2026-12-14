@@ -186,6 +186,7 @@ mod tests {
             start_ms: start_s * 1000,
             end_ms: end_s * 1000,
             speaker: Some(speaker.into()),
+            original_speaker: None,
             text: text.into(),
             words: vec![],
         }

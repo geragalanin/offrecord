@@ -13,14 +13,14 @@ use crate::audio::{self, PartRange, UploadLimits, UploadPart};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
-use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
+use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, Stage, StageStatus};
 use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
-use crate::secrets;
 use crate::stitch::{PartTranscript, stitch};
 use crate::stt::{SttError, SttRequest, SttResult, Transcriber};
 use crate::transcript::{self, Segment, Transcript};
 use crate::usage::{UsageKind, UsageRecord};
+use crate::{secrets, speakers};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PipelineError {
@@ -467,6 +467,8 @@ async fn run_transcription(
         model: resolved.model.clone(),
         segments,
     };
+    // Read before it is replaced: the names the user typed follow its voices.
+    let previous = Transcript::load(dir).ok();
     transcript.save(dir)?;
 
     // What this cost: what the provider charged when it says (OpenRouter
@@ -479,10 +481,35 @@ async fn run_transcription(
     };
     // Applied to the meeting as it is now: the title, speakers or tags may
     // have been edited during the run.
-    let (latest, record) = Meeting::update_or(dir, meeting.clone(), |m| {
-        for (id, speaker) in speakers {
-            m.speakers.entry(id).or_insert(speaker);
+    let (latest, (record, had_review)) = Meeting::update_or(dir, meeting.clone(), |m| {
+        // The new transcript numbers speakers its own way, so speakers start
+        // over from attribution (automatic names, who is "me"); names read
+        // from the video and merges were about the old voices. Names the
+        // user typed go to whoever talks at the same moments now.
+        let carried = previous
+            .as_ref()
+            .map(|p| {
+                speakers::carry_typed_names(
+                    &p.segments,
+                    &m.speakers,
+                    &m.participants,
+                    &transcript.segments,
+                )
+            })
+            .unwrap_or_default();
+        let mut fresh = speakers;
+        for (id, typed) in carried {
+            if let Some(s) = fresh.get_mut(&id) {
+                s.name = typed.name;
+                s.named_by = typed.named_by;
+            }
         }
+        m.speakers = fresh;
+        m.merges.clear();
+        m.kept_apart.clear();
+        let had_review = m.names_review.take().is_some();
+        m.stages.speakers = Stage::default();
+        m.naming = None;
         if m.participants.is_empty() {
             m.participants = participants;
         }
@@ -514,8 +541,11 @@ async fn run_transcription(
             failed,
         });
         m.stages.transcribe.set(StageStatus::Done, None);
-        record
+        (record, had_review)
     })?;
+    if had_review {
+        let _ = std::fs::remove_dir_all(crate::naming::review_frames_dir(&latest.id));
+    }
     transcript::write_markdown(dir, &latest, &transcript)?;
     *meeting = latest;
     Ok(record)

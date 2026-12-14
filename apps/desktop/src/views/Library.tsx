@@ -72,6 +72,7 @@ export async function pickAndImport(onError: (msg: string | null) => void) {
 /** What Offrecord is doing with a meeting right now, shown over its picture. */
 function working(m: MeetingCard): string | null {
   if (m.transcribe === "running") return "Transcribing…";
+  if (m.speakers === "running") return "Naming speakers…";
   if (m.summarize === "running") return "Writing notes…";
   return null;
 }
@@ -79,6 +80,7 @@ function working(m: MeetingCard): string | null {
 function status(m: MeetingCard): { label: string; failed: boolean } | null {
   if (m.transcribe === "failed") return { label: "Transcription failed", failed: true };
   if (m.summarize === "failed") return { label: "Notes failed", failed: true };
+  if (m.speakers === "review") return { label: "Names to review", failed: false };
   if (m.transcribe === "pending") return { label: "Not transcribed", failed: false };
   return null;
 }

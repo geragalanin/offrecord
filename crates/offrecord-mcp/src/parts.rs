@@ -138,6 +138,7 @@ mod tests {
                     start_ms: *start_ms,
                     end_ms: *end_ms,
                     speaker: None,
+                    original_speaker: None,
                     text: text.clone(),
                     words: vec![],
                 })

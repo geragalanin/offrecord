@@ -21,6 +21,9 @@ pub struct AppState {
     pub queued_sessions: Mutex<BTreeSet<String>>,
     /// Meeting ids with a queued or running job (prevents double work).
     pub busy: Mutex<BTreeSet<String>>,
+    /// Of those, meetings whose job is reading names from the video (so the
+    /// page doesn't take a queued one for notes being written).
+    pub naming_queued: Mutex<BTreeSet<String>>,
     /// Folder of the bundled browser extension, if found.
     pub extension_dir: Option<PathBuf>,
 }
@@ -46,6 +49,7 @@ impl AppState {
             jobs,
             queued_sessions: Mutex::new(BTreeSet::new()),
             busy: Mutex::new(BTreeSet::new()),
+            naming_queued: Mutex::new(BTreeSet::new()),
             extension_dir,
         })
     }

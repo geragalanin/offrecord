@@ -5,6 +5,7 @@ import {
   Download,
   FileUp,
   Library,
+  ScanFace,
   Settings,
   Tag,
   Video,
@@ -126,6 +127,32 @@ function UpdateCard({ recording }: { recording: boolean }) {
   );
 }
 
+/**
+ * Names read from the video in the background wait for the user: this card
+ * says so from any page and opens the newest meeting's review.
+ */
+function NamesToReview({ meetings, router }: { meetings: MeetingCard[]; router: Router }) {
+  const waiting = meetings.filter((m) => m.speakers === "review");
+  const first = waiting[0];
+  if (!first) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => router.go({ view: "meeting", id: first.id, review: Date.now() })}
+      className={clsx(box, "text-left hover:bg-subtle")}
+    >
+      <span className="flex items-center gap-2">
+        <ScanFace className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+        <span className="min-w-0 flex-1 truncate font-medium">Names to review</span>
+        {waiting.length > 1 ? (
+          <span className="tabular text-fg-subtle">{waiting.length}</span>
+        ) : null}
+      </span>
+      <span className="mt-0.5 block truncate text-fg-muted">{first.title}</span>
+    </button>
+  );
+}
+
 /** The file being imported: most take seconds, converting a video minutes. */
 function ImportCard() {
   const now = useImportProgress();
@@ -217,6 +244,8 @@ export function Sidebar({
           </nav>
         ) : null}
       </div>
+
+      <NamesToReview meetings={meetings} router={router} />
 
       <UpdateCard recording={recording != null} />
       <ImportCard />

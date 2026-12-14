@@ -135,8 +135,26 @@ can be recorded from the icon.
   **Processing…** for a minute or two after a long call), then gets
   transcribed and summarized automatically (you can turn that off in
   Settings).
-- Long recordings are transcribed in parts. If one person shows up as two
-  speakers, use **Merge** next to their name on the meeting page.
+- For video recordings, Offrecord reads who is talking from a few frames of
+  the video (the call app marks the speaker) and names the speakers, using
+  your AI notes provider. Names read this way have a small face icon; click
+  one to rename it. Turn it off in Settings → General.
+- For meetings recorded before, click **Name from video** in a meeting's
+  Speakers block, or **Settings → General → Older video meetings → Name
+  speakers…** for all of them. Reading runs in the background; when it is
+  done, **Names to review** appears in the sidebar and on the meeting. The
+  review shows each speaker now and after, with the frames the names were
+  read from: untick what is wrong, correct a name, then **Apply** (and, if
+  you like, have the notes written again with the new names). Nothing
+  changes before that.
+- Long recordings are transcribed in parts, and one person can show up as
+  two speakers. Use **Merge** next to their name on the meeting page; when
+  the video shows it is the same person, Offrecord merges them itself. A
+  merged speaker shows "Includes Speaker 3" with **Separate** to undo it.
+- **Transcribe again** (the ⋯ menu on a meeting) starts the speakers over:
+  merges and names read from the video go, and with **Name speakers from the
+  video** on the names are read from the video again. Names you typed stay
+  with the same people.
 - If transcription failed and you don't need a transcript for that meeting,
   click **Don't transcribe** on its Transcript tab: the library stops showing
   the error. **Transcribe** there still works later.

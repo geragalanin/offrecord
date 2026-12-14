@@ -99,13 +99,7 @@ mod tests {
     #[test]
     fn subtitles() {
         let mut m = Meeting::new("T", Source::Imported, Utc::now());
-        m.speakers.insert(
-            "s1".into(),
-            Speaker {
-                name: "Anna".into(),
-                is_me: false,
-            },
-        );
+        m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let t = Transcript {
             schema_version: SCHEMA_VERSION,
             language: None,
@@ -115,6 +109,7 @@ mod tests {
                 start_ms: 3_723_456,
                 end_ms: 3_725_000,
                 speaker: Some("s1".into()),
+                original_speaker: None,
                 text: "Hi".into(),
                 words: vec![],
             }],

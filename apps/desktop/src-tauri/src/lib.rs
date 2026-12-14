@@ -174,6 +174,7 @@ pub fn run() {
             storage::spawn_auto(app.handle().clone());
             jobs::spawn_worker(app.handle().clone(), rx);
             jobs::resume_interrupted(&app.state::<AppState>());
+            jobs::prune_review_frames(&app.state::<AppState>());
             jobs::spawn_staging_watcher(app.handle().clone());
             jobs::spawn_library_watcher(app.handle().clone());
             calls::setup(app.handle());
@@ -211,6 +212,12 @@ pub fn run() {
             commands::rename_meeting,
             commands::rename_speaker,
             commands::merge_speakers,
+            commands::separate_speakers,
+            commands::name_speakers,
+            commands::naming_backlog,
+            commands::name_speakers_in_library,
+            commands::apply_names,
+            commands::names_review_frames,
             commands::delete_meeting,
             commands::add_meeting_tag,
             commands::remove_meeting_tag,

@@ -35,13 +35,29 @@ impl Client {
     }
 
     fn body(&self, req: &JsonRequest, structured: bool) -> Value {
-        let mut user = format!("{}\n\n{}", req.document, req.instruction);
+        let mut instruction = req.instruction.clone();
         if !structured {
-            user.push_str(&format!(
+            instruction.push_str(&format!(
                 "\n\nAnswer with a single JSON object (no code fence) matching this JSON Schema:\n{}",
                 req.schema
             ));
         }
+        // Plain text when there are no pictures: some local servers take
+        // nothing else.
+        let user = if req.images.is_empty() {
+            json!(format!("{}\n\n{instruction}", req.document))
+        } else {
+            let mut parts = vec![json!({ "type": "text", "text": req.document })];
+            for image in &req.images {
+                parts.push(json!({ "type": "text", "text": image.caption }));
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:image/jpeg;base64,{}", image.base64()) }
+                }));
+            }
+            parts.push(json!({ "type": "text", "text": instruction }));
+            json!(parts)
+        };
         let mut body = json!({
             "model": self.model,
             "messages": [
@@ -56,7 +72,7 @@ impl Client {
         if structured {
             body["response_format"] = json!({
                 "type": "json_schema",
-                "json_schema": { "name": "meeting_notes", "strict": true, "schema": req.schema }
+                "json_schema": { "name": req.schema_name, "strict": true, "schema": req.schema }
             });
         }
         body
@@ -165,7 +181,9 @@ mod tests {
         JsonRequest {
             system: "sys".into(),
             document: "transcript".into(),
+            images: vec![],
             instruction: "do it".into(),
+            schema_name: "meeting_notes",
             schema: json!({"type": "object"}),
             max_tokens: 1000,
         }
@@ -200,6 +218,26 @@ mod tests {
         );
         let r = c.complete_json(&request()).await.unwrap();
         assert_eq!(r.value["title"], "T");
+    }
+
+    #[test]
+    fn images_go_as_data_urls_between_the_texts() {
+        let c = Client::new(reqwest::Client::new(), "xai", "http://x", None, "grok-4.7");
+        let plain = c.body(&request(), true);
+        assert_eq!(plain["messages"][1]["content"], "transcript\n\ndo it");
+
+        let mut req = request();
+        req.images = vec![super::super::Image {
+            caption: "Frame 1".into(),
+            jpeg: vec![0xff, 0xd8, 0xff],
+        }];
+        let b = c.body(&req, false);
+        let parts = b["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[1]["text"], "Frame 1");
+        assert_eq!(parts[2]["image_url"]["url"], "data:image/jpeg;base64,/9j/");
+        let last = parts[3]["text"].as_str().unwrap();
+        assert!(last.starts_with("do it") && last.contains("JSON Schema"));
     }
 
     #[tokio::test]

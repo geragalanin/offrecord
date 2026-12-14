@@ -46,9 +46,11 @@ pub const MEDIA_EXTENSIONS: &[&str] = &[
     "avi", "wma", "amr", "3gp",
 ];
 
+/// When the file was last written to. Not when it was created: a recorder
+/// creates it at the start of the recording.
 fn file_time(path: &Path) -> DateTime<Utc> {
     fs::metadata(path)
-        .and_then(|m| m.created().or_else(|_| m.modified()))
+        .and_then(|m| m.modified())
         .map(DateTime::<Utc>::from)
         .unwrap_or_else(|_| Utc::now())
 }
@@ -146,8 +148,8 @@ fn bring_in(
     Ok(result)
 }
 
-/// The file's timestamp is when the recording ended (or was copied); with its
-/// length, that is the best available guess for when the meeting started.
+/// The file was last written to when the recording ended (or was downloaded);
+/// with its length, that is the best guess for when the meeting started.
 fn started_at(ended: DateTime<Utc>, probe: &ProbeInfo) -> DateTime<Utc> {
     ended - chrono::Duration::milliseconds(probe.duration_ms.unwrap_or(0) as i64)
 }
@@ -805,6 +807,28 @@ mod tests {
         let dir = import_file(&ff, &tmp.path().join("lib"), &src, ImportMode::Copy, None).unwrap();
         assert_eq!(files(&dir), ["call.mkv", "meeting.json", "thumbnail.jpg"]);
         assert_eq!(Meeting::load(&dir).unwrap().media.unwrap().file, "call.mkv");
+    }
+
+    #[test]
+    fn a_recording_is_dated_by_when_its_file_was_finished() {
+        let Ok(ff) = Ffmpeg::locate() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("call.m4a");
+        assert!(make(&ff, &["-vn", "-c:a", "aac"], &src));
+        // Created now, as at the start of a recording, and written to for an
+        // hour.
+        let end = SystemTime::now() + Duration::from_secs(3600);
+        let file = fs::File::options().write(true).open(&src).unwrap();
+        file.set_modified(end).unwrap();
+        drop(file);
+        let dir = import_file(&ff, &tmp.path().join("lib"), &src, ImportMode::Copy, None).unwrap();
+        let m = Meeting::load(&dir).unwrap();
+        let off = (m.ended_at.unwrap() - DateTime::<Utc>::from(end)).abs();
+        assert!(off < chrono::Duration::seconds(2), "off by {off}");
+        let length = m.ended_at.unwrap() - m.started_at;
+        assert_eq!(length.num_milliseconds(), m.duration_ms.unwrap() as i64);
     }
 
     // Only on Unix can the time of a folder be set without extra crates.

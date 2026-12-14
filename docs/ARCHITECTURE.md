@@ -466,12 +466,16 @@ and sends it one line per request; the line's time is the text's time.
   the recording (the usual ratio while the others talk), and only what is
   clearly louder is the user. The two mistakes are not alike: an echo taken
   for the user is a line too many, the user taken for an echo is lost. So a
-  sound counts as an echo only next to one of the others', and the limit goes
-  over the one attribution uses only with proof: ten seconds of the others'
-  talk whose syllables the microphone follows (a correlation). When it
-  doesn't follow them at all over twenty, there is no echo. Chosen on 27,000
-  simulated calls (loudness, noise on either side, echo and its delay); an
-  earlier rule lost everything the user said after one tap on a quiet line.
+  sound counts as an echo only next to the others' talk (a beat or a tap on
+  their line is none), and the limit goes over the one attribution uses only
+  with proof: ten seconds of the others' talk whose syllables the microphone
+  follows (a correlation). When it doesn't follow them at all, there is no
+  echo. Levels are compared by their logarithms: by the levels themselves a
+  few loud words of the user outweighed minutes of a quiet echo, and in a
+  quarter of simulated laptop calls the others came out a second time as "Me"
+  (now in none). Chosen on tens of thousands of simulated calls (loudness,
+  noise on either side, echo and its delay). An echo that comes over 0.4 s
+  late, as from some wireless speakers, is still taken for the user.
 - **Lines.** A pause of a second starts a new line, and a shorter one does
   when the other side says something in it, so question and answer stay in
   order. After 20 s a line ends at the next short pause, and speech without

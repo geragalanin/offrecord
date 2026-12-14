@@ -259,7 +259,10 @@ pub fn encode_part(
     })
 }
 
-/// RMS loudness per 50 ms frame (linear, 0..1) of the first audio stream.
+/// RMS loudness per 50 ms frame (linear, 0..1) of the first audio stream,
+/// from the start of the file: sound that starts later than the picture, or
+/// has a hole in it, gets silence there, so frames and cuts (`-ss`) mean the
+/// same moments.
 pub fn loudness_envelope(ff: &Ffmpeg, input: &Path) -> Result<Vec<f32>, FfmpegError> {
     let mut child = crate::ffmpeg::command(&ff.ffmpeg)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
@@ -267,6 +270,8 @@ pub fn loudness_envelope(ff: &Ffmpeg, input: &Path) -> Result<Vec<f32>, FfmpegEr
         .args([
             "-map",
             "0:a:0",
+            "-af",
+            "aresample=async=1:first_pts=0",
             "-ac",
             "1",
             "-ar",

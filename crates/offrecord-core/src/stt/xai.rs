@@ -4,13 +4,23 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{SpeakerIds, SttError, SttRequest, SttResult, audio_part, error_message, secs_to_ms};
+use super::{
+    Capabilities, SpeakerIds, SttError, SttRequest, SttResult, audio_part, error_message,
+    secs_to_ms,
+};
 use crate::transcript::{SpeakerWord, segments_from_words};
 
 /// Languages for which xAI can format numbers/currency (`format=true`).
 const FORMAT_LANGUAGES: &[&str] = &[
     "ar", "zh", "en", "fr", "de", "ja", "pt", "ru", "es", "sv", "vi",
 ];
+
+pub const CAPABILITIES: Capabilities = Capabilities {
+    diarization: true,
+    timestamps: true,
+    max_upload_bytes: 480 * 1024 * 1024,
+    max_duration_ms: None,
+};
 
 pub struct Client {
     http: reqwest::Client,
@@ -161,6 +171,7 @@ mod tests {
                 &audio,
                 &SttRequest {
                     language: Some("ru".into()),
+                    expected: Vec::new(),
                     diarize: true,
                 },
             )

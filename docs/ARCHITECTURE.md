@@ -411,8 +411,10 @@ A recording shows up in the library at once, not when it is saved
 ## Transcription and speakers
 
 `Transcriber` adapters turn provider output into speaker-labeled segments
-(`SttResult`, with the raw answer) and declare capabilities: speaker labels,
-the largest upload and the longest audio per request.
+(`SttResult`, with the raw answer) and declare capabilities
+(`stt::capabilities`): speaker labels, times, the largest upload and the
+longest audio per request. The pipeline picks how to send a recording from
+these, never from the provider's name.
 
 - **Mixed + diarization** (e.g. xAI): one mono file, diarized speakers, then
   attribution.
@@ -420,6 +422,8 @@ the largest upload and the longest audio per request.
   the remote track is everyone else. Only recordings with a microphone track
   can be split; imported files, and recordings without the microphone, go to
   such providers as one file and come back without speakers.
+- **Line by line** (models that return text without times, see below): both
+  of the above, one stretch of speech per request.
 
 Attribution compares microphone and remote loudness per segment to find the
 user (named as on the call page, else "Me"; further voices heard mostly on the
@@ -430,15 +434,84 @@ names them. Raw provider
 responses are kept in `raw/stt-<provider>.json`; nothing re-runs attribution
 from them yet.
 
+### Models without times or speakers (OpenAI)
+
+OpenAI shuts down `gpt-4o-transcribe-diarize` and `whisper-1`, its only models
+with speaker labels or times, on 2027-02-26. Their replacement for recorded
+files, `gpt-transcribe`, returns the text and the languages it heard, nothing
+else. Every line of a transcript needs a time, so Offrecord finds the speech
+itself (`offrecord_core::speech`, pure functions over the tracks' loudness)
+and sends it one line per request; the line's time is the text's time.
+
+- **What is speech.** A frame (50 ms) counts when it is three times louder
+  than the track's quiet moments, less in a recording that is never quiet. In
+  a call never under twice, the most a steady noise reaches, so someone who
+  only listens next to a fan costs nothing. A recording with one track is
+  sent even if it all sounds like noise: losing an import is worse than
+  paying for it. Sounds under 0.2 s are clicks.
+- **When.** Loudness runs on the file's own clock (`loudness_envelope` fills
+  a late start or a hole in the sound with silence), the one that cuts and the
+  player use. A video whose sound began after the picture would otherwise
+  have every line cut too early.
+- **Who speaks.** The microphone also hears the others when the user has no
+  headphones. How loud that echo is against the meeting track is measured in
+  the recording (the usual ratio while the others talk), and only what is
+  clearly louder is the user. An echo keeps to that ratio; when the ratio
+  jumps about, the user talks over the others a lot, and the limit is the one
+  attribution uses.
+- **Lines.** A pause of a second starts a new line, and a shorter one does
+  when the other side says something in it, so question and answer stay in
+  order. After 20 s a line ends at the next short pause, and speech without
+  any is cut at its quietest moment after 45 s at most. Longer lines give the
+  model more context, shorter ones more times to click.
+- **Language.** The model guesses the language of every request anew, and a
+  short reply is easily taken for another one: a Russian "я" came back as
+  "Yeah.". So lines of three seconds and more go first, and the languages that
+  make up a tenth of their talk or more go with the short ones as hints
+  (unless the user chose a language). That keeps the language right, not every
+  word: replies of a single sound may still be misheard. The meeting's
+  language is the one spoken longest.
+- **Requests.** An hour's call is several hundred lines, 16 in flight
+  (`PARALLEL_LINES`). One that fails for a moment (a rate limit, an outage, a
+  dropped connection, no answer in a minute) is sent again up to three times.
+  A line the provider refuses shows as "[not transcribed]" at its time, as
+  long as that is one line in fifty or fewer; more, a spent quota or a bad key
+  fail the attempt and stop the rest. Only the speech is paid for, each line
+  rounded up to a second by OpenAI, and counted as it bills
+  (`usage.seconds`). The raw file keeps which line each answer is for
+  (`lines`).
+
+Checked on two real calls (90 and 56 minutes) against the transcripts other
+models made of them, without sending anything: the lines cover 94 to 98% of
+the speech on each side. Every line over 1.5 s that seemed missed in the
+longer call was one the speaker-labeling model had given to the wrong side:
+the track it should have been on was silent.
+
+Checked on the real service (2026-12-14) with two short calls in synthetic
+speech, Russian and English: Opus in Ogg is accepted, a line is answered in
+about a second, a clip of 0.15 s too, and noise comes back as empty text.
+
+**Several people on the other side can't be told apart this way**: they are
+one speaker, "Others", unless the call page listed only one other person or
+[the video shows it is one](#one-person-on-the-other-side). Imports and
+recordings without the microphone have times but no speakers. The meeting page
+and Settings → Transcription say so and name the providers that label
+speakers, since a key for one of them is the real fix. Such a transcript
+shows each line with its time instead of "Unknown".
+
+A config that names a retired model uses `gpt-transcribe` instead, and the
+app forgets the old choice at launch (`providers::forget_retired_models`).
+Servers of the user's own (`endpoints` or `base_url` in `config.json`, any
+host but OpenAI's) keep any model name: many run Whisper as `whisper-1`, and
+the timed segments are read as before.
+
 ### Long recordings
 
-Providers limit one request by size and some by length (OpenAI's gpt-4o
-transcription models take at most 1400 s; OpenRouter's upstreams give up after
-60 s of work, so parts there are 10 minutes at most;
+Providers limit one request by size and some by length (OpenRouter's upstreams
+give up after 60 s of work, so parts there are 10 minutes at most;
 `Capabilities::max_duration_ms`). Audio over either limit is sent in parts
-(`offrecord_core::audio`), up to eight at a time (`PARALLEL_PARTS`): OpenAI's
-speaker-labeling model answers in about a third of the audio's length, so an
-hour in three parts takes as long as one part.
+(`offrecord_core::audio`), up to eight at a time (`PARALLEL_PARTS`), so an
+hour in several parts takes about as long as one part.
 
 Preparing is quick too: the number of parts follows from the upload bitrate
 (`upload_size`), so the recording is never encoded whole just to measure it;
@@ -509,7 +582,9 @@ the microphone again), and the merges, kept-apart pairs, names read from
 the video and a waiting review are dropped. Names the user typed follow
 their voices (`speakers::carry_typed_names`): each goes to the new speaker
 who talks at the same moments its old speaker did, when that is at least
-half of the new speaker's talk time, each name once. Keeping them by id, as
+half of the new speaker's talk time, each name once (to or from "Others"
+nine tenths: one person's name never goes to a whole group, nor a group's to
+one person). Keeping them by id, as
 before, could put "Anna" on someone else after a provider or the parts
 changed, and the video, which never overrides a typed name, could not fix
 it. With **Name speakers from the video** on, names are then read again and
@@ -536,8 +611,8 @@ for review (below).
    word times, inside a word (a pause can take the mark away). The longest
    stretches first, a minute apart where the talk allows: three per
    speaker, 24 in all, those who talk most first. Left out: the user
-   (found by the microphone), speakers the user named, and the undiarized
-   "everyone else" track.
+   (found by the microphone) and speakers the user named. Everyone else as
+   one speaker has rules of its own (below).
 2. **Frames.** ffmpeg reads each frame (at most 1280 wide, enough for the
    names on small tiles) into `.work-names/`, deleted afterwards. A frame
    that takes over 30 s means few keyframes (ffmpeg decodes from the last
@@ -575,6 +650,37 @@ for review (below).
    show as "You" become the user. Meetings whose call page listed no participants
    (desktop calls, imports) get the names read in the frames, for the
    rename dialog and the notes.
+
+#### One person on the other side
+
+A model that doesn't tell voices apart leaves everyone but the user under one
+speaker, "Others" (see [Models without times or
+speakers](#models-without-times-or-speakers-openai)). The video names them
+only when it shows that they are one person, which makes a one-on-one call
+complete:
+
+- Up to twelve frames of theirs: the longest and the shortest line in each
+  sixth of the call, since someone who only puts in a sentence now and then is
+  never in the longest ones.
+- Every frame that names anyone must name the same person, and at least three
+  must.
+- No frame may show another participant but the user. Three more frames, of
+  the user talking, tell which name is on the user's own tile; the call page
+  or the user's name in Offrecord may say it too. A name nobody can place may
+  be a second person, so the side stays "Others".
+
+A wrong name on a whole side of a call is worse than "Others", so any doubt
+leaves it. When the call page listed the participants, no frames are read: one
+other person is named already, and several can't be. What remains is a layout
+that only ever shows whoever talks, with a second person who said a few words
+between the frames.
+
+Frames don't split a group, although each shows who talks. They show it at
+one moment, and the apps move the mark about a second late: short replies
+never get one, and where a line passes from one person to the next stays
+unknown, with no word times to cut the text at. A frame for every line would
+also cost more than a transcription with speaker labels. So a group call gets
+"Others", and the app says which keys would tell them apart.
 
 **Review for meetings that already had speakers.** Right after
 transcription the changes go in at once (`naming::Mode::Apply`): every name
@@ -726,9 +832,8 @@ OpenRouter transcribes through its `/audio/transcriptions` endpoint with a
 JSON body (base64 audio, `diarize`, and the provider's own option under
 `provider.options`; the multipart form cannot carry `provider`). Its
 speaker-labeling model is ElevenLabs Scribe v2: it answers in a fraction of
-real time, so it is the fast choice for long calls with speakers; OpenAI's
-speaker-labeling model is the slow one. Deepgram Nova-3 is listed as
-diarizing too but returned one speaker for two clearly different voices
+real time, so it is the fast choice for long calls with speakers. Deepgram
+Nova-3 is listed as diarizing too but returned one speaker for two clearly different voices
 through OpenRouter, and NVIDIA Nemotron diarizes on only one of its
 endpoints, so neither is offered; any other model id can still be typed in,
 and is then used without speaker labels (split tracks for recordings).
@@ -753,8 +858,8 @@ that finished), every answered notes request, empty or unusable answers
 included, and every answered request for speaker names from the video
 becomes a `UsageRecord` (`offrecord_core::usage`): provider, model,
 audio length or token counts, and a cost. Estimates count the recording's
-length, not the overlap between parts; parts a failed provider already
-transcribed are not counted. Costs are estimated from a dated price table
+length, not the overlap between parts (only the speech when it goes line by
+line); parts a failed provider already transcribed are not counted. Costs are estimated from a dated price table
 (`offrecord_core::pricing`); OpenRouter reports the real cost (`usage.cost` in
 every answer, for notes and for each transcription part, overlaps included),
 which is used instead. Records are stored in the meeting's `meeting.json` and

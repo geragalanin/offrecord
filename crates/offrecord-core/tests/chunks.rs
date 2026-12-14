@@ -92,7 +92,7 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
         return;
     };
     secrets::init_mock();
-    secrets::set_api_key("openai", "k").unwrap();
+    secrets::set_api_key("openrouter", "k").unwrap();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/audio/transcriptions"))
@@ -127,8 +127,8 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
     m.save(&dir).unwrap();
 
     let mut cfg = Config::default();
-    cfg.transcription.provider = Some("openai".into());
-    cfg.endpoints.insert("openai".into(), server.uri());
+    cfg.transcription.provider = Some("openrouter".into());
+    cfg.endpoints.insert("openrouter".into(), server.uri());
     transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
 
     let t: Transcript =
@@ -165,7 +165,7 @@ async fn parts_are_sent_at_the_same_time() {
         return;
     };
     secrets::init_mock();
-    secrets::set_api_key("openai", "k").unwrap();
+    secrets::set_api_key("openrouter", "k").unwrap();
     let arrivals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -174,11 +174,11 @@ async fn parts_are_sent_at_the_same_time() {
         .mount(&server)
         .await;
 
-    // 30 minutes: over the 1400 s OpenAI takes per request, so two parts.
+    // 15 minutes: over the 10 OpenRouter takes per request, so two parts.
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
-    speechlike(&ff, &dir.join("a.m4a"), 1800);
+    speechlike(&ff, &dir.join("a.m4a"), 900);
     let mut m = Meeting::new("Long call", Source::Imported, Utc::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
@@ -189,8 +189,8 @@ async fn parts_are_sent_at_the_same_time() {
     m.save(&dir).unwrap();
 
     let mut cfg = Config::default();
-    cfg.transcription.provider = Some("openai".into());
-    cfg.endpoints.insert("openai".into(), server.uri());
+    cfg.transcription.provider = Some("openrouter".into());
+    cfg.endpoints.insert("openrouter".into(), server.uri());
     transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
 
     let times = arrivals.lock().unwrap().clone();

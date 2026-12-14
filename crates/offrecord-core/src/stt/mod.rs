@@ -29,6 +29,8 @@ pub enum SttError {
     },
     #[error("{0} is not a speech-to-text provider")]
     Unsupported(String),
+    #[error("no answer in {0} seconds")]
+    TimedOut(u64),
 }
 
 impl SttError {
@@ -36,9 +38,38 @@ impl SttError {
     pub fn should_failover(&self) -> bool {
         match self {
             Self::Api { status, .. } => crate::providers::is_failover_status(*status),
-            Self::Http(_) | Self::Parse { .. } | Self::Unsupported(_) => true,
+            Self::Http(_) | Self::Parse { .. } | Self::Unsupported(_) | Self::TimedOut(_) => true,
             Self::Io(_) => false,
         }
+    }
+
+    /// Whether the same request may work a moment later. A spent quota comes
+    /// with the status of a rate limit but does not pass by itself.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Api {
+                status, message, ..
+            } => {
+                (matches!(*status, 408 | 429) || *status >= 500)
+                    && !message.to_lowercase().contains("quota")
+            }
+            // No connection, or one that broke off in the middle.
+            Self::Http(e) => !e.is_builder(),
+            Self::TimedOut(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the provider turned down this request and not the account: the
+    /// audio or a parameter is not to its liking.
+    pub fn is_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::Api {
+                status: 400 | 413 | 415 | 422,
+                ..
+            }
+        )
     }
 
     /// Whether the provider turned the audio down as too long or too large
@@ -75,6 +106,9 @@ impl SttError {
 pub struct Capabilities {
     /// Returns speaker labels.
     pub diarization: bool,
+    /// Says when each line was spoken. The recording goes to a model that
+    /// does not one stretch of speech at a time (see [`crate::speech`]).
+    pub timestamps: bool,
     /// Largest file accepted in one request.
     pub max_upload_bytes: u64,
     /// Longest audio accepted in one request, when the provider has a limit.
@@ -85,6 +119,9 @@ pub struct Capabilities {
 pub struct SttRequest {
     /// Language hint (`None` = auto-detect).
     pub language: Option<String>,
+    /// Languages heard elsewhere in the recording, for models that take
+    /// several: a short "yes" alone is easily taken for another language.
+    pub expected: Vec<String>,
     /// Ask for speaker labels when the provider supports them.
     pub diarize: bool,
 }
@@ -130,21 +167,9 @@ impl Transcriber {
 
     pub fn capabilities(&self) -> Capabilities {
         match self {
-            Self::Xai(_) => Capabilities {
-                diarization: true,
-                max_upload_bytes: 480 * 1024 * 1024,
-                max_duration_ms: None,
-            },
-            Self::OpenAi(c) => Capabilities {
-                diarization: c.diarizes(),
-                max_upload_bytes: 24 * 1024 * 1024,
-                max_duration_ms: c.max_duration_ms(),
-            },
-            Self::OpenRouter(c) => Capabilities {
-                diarization: c.diarizes(),
-                max_upload_bytes: 24 * 1024 * 1024,
-                max_duration_ms: c.max_duration_ms(),
-            },
+            Self::Xai(_) => xai::CAPABILITIES,
+            Self::OpenAi(c) => openai::capabilities(c.model()),
+            Self::OpenRouter(c) => openrouter::capabilities(c.model()),
         }
     }
 
@@ -154,6 +179,17 @@ impl Transcriber {
             Self::OpenAi(c) => c.transcribe(audio, req).await,
             Self::OpenRouter(c) => c.transcribe(audio, req).await,
         }
+    }
+}
+
+/// What a provider's model can do, without a key or a request; `None` for
+/// providers that don't transcribe.
+pub fn capabilities(provider: &str, model: &str) -> Option<Capabilities> {
+    match provider {
+        "xai" => Some(xai::CAPABILITIES),
+        "openai" => Some(openai::capabilities(model)),
+        "openrouter" => Some(openrouter::capabilities(model)),
+        _ => None,
     }
 }
 
@@ -212,4 +248,51 @@ pub(crate) fn error_message(body: &str) -> String {
                 .and_then(|m| m.as_str().map(String::from))
         })
         .unwrap_or_else(|| body.chars().take(500).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(status: u16, message: &str) -> SttError {
+        SttError::Api {
+            provider: "openai",
+            status,
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn only_passing_troubles_are_tried_again() {
+        assert!(answer(429, "Rate limit reached for gpt-transcribe").is_transient());
+        for status in [408, 500, 503, 504, 520, 524, 529] {
+            assert!(answer(status, "overloaded").is_transient(), "{status}");
+        }
+        assert!(SttError::TimedOut(60).is_transient());
+        assert!(
+            !answer(
+                429,
+                "You exceeded your current quota, please check your plan and billing details."
+            )
+            .is_transient()
+        );
+        assert!(!answer(401, "bad key").is_transient());
+        let refused = answer(400, "unsupported file");
+        assert!(!refused.is_transient() && refused.is_refusal());
+        assert!(!answer(401, "bad key").is_refusal());
+    }
+
+    #[test]
+    fn capabilities_are_known_without_a_key() {
+        let caps = |p, m| capabilities(p, m).unwrap();
+        assert!(caps("xai", "grok-voice-transcribe-2.0").diarization);
+        assert!(caps("openrouter", "elevenlabs/scribe-v2").diarization);
+        let openai = caps("openai", "gpt-transcribe");
+        assert!(!openai.diarization && !openai.timestamps);
+        // Servers of the user's own.
+        for model in ["whisper-1", "Systran/faster-whisper-large-v3", "large-v3"] {
+            assert!(caps("openai", model).timestamps, "{model}");
+        }
+        assert!(capabilities("anthropic", "claude-opus-5-5").is_none());
+    }
 }

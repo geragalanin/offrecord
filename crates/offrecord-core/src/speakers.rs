@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
 
+use crate::attribution::{ME, REMOTE};
 use crate::meeting::{ChosenBy, Meeting, Participant, Speaker, SpeakerMerge};
 use crate::naming::typed_by_user;
 use crate::transcript::{Segment, Transcript};
@@ -106,6 +107,12 @@ pub fn separate(meeting: &mut Meeting, transcript: &mut Transcript, from: &str) 
 /// each new speaker once. Returns the names by new speaker id (marked as
 /// typed by the user, `is_me` left to attribution). Automatic names and
 /// names read from the video are not carried: they start over.
+///
+/// A model that doesn't tell voices apart puts everyone but the user under
+/// [`REMOTE`]. That speaker takes a name only when nearly all of that talk
+/// was this one person's before (half a group is not "Anna"), and gives its
+/// own only to somebody who has nearly all of it now ("The client" is not
+/// one of three people).
 pub fn carry_typed_names(
     old: &[Segment],
     old_speakers: &BTreeMap<String, Speaker>,
@@ -122,19 +129,32 @@ pub fn carry_typed_names(
     }
     let mut talk: BTreeMap<&str, u64> = BTreeMap::new();
     let mut shared: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+    // Talk of the mixed speaker, in the new transcript or the old, that is
+    // anybody's but the user's in the other one.
+    let (mut mixed_new, mut mixed_old) = (0, 0);
+    let user = |id: &str| id == ME || old_speakers.get(id).is_some_and(|s| s.is_me);
     for n in new {
         let Some(nid) = n.speaker.as_deref() else {
             continue;
         };
         *talk.entry(nid).or_insert(0) += n.end_ms.saturating_sub(n.start_ms);
         for o in old {
-            let Some(oid) = o.speaker.as_deref().filter(|id| typed.contains_key(id)) else {
+            let Some(oid) = o.speaker.as_deref() else {
                 continue;
             };
             let both = n
                 .end_ms
                 .min(o.end_ms)
                 .saturating_sub(n.start_ms.max(o.start_ms));
+            if nid == REMOTE && !user(oid) {
+                mixed_new += both;
+            }
+            if oid == REMOTE && nid != ME {
+                mixed_old += both;
+            }
+            if !typed.contains_key(oid) {
+                continue;
+            }
             if both > 0 {
                 *shared.entry((nid, oid)).or_insert(0) += both;
             }
@@ -146,6 +166,10 @@ pub fn carry_typed_names(
     let mut used: BTreeSet<&str> = BTreeSet::new();
     for ((nid, oid), ms) in pairs {
         if out.contains_key(nid) || used.contains(oid) || ms * 2 < talk[nid] {
+            continue;
+        }
+        let nearly_all = |of: u64| ms * 10 >= of * 9;
+        if nid == REMOTE && !nearly_all(mixed_new) || oid == REMOTE && !nearly_all(mixed_old) {
             continue;
         }
         used.insert(oid);
@@ -336,6 +360,42 @@ mod tests {
         // s1 now talks 0-30 s: only a third of it is where Anna talked.
         let new = [seg(0, 30, "s1")];
         assert!(carry_typed_names(&old, &names, &[], &new).is_empty());
+    }
+
+    #[test]
+    fn one_persons_name_never_goes_to_a_whole_group() {
+        // Transcribed again by a model that doesn't tell voices apart.
+        let new = [seg(0, 10, "me"), seg(10, 70, REMOTE)];
+        let names = BTreeMap::from([
+            ("s1".to_string(), Speaker::new("Me", true)),
+            ("s2".to_string(), typed("Anna")),
+            ("s3".to_string(), Speaker::new("Speaker 2", false)),
+        ]);
+        // Anna talked most of the time, but not alone.
+        let group = [seg(0, 10, "s1"), seg(10, 50, "s2"), seg(50, 70, "s3")];
+        assert!(carry_typed_names(&group, &names, &[], &new).is_empty());
+        // One on one, with a scrap the old transcript took for someone else
+        // and a line it took for the user.
+        let alone = [
+            seg(0, 10, "s1"),
+            seg(10, 55, "s2"),
+            seg(55, 57, "s3"),
+            seg(57, 70, "s1"),
+        ];
+        let carried = carry_typed_names(&alone, &names, &[], &new);
+        assert_eq!(carried[REMOTE].name, "Anna");
+        // A name the user gave to all of them stays with all of them.
+        let all = BTreeMap::from([(REMOTE.to_string(), typed("The client"))]);
+        let carried = carry_typed_names(&new, &all, &[], &new);
+        assert_eq!(carried[REMOTE].name, "The client");
+        // Told apart now, none of them is "The client"; one person is.
+        let told = [seg(0, 10, "s1"), seg(10, 50, "s2"), seg(50, 70, "s3")];
+        assert!(carry_typed_names(&new, &all, &[], &told).is_empty());
+        let told = [seg(0, 10, "s1"), seg(10, 68, "s2"), seg(68, 70, "s1")];
+        assert_eq!(
+            carry_typed_names(&new, &all, &[], &told)["s2"].name,
+            "The client"
+        );
     }
 
     #[test]

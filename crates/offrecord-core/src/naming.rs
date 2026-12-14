@@ -15,9 +15,14 @@
 //! voices too). They are merged, marked as merged from the video, and can
 //! be separated again ([`crate::speakers`]).
 //!
+//! A transcription model that doesn't tell voices apart leaves everyone but
+//! the user under one speaker, [`REMOTE`]. The frames name them only when
+//! they show that it is one person (see [`lone_voice`]): a frame tells who
+//! talks at one moment, not where in a line another person takes over, so
+//! several people can't be told apart this way.
+//!
 //! Left alone: the user's own voice (found by the microphone, see
-//! [`crate::attribution`]), names the user typed, and the mixed "everyone
-//! else" track of an undiarized transcript.
+//! [`crate::attribution`]) and names the user typed.
 //!
 //! Right after transcription the changes go in at once ([`Mode::Apply`]):
 //! every name is automatic then, and the notes wait for them. A meeting that
@@ -34,7 +39,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::attribution::REMOTE;
+use crate::attribution::{self, ME, REMOTE};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::llm::{Image, JsonRequest, LlmClient, LlmError};
@@ -61,6 +66,11 @@ const GUARD_MS: u64 = 1_000;
 /// Frames per speaker, and in all (a frame costs about 1,200 tokens).
 const PER_SPEAKER: usize = 3;
 const MAX_FRAMES: usize = 24;
+/// Everyone but the user as one speaker gets two frames from each of this
+/// many equal parts of the call, enough to notice a second person.
+const LONE_PARTS: usize = 6;
+/// How many of those must show a name before it counts for the whole call.
+const LONE_AGREEING: usize = 3;
 /// Frames of one speaker are taken this far apart when the talk allows, so
 /// they show different moments (and layouts).
 const SPREAD_MS: u64 = 60_000;
@@ -219,6 +229,13 @@ pub fn pick_moments(segments: &[Segment], skip: &dyn Fn(&str) -> bool) -> Vec<Mo
             break;
         }
         let mut all = stretches.remove(id).unwrap_or_default();
+        if id == REMOTE {
+            out.extend(spread(&all, LONE_PARTS).into_iter().map(|at_ms| Moment {
+                speaker: id.to_string(),
+                at_ms,
+            }));
+            continue;
+        }
         // Longest first: the surest moments.
         all.sort_by_key(|(len, at)| (std::cmp::Reverse(*len), *at));
         let mut chosen: Vec<u64> = Vec::new();
@@ -242,6 +259,86 @@ pub fn pick_moments(segments: &[Segment], skip: &dyn Fn(&str) -> bool) -> Vec<Mo
     }
     out.sort_by_key(|m| m.at_ms);
     out
+}
+
+/// Moments all over the call: in each of `parts` equal parts of it the
+/// longest stretch and the shortest. Someone who only puts in a sentence now
+/// and then is never in the longest ones.
+fn spread(stretches: &[(u64, u64)], parts: usize) -> Vec<u64> {
+    let times = || stretches.iter().map(|(_, at)| *at);
+    let (Some(first), Some(last)) = (times().min(), times().max()) else {
+        return Vec::new();
+    };
+    let part = (last - first) / parts as u64 + 1;
+    let mut by_part: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
+    for &(len, at) in stretches {
+        by_part
+            .entry((at - first) / part)
+            .or_default()
+            .push((len, at));
+    }
+    let mut out: Vec<u64> = by_part
+        .into_values()
+        .flat_map(|mut all| {
+            all.sort();
+            [all[0].1, all[all.len() - 1].1]
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The one person behind everyone-but-the-user's speaker, if the frames show
+/// that it is one. Every frame that names anyone must name them, at least
+/// [`LONE_AGREEING`] of them, and no frame may show anyone else but the user
+/// (`user`: the names known to be theirs). A wrong name on a whole side of
+/// the call is worse than "Others".
+fn lone_voice(sightings: &[&Sighting], user: &[String]) -> Option<String> {
+    let named: Vec<&str> = sightings
+        .iter()
+        .filter(|s| !s.is_self)
+        .map(|s| s.speaker.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let name = *named.first()?;
+    let key = name_key(name);
+    let known = |n: &String| n.is_empty() || *n == key || user.contains(n);
+    (named.len() >= LONE_AGREEING
+        && !user.contains(&key)
+        && named.iter().all(|n| name_key(n) == key)
+        && sightings
+            .iter()
+            .flat_map(|s| &s.names)
+            .all(|n| known(&name_key(n))))
+    .then(|| name.to_string())
+}
+
+/// The user's names, as compared: on the call page or given to the speaker
+/// found by the microphone.
+fn user_names(meeting: &Meeting) -> Vec<String> {
+    meeting
+        .speakers
+        .values()
+        .filter(|s| s.is_me && s.name != "Me")
+        .map(|s| s.name.as_str())
+        .chain(
+            meeting
+                .participants
+                .iter()
+                .filter(|p| p.is_self)
+                .map(|p| p.name.as_str()),
+        )
+        .map(name_key)
+        .collect()
+}
+
+/// Whether the frames may tell who [`REMOTE`] is: not when the call page
+/// named the only other person already, nor when it listed several. (The
+/// meeting's own list may also hold names read in frames, the user's among
+/// them.)
+fn may_be_one_person(call_page: &[Participant]) -> bool {
+    call_page.iter().all(|p| p.is_self)
 }
 
 /// `ranges` without `[a, b)`.
@@ -286,7 +383,12 @@ fn name_key(name: &str) -> String {
 /// What each speaker's frames agree on. A name needs a majority of the
 /// frames that named anyone, and two frames when two or more were taken;
 /// the same goes for "the person who recorded".
-pub fn tally(moments: &[Moment], sightings: &[Sighting]) -> BTreeMap<String, Verdict> {
+/// `user` are the user's names ([`user_names`]).
+pub fn tally(
+    moments: &[Moment],
+    sightings: &[Sighting],
+    user: &[String],
+) -> BTreeMap<String, Verdict> {
     struct Votes<'a> {
         frames: usize,
         selves: usize,
@@ -316,7 +418,12 @@ pub fn tally(moments: &[Moment], sightings: &[Sighting]) -> BTreeMap<String, Ver
         }
     }
     let mut out = BTreeMap::new();
+    let mut mixed = false;
     for (id, v) in by_speaker {
+        if id == REMOTE {
+            mixed = true;
+            continue;
+        }
         let needed = v.frames.min(2);
         let is_self = v.selves >= needed && v.selves * 2 > v.frames;
         // The first spelling of the name most frames show (first seen wins a tie).
@@ -331,6 +438,25 @@ pub fn tally(moments: &[Moment], sightings: &[Sighting]) -> BTreeMap<String, Ver
             .map(|(_, name, _)| name.to_string());
         if name.is_some() || is_self {
             out.insert(id.to_string(), Verdict { name, is_self });
+        }
+    }
+    if mixed {
+        let seen: Vec<&Sighting> = moments
+            .iter()
+            .zip(sightings)
+            .filter(|(m, _)| m.speaker == REMOTE)
+            .map(|(_, s)| s)
+            .collect();
+        // Who the app marks while the user talks is the user, whatever
+        // their tile says.
+        let tile = out.get(ME).and_then(|v| v.name.as_deref()).map(name_key);
+        let user: Vec<String> = user.iter().cloned().chain(tile).collect();
+        if let Some(name) = lone_voice(&seen, &user) {
+            let verdict = Verdict {
+                name: Some(name),
+                is_self: false,
+            };
+            out.insert(REMOTE.to_string(), verdict);
         }
     }
     out
@@ -359,22 +485,11 @@ pub fn plan(
     let present = transcript.speaker_ids();
     let talk = transcript.talk_time_ms();
     let has_me = meeting.speakers.values().any(|s| s.is_me);
-    // The user's names. Someone in the same room talks into the user's
-    // microphone, so the call app marks the user's tile: the microphone,
-    // not the frames, says who the user is.
-    let user_names: Vec<String> = meeting
-        .speakers
-        .values()
-        .filter(|s| s.is_me)
-        .map(|s| name_key(&s.name))
-        .chain(
-            meeting
-                .participants
-                .iter()
-                .filter(|p| p.is_self)
-                .map(|p| name_key(&p.name)),
-        )
-        .collect();
+    // Someone in the same room talks into the user's microphone, so the call
+    // app marks the user's tile: the microphone, not the frames, says who
+    // the user is.
+    let mut user_names = user_names(meeting);
+    user_names.push(name_key("Me"));
     let open = |id: &str| {
         present.iter().any(|p| p == id)
             && meeting
@@ -789,14 +904,21 @@ async fn run(
 ) -> Result<(Outcome, Option<ProviderInfo>), NamingError> {
     let video = video_path(dir, meeting).ok_or(NamingError::NoVideo)?;
     let transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
+    let call_page = attribution::read_participants(dir);
     let skip = |id: &str| {
-        id == REMOTE
+        (id == REMOTE && !may_be_one_person(&call_page))
             || meeting
                 .speakers
                 .get(id)
                 .is_some_and(|s| s.is_me || typed_by_user(s, &meeting.participants))
     };
-    let moments = pick_moments(&transcript.segments, &skip);
+    let mut moments = pick_moments(&transcript.segments, &skip);
+    if moments.iter().any(|m| m.speaker == REMOTE) {
+        // Whose of the names in the frames is the user's shows while they
+        // talk themselves.
+        moments.extend(pick_moments(&transcript.segments, &|id| id != ME));
+        moments.sort_by_key(|m| m.at_ms);
+    }
     if moments.is_empty() {
         return Ok((Outcome::default(), None));
     }
@@ -892,7 +1014,7 @@ async fn run(
         }
     }
     let (resolved, (sightings, served_by)) = outcome.expect("loop returns on the last candidate");
-    let verdicts = tally(&asked, &sightings);
+    let verdicts = tally(&asked, &sightings, &user_names(meeting));
 
     fsutil::write_json_atomic(
         &dir.join(RAW_FILE),
@@ -1380,7 +1502,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let v = tally(&moments, &sightings);
+        let v = tally(&moments, &sightings, &[]);
         assert_eq!(v["s1"].name.as_deref(), Some("Anna Petrova"));
         // One frame of two named him: not enough.
         assert!(!v.contains_key("s2"));
@@ -1392,8 +1514,127 @@ mod tests {
         let v = tally(
             &[m("s1"), m("s1"), m("s1"), m("s1")],
             &[seen("A"), seen("A"), seen("B"), seen("B")],
+            &[],
         );
         assert!(v.is_empty());
+    }
+
+    /// The name everyone but the user gets from frames of theirs (who is
+    /// marked, and all the names) and from frames of the user.
+    fn lone(others: &[(&str, &[&str])], own: &[(&str, &[&str])], user: &[&str]) -> Option<String> {
+        let frames = others.iter().map(|f| (REMOTE, f));
+        let (moments, sightings): (Vec<Moment>, Vec<Sighting>) = frames
+            .chain(own.iter().map(|f| (ME, f)))
+            .enumerate()
+            .map(|(i, (id, (speaker, names)))| {
+                let moment = Moment {
+                    speaker: id.into(),
+                    at_ms: i as u64 * 60_000,
+                };
+                let sighting = Sighting {
+                    speaker: speaker.to_string(),
+                    is_self: false,
+                    names: names.iter().map(|n| n.to_string()).collect(),
+                };
+                (moment, sighting)
+            })
+            .unzip();
+        let user: Vec<String> = user.iter().map(|n| name_key(n)).collect();
+        tally(&moments, &sightings, &user)
+            .remove(REMOTE)
+            .and_then(|v| v.name)
+    }
+
+    #[test]
+    fn everyone_else_gets_a_name_only_when_they_are_one_person() {
+        let both: &[&str] = &["Anna", "Georgy G."];
+        // One on one; a frame that shows nobody talking says nothing.
+        let call = [("Anna", both), ("", both), ("anna", both), ("Anna", both)];
+        assert_eq!(lone(&call, &[], &["Georgy G."]).as_deref(), Some("Anna"));
+        // The other name is the user's when it is marked while they talk,
+        // known under another spelling or not at all.
+        let own = [("Georgy G.", both), ("Georgy G.", both)];
+        assert_eq!(lone(&call, &own, &["Georgy"]).as_deref(), Some("Anna"));
+        assert_eq!(lone(&call, &own, &[]).as_deref(), Some("Anna"));
+        // Nothing says so: it may be a second person who was never caught
+        // talking, next to a user whose own tile is hidden.
+        assert_eq!(lone(&call, &[], &[]), None);
+        assert_eq!(lone(&call, &[], &["Gera"]), None);
+        assert_eq!(lone(&call, &[("", both), ("", both)], &["Gera"]), None);
+        // Nobody else in sight at all.
+        let only: &[&str] = &["Anna"];
+        let alone = [("Anna", only), ("Anna", only), ("Anna", only)];
+        assert_eq!(lone(&alone, &[], &[]).as_deref(), Some("Anna"));
+
+        // Too few frames to speak for the whole call.
+        assert_eq!(lone(&call[..3], &own, &[]), None);
+        // Somebody else talks in one frame.
+        let mut two = call;
+        two[1] = ("Boris", &["Anna", "Boris"]);
+        assert_eq!(lone(&two, &own, &[]), None);
+        // Somebody else is there and may have talked in between.
+        let mut third = call;
+        third[1] = ("", &["Anna", "Georgy G.", "Boris"]);
+        assert_eq!(lone(&third, &own, &[]), None);
+        // The frames show only the user's own tile.
+        let mine: &[&str] = &["Georgy G."];
+        let mine = [
+            ("Georgy G.", mine),
+            ("Georgy G.", mine),
+            ("Georgy G.", mine),
+        ];
+        assert_eq!(lone(&mine, &[], &["Georgy G."]), None);
+    }
+
+    #[test]
+    fn everyone_else_is_looked_at_all_over_the_call() {
+        // 40 minutes: one person talks for 12 s at a time, another puts in
+        // 5 s after every fourth of those.
+        let mut segments = Vec::new();
+        let mut second = Vec::new();
+        for i in 0..160 {
+            let start = i as f64 * 15.0;
+            if i % 5 == 4 {
+                segments.push(seg(start, start + 5.0, REMOTE));
+                second.push((start * 1000.0) as u64);
+            } else {
+                segments.push(seg(start, start + 12.0, REMOTE));
+            }
+        }
+        let m = at(&pick_moments(&segments, &|_| false), REMOTE);
+        assert_eq!(m.len(), 2 * LONE_PARTS);
+        assert!(m.windows(2).all(|w| w[1] > w[0]));
+        assert!(m[0] < 400_000 && *m.last().unwrap() > 2_000_000, "{m:?}");
+        // The second person is in some of the frames.
+        let caught = m
+            .iter()
+            .filter(|t| second.iter().any(|s| (*s..*s + 5000).contains(t)))
+            .count();
+        assert!(caught >= 3, "{caught}");
+
+        // A few lines: a frame for each.
+        let few = at(&pick_moments(&segments[..2], &|_| false), REMOTE);
+        assert_eq!(few.len(), 2);
+    }
+
+    #[test]
+    fn a_list_from_the_call_page_settles_who_the_others_are() {
+        let person = |name: &str, is_self| Participant {
+            name: name.into(),
+            id: None,
+            is_self,
+        };
+        assert!(may_be_one_person(&[]));
+        assert!(may_be_one_person(&[person("Georgy", true)]));
+        // Already named, or several people.
+        assert!(!may_be_one_person(&[
+            person("Georgy", true),
+            person("Anna", false)
+        ]));
+        assert!(!may_be_one_person(&[
+            person("Anna", false),
+            person("Boris", false)
+        ]));
     }
 
     fn meeting(names: &[(&str, &str)]) -> Meeting {

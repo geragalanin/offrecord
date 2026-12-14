@@ -1,11 +1,14 @@
 //! Processing stages run on a meeting folder. Stage status is stored in
 //! `meeting.json`, so it survives restarts and index rebuilds.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
 use futures_util::{StreamExt, stream};
+use serde_json::json;
 
 use crate::attribution::{self, ME, REMOTE, Tracks};
 use crate::audio::{self, PartRange, UploadLimits, UploadPart};
@@ -15,8 +18,9 @@ use crate::fsutil;
 use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, Stage, StageStatus};
 use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
+use crate::speech::{self, Line};
 use crate::stitch::{PartTranscript, stitch};
-use crate::stt::{SttError, SttRequest, SttResult, Transcriber};
+use crate::stt::{Capabilities, SttError, SttRequest, SttResult, Transcriber};
 use crate::transcript::{self, Segment, Transcript};
 use crate::usage::{UsageKind, UsageRecord};
 use crate::{secrets, speakers};
@@ -49,6 +53,16 @@ pub enum Strategy {
     Split,
 }
 
+impl Strategy {
+    fn of(caps: &Capabilities, has_tracks: bool) -> Self {
+        if has_tracks && !caps.diarization {
+            Self::Split
+        } else {
+            Self::Mixed
+        }
+    }
+}
+
 fn has_key(provider: &str) -> bool {
     secrets::has_api_key(provider)
 }
@@ -69,6 +83,21 @@ const MAX_HALVINGS: u32 = 2;
 /// a third of the audio's length to answer (OpenAI's speaker-labeling
 /// model), others need short parts (OpenRouter), so parts go out together.
 const PARALLEL_PARTS: usize = 8;
+
+/// Lines of speech in flight at once, for models that get one line at a
+/// time: an hour's call has hundreds, each answered in about a second.
+const PARALLEL_LINES: usize = 16;
+/// Waits before a line is sent again when the provider is busy for a moment.
+/// Without them one hiccup in hundreds of requests would fail the meeting.
+const RETRY_AFTER: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(4),
+    Duration::from_secs(12),
+];
+
+/// A line is at most 45 s long and usually answered in a second or two. One
+/// request that hangs must not hold up the hundreds around it.
+const LINE_TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// What every part of one file needs to be encoded.
 struct PartJob {
@@ -212,6 +241,178 @@ async fn transcribe_part(
     }
 }
 
+/// Lines this long tell their language reliably.
+const SURE_MS: u64 = 3_000;
+/// A language counts for the rest of the recording from this share of the
+/// talk on, in percent.
+const LANGUAGE_SHARE: u64 = 10;
+/// Stands in for a line the provider refused, so the user sees that
+/// something was said there and can listen to it.
+const NOT_TRANSCRIBED: &str = "[not transcribed]";
+
+/// The languages worth expecting in short lines, most spoken first.
+fn expected_languages(heard: &BTreeMap<String, u64>) -> Vec<String> {
+    let total: u64 = heard.values().sum();
+    let mut out: Vec<(&String, u64)> = heard
+        .iter()
+        .map(|(code, ms)| (code, *ms))
+        .filter(|(_, ms)| ms * 100 >= total * LANGUAGE_SHARE)
+        .collect();
+    out.sort_by_key(|(_, ms)| std::cmp::Reverse(*ms));
+    out.into_iter().map(|(code, _)| code.clone()).collect()
+}
+
+/// How many of `lines` a provider may refuse before the whole recording
+/// counts as refused: one odd line must not lose an hour's call.
+fn refusals_allowed(lines: usize) -> usize {
+    if lines < 10 { 0 } else { (lines / 50).max(1) }
+}
+
+/// What the provider charges for, when it says (`usage.seconds`: OpenAI
+/// rounds every request up to a second).
+fn billed_ms(raw: &serde_json::Value) -> Option<u64> {
+    let seconds = raw.pointer("/usage/seconds")?.as_f64()?;
+    (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1000.0).round() as u64)
+}
+
+/// Transcribes lines of speech one request each, for models that return
+/// text without times: the line's own time is the time of its text. Long
+/// lines go first; the languages heard in them are hints for the short ones.
+async fn transcribe_lines(
+    stt: &Transcriber,
+    req: &SttRequest,
+    sides: &[Side],
+) -> Result<Heard, PipelineError> {
+    let mut queue: Vec<(&Side, Line)> = sides
+        .iter()
+        .flat_map(|side| side.lines.iter().map(move |line| (side, *line)))
+        .collect();
+    queue.sort_by_key(|(_, line)| line.start_ms);
+    tracing::info!(lines = queue.len(), "transcribing line by line");
+    let length = |i: &usize| queue[*i].1.end_ms - queue[*i].1.start_ms;
+    let (mut first, mut rest): (Vec<usize>, Vec<usize>) =
+        (0..queue.len()).partition(|i| length(i) >= SURE_MS);
+    if first.is_empty() {
+        // Only short lines: the longest third goes first.
+        rest.sort_by_key(|i| std::cmp::Reverse(length(i)));
+        let others = rest.split_off(rest.len().div_ceil(3));
+        (first, rest) = (rest, others);
+    }
+
+    let mut answers: Vec<Option<SttResult>> = vec![None; queue.len()];
+    let mut refused = 0;
+    // Every line names its own language: the one spoken longest is the
+    // meeting's.
+    let mut languages: BTreeMap<String, u64> = BTreeMap::new();
+    for round in [first, rest] {
+        let req = SttRequest {
+            expected: expected_languages(&languages),
+            ..req.clone()
+        };
+        let requests: Vec<_> = round
+            .iter()
+            .map(|&i| transcribe_line(stt, &req, &queue[i].0.job, queue[i].1.audio))
+            .collect();
+        let mut replies = std::pin::pin!(stream::iter(requests).buffered(PARALLEL_LINES));
+        let mut at = round.iter();
+        while let (Some(reply), Some(&i)) = (replies.next().await, at.next()) {
+            match reply {
+                Ok(answer) => {
+                    if let Some(code) = answer.language.as_ref().filter(|_| !is_silent(&answer)) {
+                        *languages.entry(code.clone()).or_insert(0) += length(&i);
+                    }
+                    answers[i] = Some(answer);
+                }
+                Err(PipelineError::Stt(e))
+                    if e.is_refusal() && refused < refusals_allowed(queue.len()) =>
+                {
+                    tracing::warn!(at_ms = queue[i].1.start_ms, "a line was refused: {e}");
+                    refused += 1;
+                }
+                // Stops here, so a bad key costs a few requests and not one
+                // per line.
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    let mut heard = Heard::default();
+    let mut sent_ms = 0;
+    for ((side, line), answer) in queue.iter().zip(answers) {
+        let text = match &answer {
+            Some(a) => transcript::join_words(a.segments.iter().map(|s| s.text.as_str())),
+            None => NOT_TRANSCRIBED.to_string(),
+        };
+        if !text.is_empty() {
+            heard.segments.push(Segment {
+                start_ms: line.start_ms,
+                end_ms: line.end_ms,
+                speaker: side.speaker.map(String::from),
+                original_speaker: None,
+                text,
+                words: Vec::new(),
+            });
+        }
+        heard.lines.push(json!({
+            "speaker": side.speaker,
+            "start_ms": line.audio.start_ms,
+            "end_ms": line.audio.end_ms,
+        }));
+        let raw = answer.map_or(serde_json::Value::Null, |a| {
+            sent_ms += billed_ms(&a.raw).unwrap_or(line.audio.end_ms - line.audio.start_ms);
+            a.raw
+        });
+        heard.raws.push(raw);
+    }
+    heard.sent_ms = Some(sent_ms);
+    heard.language = expected_languages(&languages).into_iter().next();
+    Ok(heard)
+}
+
+fn is_silent(answer: &SttResult) -> bool {
+    answer.segments.iter().all(|s| s.text.trim().is_empty())
+}
+
+/// One side of a call (or a whole recording with one track) to transcribe
+/// line by line.
+struct Side {
+    job: PartJob,
+    speaker: Option<&'static str>,
+    lines: Vec<Line>,
+}
+
+async fn transcribe_line(
+    stt: &Transcriber,
+    req: &SttRequest,
+    job: &PartJob,
+    range: PartRange,
+) -> Result<SttResult, PipelineError> {
+    let part = job.encode(range).await?;
+    let mut req = req.clone();
+    let mut waits = RETRY_AFTER.iter();
+    loop {
+        let answer = tokio::time::timeout(LINE_TIME_LIMIT, stt.transcribe(&part.path, &req))
+            .await
+            .unwrap_or(Err(SttError::TimedOut(LINE_TIME_LIMIT.as_secs())));
+        let e = match answer {
+            Ok(r) => return Ok(r),
+            Err(e) => e,
+        };
+        if e.is_refusal() && !req.expected.is_empty() {
+            // The hint is ours, not the user's: never lose a line over it.
+            req.expected.clear();
+            continue;
+        }
+        match waits.next() {
+            Some(wait) if e.is_transient() => {
+                tracing::warn!("a line was not transcribed, trying again: {e}");
+                tokio::time::sleep(*wait).await;
+            }
+            _ => return Err(e.into()),
+        }
+    }
+}
+
 /// Runs speech-to-text and speaker attribution for a meeting folder.
 pub async fn transcribe_meeting(
     dir: &Path,
@@ -234,8 +435,33 @@ pub async fn transcribe_meeting(
     result
 }
 
-/// One provider's attempt: returns the merged segments, detected language,
-/// raw responses and the strategy used.
+/// What one provider made of a recording.
+#[derive(Debug)]
+struct Heard {
+    segments: Vec<Segment>,
+    language: Option<String>,
+    raws: Vec<serde_json::Value>,
+    /// What each of `raws` answers, when lines were sent one by one.
+    lines: Vec<serde_json::Value>,
+    strategy: Strategy,
+    /// Audio sent, when it was not the recording as a whole.
+    sent_ms: Option<u64>,
+}
+
+impl Default for Heard {
+    fn default() -> Self {
+        Self {
+            segments: Vec::new(),
+            language: None,
+            raws: Vec::new(),
+            lines: Vec::new(),
+            strategy: Strategy::Mixed,
+            sent_ms: None,
+        }
+    }
+}
+
+/// One provider's attempt.
 async fn attempt(
     ff: &Ffmpeg,
     stt: &Transcriber,
@@ -244,31 +470,67 @@ async fn attempt(
     envelopes: Option<&Tracks<'_>>,
     work: &Path,
     language: Option<String>,
-) -> Result<
-    (
-        Vec<Segment>,
-        Option<String>,
-        Vec<serde_json::Value>,
-        Strategy,
-    ),
-    PipelineError,
-> {
+) -> Result<Heard, PipelineError> {
     let caps = stt.capabilities();
-    let strategy = if tracks.is_some() && !caps.diarization {
-        Strategy::Split
-    } else {
-        Strategy::Mixed
-    };
+    let strategy = Strategy::of(&caps, tracks.is_some());
     let req = SttRequest {
         language,
+        expected: Vec::new(),
         diarize: caps.diarization,
     };
-    let (mut segments, detected, raws) = match (strategy, tracks) {
+    let mut heard = if caps.timestamps {
+        attempt_whole(ff, stt, media_path, tracks, envelopes, work, &req, strategy).await?
+    } else {
+        let side = |source: &Path, stem: &str, speaker, lines| Side {
+            job: PartJob {
+                ff: ff.clone(),
+                source: source.to_path_buf(),
+                dir: work.to_path_buf(),
+                stem: stem.to_string(),
+                kbps: upload_kbps(caps.max_upload_bytes),
+                envelope: Arc::default(),
+            },
+            speaker,
+            lines,
+        };
+        let sides = match (strategy, tracks, envelopes) {
+            (Strategy::Split, Some((mic, remote)), Some(levels)) => {
+                let (mine, theirs) = speech::call_lines(levels.mic, levels.remote);
+                vec![
+                    side(mic, "mic", Some(ME), mine),
+                    side(remote, "remote", Some(REMOTE), theirs),
+                ]
+            }
+            _ => {
+                let levels = audio::loudness_envelope(ff, media_path)?;
+                vec![side(media_path, "mix", None, speech::lines(&levels))]
+            }
+        };
+        transcribe_lines(stt, &req, &sides).await?
+    };
+    heard.strategy = strategy;
+    heard.segments.sort_by_key(|s| (s.start_ms, s.end_ms));
+    Ok(heard)
+}
+
+/// Sends whole files, for models that say when each line was spoken.
+#[allow(clippy::too_many_arguments)]
+async fn attempt_whole(
+    ff: &Ffmpeg,
+    stt: &Transcriber,
+    media_path: &Path,
+    tracks: Option<&(PathBuf, PathBuf)>,
+    envelopes: Option<&Tracks<'_>>,
+    work: &Path,
+    req: &SttRequest,
+    strategy: Strategy,
+) -> Result<Heard, PipelineError> {
+    let (segments, language, raws) = match (strategy, tracks) {
         (Strategy::Split, Some((mic, remote))) => {
             let (mut mine, lang_a, mut raw_a) =
-                transcribe_file(ff, stt, mic, work, "mic", &req, None).await?;
+                transcribe_file(ff, stt, mic, work, "mic", req, None).await?;
             let (mut theirs, lang_b, raw_b) =
-                transcribe_file(ff, stt, remote, work, "remote", &req, None).await?;
+                transcribe_file(ff, stt, remote, work, "remote", req, None).await?;
             for s in &mut mine {
                 s.speaker = Some(ME.into());
             }
@@ -279,10 +541,14 @@ async fn attempt(
             mine.extend(theirs);
             (mine, lang_a.or(lang_b), raw_a)
         }
-        _ => transcribe_file(ff, stt, media_path, work, "mix", &req, envelopes).await?,
+        _ => transcribe_file(ff, stt, media_path, work, "mix", req, envelopes).await?,
     };
-    segments.sort_by_key(|s| (s.start_ms, s.end_ms));
-    Ok((segments, detected, raws, strategy))
+    Ok(Heard {
+        segments,
+        language,
+        raws,
+        ..Heard::default()
+    })
 }
 
 /// The total the provider charged, when every answer says what it cost
@@ -404,21 +670,35 @@ async fn run_transcription(
             }
         }
     }
-    let (resolved, (segments, detected, raws, strategy)) =
-        outcome.expect("loop returns on the last candidate");
+    let (
+        resolved,
+        Heard {
+            segments,
+            language: detected,
+            raws,
+            lines,
+            strategy,
+            sent_ms,
+        },
+    ) = outcome.expect("loop returns on the last candidate");
     // What the provider says it charged (before the answers are stored).
     let reported = reported_cost(&raws);
 
     // Keep the provider's raw output so attribution can be redone for free.
     let raw_dir = dir.join("raw");
+    let mut raw = json!({
+        "provider": resolved.provider.id,
+        "model": resolved.model,
+        "strategy": format!("{strategy:?}").to_lowercase(),
+        "responses": raws,
+    });
+    if !lines.is_empty() {
+        // The answers have no times of their own.
+        raw["lines"] = lines.into();
+    }
     fsutil::write_json_atomic(
         &raw_dir.join(format!("stt-{}.json", resolved.provider.id)),
-        &serde_json::json!({
-            "provider": resolved.provider.id,
-            "model": resolved.model,
-            "strategy": format!("{strategy:?}").to_lowercase(),
-            "responses": raws,
-        }),
+        &raw,
     )?;
 
     let participants = attribution::read_participants(dir);
@@ -437,10 +717,12 @@ async fn run_transcription(
 
     // What this cost: what the provider charged when it says (OpenRouter
     // does, overlaps between parts included), else an estimate from the
-    // audio sent (both tracks in split mode).
+    // audio sent (both tracks in split mode, only the speech when it went
+    // line by line).
     let duration = |p: &Path| ff.probe(p).ok().and_then(|i| i.duration_ms).unwrap_or(0);
-    let audio_ms = match (&strategy, &tracks) {
-        (Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
+    let audio_ms = match (sent_ms, &strategy, &tracks) {
+        (Some(ms), ..) => ms,
+        (None, Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
         _ => duration(&media_path),
     };
     // Applied to the meeting as it is now: the title, speakers or tags may
@@ -522,16 +804,22 @@ pub fn rerender_transcript(dir: &Path) -> std::io::Result<()> {
     transcript::write_markdown(dir, &meeting, &transcript)
 }
 
-/// Estimated speech-to-text cost in USD for a meeting of `duration_ms`.
-pub fn estimate_stt_cost(provider: &str, duration_ms: u64, strategy: Strategy) -> Option<f64> {
-    let per_hour = crate::providers::spec(provider)?.stt_usd_per_hour?;
+/// Estimated speech-to-text cost in USD for a meeting of `duration_ms`,
+/// with the microphone and the meeting on separate tracks or not.
+pub fn estimate_stt_cost(
+    provider: &str,
+    model: &str,
+    duration_ms: u64,
+    has_tracks: bool,
+) -> Option<f64> {
+    let caps = crate::stt::capabilities(provider, model)?;
+    let per_hour = pricing::stt_price_per_hour(provider, model)
+        .or_else(|| crate::providers::spec(provider)?.stt_usd_per_hour)?;
     let hours = duration_ms as f64 / 3_600_000.0;
-    let factor = if strategy == Strategy::Split {
-        2.0
-    } else {
-        1.0
-    };
-    Some(per_hour * hours * factor)
+    // Whole tracks cost twice the call. Line by line only the speech is
+    // sent, and the two sides mostly take turns.
+    let twice = caps.timestamps && Strategy::of(&caps, has_tracks) == Strategy::Split;
+    Some(per_hour * hours * if twice { 2.0 } else { 1.0 })
 }
 
 #[cfg(test)]
@@ -540,10 +828,50 @@ mod tests {
 
     #[test]
     fn cost_estimates() {
-        let c = estimate_stt_cost("xai", 3_600_000, Strategy::Mixed).unwrap();
-        assert!((c - 0.10).abs() < 1e-9);
-        assert!(estimate_stt_cost("anthropic", 1, Strategy::Mixed).is_none());
+        let hour = |provider, model, tracks| {
+            estimate_stt_cost(provider, model, 3_600_000, tracks).unwrap()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(hour("xai", "grok-voice-transcribe-2.0", true), 0.10));
+        // Only the speech is sent, so two tracks cost no more than one.
+        assert!(near(hour("openai", "gpt-transcribe", true), 0.27));
+        assert!(near(hour("openai", "gpt-transcribe", false), 0.27));
+        // Two whole tracks.
+        assert!(near(
+            hour("openrouter", "deepgram/nova-3", true),
+            2.0 * 0.258
+        ));
+        assert!(estimate_stt_cost("anthropic", "claude-opus-5-5", 1, true).is_none());
         assert_eq!(upload_kbps(24 * 1024 * 1024), 16);
+    }
+
+    #[test]
+    fn short_lines_expect_the_languages_of_the_long_ones() {
+        let heard = |list: &[(&str, u64)]| -> BTreeMap<String, u64> {
+            list.iter().map(|(c, ms)| (c.to_string(), *ms)).collect()
+        };
+        // Mostly Russian, some English, and one line taken for Chinese.
+        let calls = heard(&[("en", 60_000), ("ru", 500_000), ("zh", 900)]);
+        assert_eq!(expected_languages(&calls), ["ru", "en"]);
+        assert!(expected_languages(&heard(&[])).is_empty());
+    }
+
+    #[test]
+    fn a_few_refused_lines_are_allowed_in_a_long_recording() {
+        assert_eq!(refusals_allowed(1), 0);
+        assert_eq!(refusals_allowed(30), 1);
+        assert_eq!(refusals_allowed(800), 16);
+    }
+
+    #[test]
+    fn lines_count_as_billed() {
+        assert_eq!(
+            billed_ms(&json!({"text": "Hi.", "usage": {"type": "duration", "seconds": 2}})),
+            Some(2_000)
+        );
+        assert_eq!(billed_ms(&json!({"text": "Hi."})), None);
+        let tokens = json!({"usage": {"type": "tokens", "input_tokens": 14}});
+        assert_eq!(billed_ms(&tokens), None);
     }
 
     #[test]

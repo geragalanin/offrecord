@@ -10,7 +10,7 @@
 //! way, so only Scribe v2 counts as labeling speakers here.
 //!
 //! Upstream providers give up after 60 s per request, so audio goes in
-//! parts of a few minutes (see [`Client::max_duration_ms`]); the pipeline
+//! parts of a few minutes ([`MAX_PART_MS`]); the pipeline
 //! sends them in parallel.
 
 use std::path::Path;
@@ -21,7 +21,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::json;
 
-use super::{SpeakerIds, SttError, SttRequest, SttResult, error_message, secs_to_ms};
+use super::{Capabilities, SpeakerIds, SttError, SttRequest, SttResult, error_message, secs_to_ms};
 use crate::transcript::{Segment, SpeakerWord, segments_from_words};
 
 /// Models that label speakers, each with the option its provider reads
@@ -31,6 +31,23 @@ const DIARIZING: &[(&str, &str)] = &[("elevenlabs/scribe-v2", "elevenlabs")];
 /// Longest audio per request. Providers answer in a fraction of real time,
 /// but OpenRouter stops waiting after 60 s.
 const MAX_PART_MS: u64 = 10 * 60_000;
+
+/// The provider of a speaker-labeling model, for its options.
+fn provider_slug(model: &str) -> Option<&'static str> {
+    DIARIZING
+        .iter()
+        .find(|(m, _)| *m == model)
+        .map(|(_, slug)| *slug)
+}
+
+pub fn capabilities(model: &str) -> Capabilities {
+    Capabilities {
+        diarization: provider_slug(model).is_some(),
+        timestamps: true,
+        max_upload_bytes: 24 * 1024 * 1024,
+        max_duration_ms: Some(MAX_PART_MS),
+    }
+}
 
 pub struct Client {
     http: reqwest::Client,
@@ -100,20 +117,8 @@ impl Client {
         }
     }
 
-    pub fn diarizes(&self) -> bool {
-        self.provider_slug().is_some()
-    }
-
-    /// The provider of a speaker-labeling model, for its options.
-    fn provider_slug(&self) -> Option<&'static str> {
-        DIARIZING
-            .iter()
-            .find(|(model, _)| *model == self.model)
-            .map(|(_, slug)| *slug)
-    }
-
-    pub fn max_duration_ms(&self) -> Option<u64> {
-        Some(MAX_PART_MS)
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     pub async fn transcribe(&self, audio: &Path, req: &SttRequest) -> Result<SttResult, SttError> {
@@ -128,7 +133,7 @@ impl Client {
             "input_audio": { "data": BASE64.encode(&bytes), "format": format },
             "response_format": "verbose_json",
         });
-        if let Some(slug) = self.provider_slug().filter(|_| req.diarize) {
+        if let Some(slug) = provider_slug(&self.model).filter(|_| req.diarize) {
             body["diarize"] = json!(true);
             body["provider"] = json!({ "options": { slug: { "diarize": true } } });
         }
@@ -312,6 +317,7 @@ mod tests {
         );
         let req = SttRequest {
             language: None,
+            expected: Vec::new(),
             diarize: true,
         };
         let r = client.transcribe(&audio, &req).await.unwrap();

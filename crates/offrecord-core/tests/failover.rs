@@ -73,10 +73,8 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     Mock::given(method("POST"))
         .and(path("/audio/transcriptions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "segments": [
-                {"speaker": "A", "start": 0.0, "end": 1.0, "text": "We ship on Friday."},
-                {"speaker": "B", "start": 1.2, "end": 1.9, "text": "I'll write the release notes."}
-            ]
+            "text": "We ship on Friday. I'll write the release notes.",
+            "languages": [{"code": "en"}]
         })))
         .expect(1)
         .mount(&openai)
@@ -111,7 +109,7 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     assert_eq!(stt_usage.provider, "openai");
     let audio_ms = stt_usage.audio_ms.unwrap();
     assert!((1_900..=2_200).contains(&audio_ms), "{audio_ms}");
-    let expected = 0.36 * audio_ms as f64 / 3_600_000.0;
+    let expected = 0.27 * audio_ms as f64 / 3_600_000.0;
     assert!((stt_usage.cost_usd.unwrap() - expected).abs() < 1e-9);
     let m = Meeting::load(&dir).unwrap();
     let info = m.transcription.unwrap();
@@ -321,7 +319,7 @@ async fn a_paid_transcription_counts_when_the_meeting_file_is_unreadable() {
         .respond_with(move |_: &wiremock::Request| {
             std::fs::write(&file, "{\"id\":").unwrap();
             ResponseTemplate::new(200).set_body_json(json!({
-                "segments": [{"speaker": "A", "start": 0.0, "end": 1.0, "text": "We ship on Friday."}]
+                "text": "We ship on Friday.", "languages": [{"code": "en"}]
             }))
         })
         .expect(1)

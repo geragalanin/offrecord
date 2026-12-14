@@ -42,7 +42,7 @@ import {
   type Theme,
 } from "../lib/api";
 import { keys, useNamingBacklog } from "../lib/data";
-import { formatAgo, formatDateTime, LANGUAGES } from "../lib/format";
+import { either, formatAgo, formatDateTime, LANGUAGES } from "../lib/format";
 import type { Router, SettingsSection } from "../lib/route";
 import { RELEASES_URL, type UpdateStatus, updatesApi, useUpdateStatus } from "../lib/updates";
 import { CallsSettings } from "./CallsSettings";
@@ -540,18 +540,20 @@ function providerOptions(info: AppInfo, kind: "stt" | "llm"): Option[] {
 function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void }) {
   const t = info.config.transcription;
   const chosen = info.providers.find((p) => p.id === t.provider);
-  const usesOpenAi = info.stt_chain.some((c) => c.provider === "openai");
+  const first = info.stt_chain[0];
+  const able = info.providers.filter((p) => p.labels_speakers && p.id !== first?.provider);
+  const ready = able.filter((p) => p.has_key);
   return (
     <Section
       title="Transcription"
-      description="Speech to text with speaker separation. Audio is sent only to the providers below, in this order, with your keys."
+      description="Speech to text. Audio is sent only to the providers below, in this order, with your keys."
     >
       <div className="mb-4">
         <Chain items={info.stt_chain} error={info.stt_error} />
       </div>
       <Field
         label="Provider"
-        hint="Auto picks xAI, then OpenAI, then OpenRouter, from the keys you added. For long calls with several speakers OpenRouter is the fastest; OpenAI takes about a third of the call's length."
+        hint="Auto picks xAI, then OpenAI, then OpenRouter, from the keys you added. xAI and OpenRouter tell voices apart, OpenAI doesn't."
       >
         <Select
           ariaLabel="Transcription provider"
@@ -593,10 +595,15 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
           label="Fallback"
         />
       </Field>
-      {usesOpenAi ? (
+      {first && !first.labels_speakers ? (
         <Notice className="mt-4">
-          OpenAI plans to shut down its speaker-labeling transcription model on February 26, 2027.
-          Offrecord will switch to OpenAI's newer models before then.
+          {first.name} writes down what is said but doesn't tell voices apart. Offrecord finds your
+          own lines by the microphone; with several people on the call everyone else is “Others”,
+          and imported files get times but no speakers. For separate speakers,{" "}
+          {ready.length
+            ? `choose ${either(ready.map((p) => p.name))} above`
+            : `add a key for ${either(able.map((p) => p.name))}`}
+          .
         </Notice>
       ) : null}
     </Section>

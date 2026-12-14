@@ -76,8 +76,8 @@ Prefer to build it yourself? No certificate is needed: see
 - **Bot-free.** A Chrome extension records the call tab, and on macOS the app
   itself offers to record calls in the Microsoft Teams, Zoom, Webex and Slack
   apps: no bot joins your call.
-- **Speaker-aware.** Diarization plus your own microphone track and the call
-  page's participant names tell who said what.
+- **Speaker-aware.** Diarization (xAI, OpenRouter) plus your own microphone
+  track and the call page's participant names tell who said what.
 - **Know what you spend.** Every request records its cost, so you can see
   spending per service, per meeting and per period, and set a monthly budget.
 - **Out of the way.** Offrecord lives in the menu bar (the tray on Windows and

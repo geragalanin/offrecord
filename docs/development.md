@@ -79,6 +79,9 @@ naming in progress or failed, and `?names=stale` notes older than the
 names. Design review: onboarding has names waiting for review (**Names to
 review** in the sidebar opens it, with drawn frames, and **Apply** works).
 Settings → General lists seven older video meetings to name.
+`?stt=openai` is an app with only an OpenAI key, whose model doesn't tell
+voices apart: today's Microsoft Teams call has "Others", the imported Customer
+call no speakers. `?stt=openai-first` has another key too.
 
 ## Testing desktop call recording (macOS 14.2+)
 

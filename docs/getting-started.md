@@ -82,10 +82,16 @@ both:
 | Key | Transcription | Notes |
 | --- | --- | --- |
 | xAI | yes (with speaker separation) | yes (Grok) |
-| OpenAI | yes (with speaker separation) | yes (GPT) |
+| OpenAI | yes (you and everyone else, see below) | yes (GPT) |
 | Anthropic | no | yes (Claude) |
 | OpenRouter | yes (ElevenLabs Scribe v2, with speaker separation) | yes |
 | Gemini | no | yes |
+
+OpenAI's transcription returns only text, so Offrecord finds who talks from
+the recording: your lines are yours, and in a call with one other person the
+rest are theirs (named when the call page or the video shows the name). With
+several people on the call they are all "Others", and imported files get times
+but no speakers. For separate speakers add an xAI or OpenRouter key.
 
 With several keys, **Auto** uses the best provider for each step and falls
 back to the next one if a provider fails (for example, out of balance).

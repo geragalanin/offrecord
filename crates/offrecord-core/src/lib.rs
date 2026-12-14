@@ -26,6 +26,7 @@ pub mod protocol;
 pub mod providers;
 pub mod secrets;
 pub mod speakers;
+pub mod speech;
 pub mod staging;
 pub mod stitch;
 pub mod storage;

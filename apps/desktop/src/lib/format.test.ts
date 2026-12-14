@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAgo } from "./format";
+import { either, formatAgo } from "./format";
 
 const now = Date.UTC(2026, 11, 10, 18, 0);
 const ago = (minutes: number) => formatAgo(now - minutes * 60_000, now);
@@ -21,5 +21,14 @@ describe("formatAgo", () => {
 
   it("treats a time ahead of the clock as now", () => {
     expect(ago(-5)).toBe("just now");
+  });
+});
+
+describe("either", () => {
+  it("joins names into a choice", () => {
+    expect(either([])).toBe("");
+    expect(either(["xAI"])).toBe("xAI");
+    expect(either(["xAI", "OpenRouter"])).toBe("xAI or OpenRouter");
+    expect(either(["xAI", "OpenRouter", "Deepgram"])).toBe("xAI, OpenRouter or Deepgram");
   });
 });

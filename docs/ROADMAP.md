@@ -8,8 +8,9 @@
 - Native messaging host with crash-safe chunked writes.
 - Library folder chosen by the user (changeable in Settings); recorded and
   imported meetings side by side; import of any audio/video file.
-- Transcription with speaker separation: xAI, OpenAI and OpenRouter (ElevenLabs
-  Scribe v2); long recordings in parallel parts.
+- Transcription with speaker separation: xAI and OpenRouter (ElevenLabs
+  Scribe v2), long recordings in parallel parts; OpenAI, which returns only
+  text, line by line: the user and everyone else.
 - AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama,
   LM Studio. Auto picks the best provider for each step and falls back when
   one fails.
@@ -54,16 +55,15 @@
 - Linux on ARM (aarch64) and Windows on ARM builds.
 - Build releases and run CI on Apple-silicon runners again (`macos-latest`)
   before GitHub retires its Intel macOS images in fall 2027.
-- OpenAI without the deprecated diarization model (before 2027-02-26):
-  transcribe our own voice-activity segments of the microphone and meeting
-  tracks with `gpt-transcribe`, which returns text without timestamps.
 - Chat with a single meeting.
 - Optional notice to participants in the call chat.
 - Chrome Web Store listing.
 - Auto-record rules.
 - Inbox folder with automatic import.
 - Command palette (⌘K).
-- Local transcription (Parakeet v3 / whisper.cpp + local diarization).
+- Local transcription (Parakeet v3 / whisper.cpp + local diarization). The
+  diarization alone would also tell the others apart in group calls that
+  OpenAI transcribes, which returns no speakers.
 - More speech-to-text providers with their own keys: ElevenLabs (Scribe
   already works through OpenRouter), Deepgram, AssemblyAI, Soniox, Gladia,
   Mistral.
@@ -76,9 +76,7 @@
   the provider's own label from stitching); show the frame a name was read
   from; check the reading on real Meet, Teams and Zoom layouts with each
   provider, screen sharing included.
-- Long recordings: send OpenAI short samples of each voice from the first part
-  (known speaker references), so speakers stay linked even when silent where
-  two parts meet; keep each part's offset with the raw responses.
+- Long recordings: keep each part's offset with the raw responses.
 - Finalize long recordings faster: one ffmpeg pass for all outputs instead of
   one per file.
 

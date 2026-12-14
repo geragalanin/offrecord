@@ -210,6 +210,78 @@ async fn speakers_are_named_and_joined_from_the_video() {
     assert_eq!(m.speakers["s3"].name, "Speaker 3");
 }
 
+/// A transcript by a model that doesn't tell voices apart: the user and
+/// everyone else, taking turns.
+fn split_transcript(dir: &Path) {
+    let turns = [
+        (0, 6, "me"),
+        (8, 14, "remote"),
+        (16, 22, "me"),
+        (24, 30, "remote"),
+        (32, 38, "remote"),
+        (40, 46, "me"),
+        (48, 58, "remote"),
+    ];
+    let mut t = Transcript::load(dir).unwrap();
+    t.segments = turns.map(|(a, b, who)| seg(a, b, who, "Words.")).into();
+    t.save(dir).unwrap();
+    let mut m = Meeting::load(dir).unwrap();
+    let person = offrecord_core::meeting::Speaker::new;
+    m.speakers = [
+        ("me".to_string(), person("Me", true)),
+        ("remote".to_string(), person("Others", false)),
+    ]
+    .into();
+    m.save(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_other_side_is_named_when_the_video_shows_one_person() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    // Frames in time order: the user, them, the user, them, them, the
+    // user, them. The user's own tile says "Georgy G.".
+    let frames = |third: &str| {
+        let own = json!({"speaker": "Georgy G.", "is_self": false, "names": ["Anna", "Georgy G."]});
+        let anna = json!({"speaker": "Anna", "is_self": false, "names": ["Anna", "Georgy G."]});
+        let third = json!({"speaker": third, "is_self": false, "names": [third, "Georgy G."]});
+        let all = [&own, &anna, &own, &third, &anna, &own, &anna];
+        let numbered = all.iter().enumerate().map(|(i, f)| {
+            let mut f = (*f).clone();
+            f["frame"] = json!(i + 1);
+            f
+        });
+        answer(numbered.collect())
+    };
+    for (third, name) in [("Anna", "Anna"), ("Boris", "Others")] {
+        let openai = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(frames(third))
+            .expect(1)
+            .mount(&openai)
+            .await;
+        let mut cfg = Config::default();
+        cfg.summary.provider = Some("openai".into());
+        cfg.summary.fallback = false;
+        cfg.endpoints.insert("openai".into(), openai.uri());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("m");
+        video_meeting(&ff, &dir);
+        split_transcript(&dir);
+        let (result, _) = name_speakers(&dir, &cfg, &ff, &Mode::Apply).await;
+        assert_eq!(result.unwrap().frames, 7);
+        let m = Meeting::load(&dir).unwrap();
+        assert_eq!(m.speakers["remote"].name, name);
+        // Frames never rename the user.
+        assert_eq!(m.speakers["me"].name, "Me");
+        assert!(m.speakers["me"].is_me);
+    }
+}
+
 #[tokio::test]
 async fn a_meeting_without_video_is_refused() {
     let Ok(ff) = Ffmpeg::locate() else {
@@ -234,8 +306,8 @@ async fn transcribing_again_forgets_what_the_video_said() {
         return;
     };
     secrets::init_mock();
-    secrets::set_api_key("openai", "k").unwrap();
-    let openai = MockServer::start().await;
+    secrets::set_api_key("openrouter", "k").unwrap();
+    let openrouter = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/audio/transcriptions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -246,12 +318,12 @@ async fn transcribing_again_forgets_what_the_video_said() {
             ]
         })))
         .expect(1)
-        .mount(&openai)
+        .mount(&openrouter)
         .await;
     let mut cfg = Config::default();
-    cfg.transcription.provider = Some("openai".into());
+    cfg.transcription.provider = Some("openrouter".into());
     cfg.transcription.fallback = false;
-    cfg.endpoints.insert("openai".into(), openai.uri());
+    cfg.endpoints.insert("openrouter".into(), openrouter.uri());
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
@@ -385,10 +457,10 @@ async fn a_new_transcript_starts_speakers_over_and_typed_names_follow_their_voic
         return;
     };
     secrets::init_mock();
-    secrets::set_api_key("openai", "k").unwrap();
+    secrets::set_api_key("openrouter", "k").unwrap();
     // The new transcript numbers speakers its own way: someone else says
     // "Hi" first, so the voice that was s1 is s2 now, and Bob's is s3.
-    let openai = MockServer::start().await;
+    let openrouter = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/audio/transcriptions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -400,12 +472,12 @@ async fn a_new_transcript_starts_speakers_over_and_typed_names_follow_their_voic
             ]
         })))
         .expect(1)
-        .mount(&openai)
+        .mount(&openrouter)
         .await;
     let mut cfg = Config::default();
-    cfg.transcription.provider = Some("openai".into());
+    cfg.transcription.provider = Some("openrouter".into());
     cfg.transcription.fallback = false;
-    cfg.endpoints.insert("openai".into(), openai.uri());
+    cfg.endpoints.insert("openrouter".into(), openrouter.uri());
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");

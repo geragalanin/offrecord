@@ -54,6 +54,7 @@ import {
 import { useMeeting, useMeetings, useReviewFrames } from "../lib/data";
 import { followDelta, isVisible } from "../lib/follow";
 import {
+  either,
   formatBytes,
   formatClock,
   formatDate,
@@ -171,6 +172,12 @@ function KeepAudioOnlyDialog({
 
 // ---------- speakers ----------
 
+/** The row of lines the transcript gives to nobody. */
+const NOBODY = "unknown";
+
+/** Lines without a speaker that the user gave no name either. */
+const isNobody = (row: SpeakerRow | undefined) => row?.id === NOBODY && row.name === "Unknown";
+
 interface SpeakerRow {
   id: string;
   name: string;
@@ -188,12 +195,12 @@ function useSpeakers(detail: MeetingDetail): SpeakerRow[] {
     const segs = detail.transcript?.segments ?? [];
     const rows = new Map<string, SpeakerRow>();
     for (const s of segs) {
-      const id = s.speaker ?? "unknown";
+      const id = s.speaker ?? NOBODY;
       let row = rows.get(id);
       if (!row) {
         row = {
           id,
-          name: detail.meeting.speakers?.[id]?.name ?? (id === "unknown" ? "Unknown" : id),
+          name: detail.meeting.speakers?.[id]?.name ?? (id === NOBODY ? "Unknown" : id),
           namedBy: detail.meeting.speakers?.[id]?.named_by,
           color: speakerColor(rows.size),
           talkMs: 0,
@@ -302,6 +309,64 @@ function SpeakerTimeline({
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * Why the others share one name, or nobody has any: the model that made the
+ * transcript doesn't tell voices apart. Says which providers do.
+ */
+function MixedVoices({
+  detail,
+  info,
+  speakers,
+  onSettings,
+}: {
+  detail: MeetingDetail;
+  info: AppInfo;
+  speakers: SpeakerRow[];
+  onSettings: (section: "keys" | "transcription") => void;
+}) {
+  if (detail.labels_speakers !== false) return null;
+  const nobody = speakers.every(isNobody);
+  // A name the video or the user gave them settles it.
+  const others = speakers.some((s) => s.id === "remote" && s.name === "Others");
+  // The video may still show that they are one person.
+  const reading = detail.naming_queued || detail.meeting.stages.speakers?.status === "running";
+  if (!(nobody || others) || reading) return null;
+  const made = detail.transcript?.provider;
+  const provider = info.providers.find((p) => p.id === made)?.name;
+  const able = info.providers.filter((p) => p.labels_speakers && p.id !== made);
+  const ready = able.filter((p) => p.has_key);
+  // Settings may have changed since, or the first provider failed that time.
+  const next = info.stt_chain[0];
+  const link = (section: "keys" | "transcription", label: string) => (
+    <button
+      type="button"
+      onClick={() => onSettings(section)}
+      className="underline underline-offset-2 hover:text-fg"
+    >
+      {label}
+    </button>
+  );
+  return (
+    <Notice className={nobody ? undefined : "mt-3"}>
+      {provider ?? "This model"} doesn't tell voices apart, so{" "}
+      {nobody ? "this transcript has no speakers" : "everyone but you is “Others”"}.{" "}
+      {next?.labels_speakers ? (
+        `For separate speakers, transcribe again with ${next.name}.`
+      ) : ready.length ? (
+        <>
+          For separate speakers, choose {either(ready.map((p) => p.name))} in{" "}
+          {link("transcription", "Settings → Transcription")} and transcribe again.
+        </>
+      ) : able.length ? (
+        <>
+          For separate speakers, add a key for {either(able.map((p) => p.name))} in{" "}
+          {link("keys", "Settings → API keys")} and transcribe again.
+        </>
+      ) : null}
+    </Notice>
   );
 }
 
@@ -486,7 +551,7 @@ function NamesReviewDialog({
     }
     return rowOf(id)?.name ?? id;
   };
-  const listed = rows.filter((r) => r.id !== "unknown");
+  const listed = rows.filter((r) => r.id !== NOBODY);
   const after = listed.filter((r) => {
     const c = changeFor(review, r.id);
     return !(c?.kind === "merge" && isOn(c));
@@ -815,7 +880,7 @@ function MergeSpeaker({
   useEffect(() => {
     if (row) setInto(null);
   }, [row]);
-  const others = speakers.filter((s) => s.id !== row?.id && s.id !== "unknown");
+  const others = speakers.filter((s) => s.id !== row?.id && s.id !== NOBODY);
   const target = others.find((s) => s.id === into) ?? null;
   const merge = async () => {
     if (!target) return;
@@ -1087,9 +1152,10 @@ function TranscriptPanel({
     const q = filter.trim().toLowerCase();
     for (const s of transcript?.segments ?? []) {
       if (q && !s.text.toLowerCase().includes(q)) continue;
-      const speaker = s.speaker ?? "unknown";
+      const speaker = s.speaker ?? NOBODY;
       const last = out[out.length - 1];
-      if (last && last.speaker === speaker && !q) last.segments.push(s);
+      // Lines of nobody in particular stay apart, each with its time.
+      if (last && last.speaker === speaker && speaker !== NOBODY && !q) last.segments.push(s);
       else out.push({ speaker, segments: [s] });
     }
     return out;
@@ -1333,6 +1399,43 @@ function TranscriptPanel({
         {blocks.map((b) => {
           const sp = speakerOf(b.speaker);
           const first = b.segments[0] as Segment;
+          const time = (
+            <button
+              type="button"
+              onClick={() => onSeek(first.start_ms)}
+              className="tabular text-[12px] text-fg-subtle hover:text-fg"
+            >
+              {formatTimestamp(first.start_ms)}
+            </button>
+          );
+          const text = (
+            <p className="text-[14px] leading-relaxed">
+              {b.segments.map((s) => {
+                const active = s.start_ms === activeStart;
+                return (
+                  // biome-ignore lint/a11y/noStaticElementInteractions: double-click to seek is a shortcut; the timestamp button is the accessible control
+                  <span
+                    key={s.start_ms}
+                    ref={active ? activeRef : undefined}
+                    data-start={s.start_ms}
+                    onDoubleClick={() => onSeek(s.start_ms)}
+                    className={clsx("rounded-sm transition-colors", active ? "bg-muted" : "")}
+                  >
+                    {s.text}{" "}
+                  </span>
+                );
+              })}
+            </p>
+          );
+          // The transcript doesn't say who spoke: the time and the words.
+          if (isNobody(sp)) {
+            return (
+              <div key={`${b.speaker}-${first.start_ms}`} className="flex gap-3">
+                <div className="w-12 shrink-0 text-right leading-[23px]">{time}</div>
+                <div className="min-w-0 flex-1">{text}</div>
+              </div>
+            );
+          }
           return (
             <div key={`${b.speaker}-${first.start_ms}`} className="flex gap-3">
               <div
@@ -1344,31 +1447,9 @@ function TranscriptPanel({
               <div className="min-w-0 flex-1">
                 <div className="mb-0.5 flex items-center gap-2 text-[13px]">
                   <span className="font-medium">{sp?.name ?? b.speaker}</span>
-                  <button
-                    type="button"
-                    onClick={() => onSeek(first.start_ms)}
-                    className="tabular text-[12px] text-fg-subtle hover:text-fg"
-                  >
-                    {formatTimestamp(first.start_ms)}
-                  </button>
+                  {time}
                 </div>
-                <p className="text-[14px] leading-relaxed">
-                  {b.segments.map((s) => {
-                    const active = s.start_ms === activeStart;
-                    return (
-                      // biome-ignore lint/a11y/noStaticElementInteractions: double-click to seek is a shortcut; the timestamp button is the accessible control
-                      <span
-                        key={s.start_ms}
-                        ref={active ? activeRef : undefined}
-                        data-start={s.start_ms}
-                        onDoubleClick={() => onSeek(s.start_ms)}
-                        className={clsx("rounded-sm transition-colors", active ? "bg-muted" : "")}
-                      >
-                        {s.text}{" "}
-                      </span>
-                    );
-                  })}
-                </p>
+                {text}
               </div>
             </div>
           );
@@ -1461,6 +1542,7 @@ export function MeetingView({
   const speakers = useSpeakers(
     detail ?? ({ transcript: null, meeting: { speakers: {} } } as unknown as MeetingDetail),
   );
+  const named = speakers.some((s) => !isNobody(s));
   const spans = useSpans(speakers);
 
   const seek = useCallback<Seek>((ms) => {
@@ -1666,11 +1748,13 @@ export function MeetingView({
                 />
               }
             >
-              {speakers.length ? (
+              {named || (speakers.length && detail.labels_speakers === false) ? (
                 <section>
                   <div className="mb-3 flex items-center justify-between gap-3">
                     <h3 className="text-[13px] font-semibold text-fg-muted">Speakers</h3>
-                    <NameFromVideo detail={detail} info={info} onError={setActionError} />
+                    {named ? (
+                      <NameFromVideo detail={detail} info={info} onError={setActionError} />
+                    ) : null}
                   </div>
                   {meeting.stages.speakers?.status === "failed" ? (
                     <Notice tone="danger" className="mb-3">
@@ -1683,17 +1767,25 @@ export function MeetingView({
                       onReview={() => setReviewing(true)}
                     />
                   ) : null}
-                  <SpeakerTimeline
+                  {named ? (
+                    <SpeakerTimeline
+                      speakers={speakers}
+                      durationMs={meeting.duration_ms ?? 0}
+                      onSeek={seek}
+                      onRename={setRenaming}
+                      onMerge={setMerging}
+                      onSeparate={(from) =>
+                        void api
+                          .separateSpeakers(meeting.id, from)
+                          .catch((e) => setActionError(errorText(e)))
+                      }
+                    />
+                  ) : null}
+                  <MixedVoices
+                    detail={detail}
+                    info={info}
                     speakers={speakers}
-                    durationMs={meeting.duration_ms ?? 0}
-                    onSeek={seek}
-                    onRename={setRenaming}
-                    onMerge={setMerging}
-                    onSeparate={(from) =>
-                      void api
-                        .separateSpeakers(meeting.id, from)
-                        .catch((e) => setActionError(errorText(e)))
-                    }
+                    onSettings={(section) => router.go({ view: "settings", section })}
                   />
                   {meeting.naming ? (
                     <div className="mt-3">

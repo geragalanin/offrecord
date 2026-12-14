@@ -156,6 +156,7 @@ const info: AppInfo = {
       stt_models: ["grok-voice-transcribe-2.0"],
       llm_models: ["grok-4.7"],
       stt_usd_per_hour: 0.1,
+      labels_speakers: true,
     },
     {
       id: "openai",
@@ -163,9 +164,10 @@ const info: AppInfo = {
       has_key: true,
       needs_key: true,
       key_url: "",
-      stt_models: ["gpt-4o-transcribe-diarize", "whisper-1"],
+      stt_models: ["gpt-transcribe"],
       llm_models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"],
-      stt_usd_per_hour: 0.36,
+      stt_usd_per_hour: 0.27,
+      labels_speakers: false,
     },
     {
       id: "anthropic",
@@ -176,6 +178,7 @@ const info: AppInfo = {
       stt_models: [],
       llm_models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
     {
       id: "gemini",
@@ -186,6 +189,7 @@ const info: AppInfo = {
       stt_models: [],
       llm_models: ["gemini-3.8-flash"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
     {
       id: "openrouter",
@@ -193,9 +197,10 @@ const info: AppInfo = {
       has_key: false,
       needs_key: true,
       key_url: "",
-      stt_models: [],
+      stt_models: ["elevenlabs/scribe-v2"],
       llm_models: ["openrouter/auto"],
-      stt_usd_per_hour: null,
+      stt_usd_per_hour: 0.22,
+      labels_speakers: true,
     },
     {
       id: "ollama",
@@ -206,17 +211,28 @@ const info: AppInfo = {
       stt_models: [],
       llm_models: ["llama3.3"],
       stt_usd_per_hour: null,
+      labels_speakers: false,
     },
   ],
   stt_chain: [
-    { provider: "xai", name: "xAI (Grok)", model: "grok-voice-transcribe-2.0" },
-    { provider: "openai", name: "OpenAI", model: "gpt-4o-transcribe-diarize" },
+    {
+      provider: "xai",
+      name: "xAI (Grok)",
+      model: "grok-voice-transcribe-2.0",
+      labels_speakers: true,
+    },
+    { provider: "openai", name: "OpenAI", model: "gpt-transcribe", labels_speakers: false },
   ],
   stt_error: null,
   llm_chain: [
-    { provider: "anthropic", name: "Anthropic (Claude)", model: "claude-opus-5-5" },
-    { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol" },
-    { provider: "xai", name: "xAI (Grok)", model: "grok-4.7" },
+    {
+      provider: "anthropic",
+      name: "Anthropic (Claude)",
+      model: "claude-opus-5-5",
+      labels_speakers: false,
+    },
+    { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol", labels_speakers: false },
+    { provider: "xai", name: "xAI (Grok)", model: "grok-4.7", labels_speakers: false },
   ],
   llm_error: null,
   templates: [
@@ -442,7 +458,49 @@ const detail: MeetingDetail = {
   naming_queued: false,
   estimated_cost_usd: 0.08,
   stt_provider: "xAI (Grok)",
+  labels_speakers: true,
 };
+
+/**
+ * Transcripts by a model that doesn't tell voices apart, with `?stt=openai`
+ * (an OpenAI key only) or `?stt=openai-first` (chosen although another key
+ * is there): "Microsoft Teams call" has the user and everyone else,
+ * "Customer call — Acme", an import, has no speakers.
+ */
+const stt = new URLSearchParams(location.search).get("stt");
+if (stt) {
+  const openai = info.stt_chain.filter((c) => c.provider === "openai");
+  const others = info.stt_chain.filter((c) => c.provider !== "openai");
+  info.stt_chain = stt === "openai" ? openai : [...openai, ...others];
+  if (stt === "openai") {
+    for (const p of info.providers) p.has_key = p.id === "openai" || !p.needs_key;
+  } else {
+    info.config.transcription.provider = "openai";
+  }
+  const acme = cards.find((c) => c.id === "m3");
+  if (acme) acme.transcribe = "done";
+}
+
+/** A meeting as such a model leaves it. */
+function withoutVoices(d: MeetingDetail, tracks: boolean): MeetingDetail {
+  const out = structuredClone(d);
+  out.labels_speakers = false;
+  out.meeting.merges = undefined;
+  out.meeting.naming = undefined;
+  out.meeting.transcription = { provider: "openai", model: "gpt-transcribe", at: iso(H) };
+  out.meeting.speakers = tracks
+    ? { me: { name: "Georgy", is_me: true }, remote: { name: "Others" } }
+    : {};
+  if (out.transcript) {
+    out.transcript.provider = "openai";
+    out.transcript.model = "gpt-transcribe";
+  }
+  for (const s of out.transcript?.segments ?? []) {
+    s.speaker = tracks ? (s.speaker === "s1" ? "me" : "remote") : undefined;
+    s.original_speaker = undefined;
+  }
+  return out;
+}
 
 /** A call frame for the review: four tiles, one marked as talking. */
 function fakeFrame(names: string[], talking: number): string {
@@ -892,10 +950,12 @@ export function install() {
             ...reviewed,
             meeting: { ...reviewed.meeting, tags: card.tags },
           });
+        const base =
+          stt && (a.id === "m6" || a.id === "m3") ? withoutVoices(detail, a.id === "m6") : detail;
         return {
-          ...detail,
+          ...base,
           meeting: {
-            ...detail.meeting,
+            ...base.meeting,
             id: card.id,
             title: card.title,
             source: card.source,
@@ -921,7 +981,7 @@ export function install() {
             card.media_kind === "audio" ? { total_bytes: 21_400_000, video_bytes: 0 } : detail.size,
           media_path:
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
-          transcript: card.transcribe === "done" ? detail.transcript : null,
+          transcript: card.transcribe === "done" ? base.transcript : null,
           summary_markdown: card.summarize === "done" ? detail.summary_markdown : null,
         };
       }

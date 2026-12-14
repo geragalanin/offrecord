@@ -44,12 +44,16 @@ export interface ProviderView {
   stt_models: string[];
   llm_models: string[];
   stt_usd_per_hour: number | null;
+  /** Its transcription model tells voices apart. */
+  labels_speakers: boolean;
 }
 
 export interface ChainItem {
   provider: string;
   name: string;
   model: string;
+  /** The model tells voices apart (transcription only). */
+  labels_speakers: boolean;
 }
 
 export interface Template {
@@ -340,6 +344,8 @@ export interface MeetingDetail {
   naming_queued: boolean;
   estimated_cost_usd: number | null;
   stt_provider: string | null;
+  /** The model that made the transcript tells voices apart. */
+  labels_speakers: boolean | null;
 }
 
 export interface SearchHit {

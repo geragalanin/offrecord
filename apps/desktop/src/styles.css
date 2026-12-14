@@ -120,6 +120,10 @@ body {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+/* For WebKit without `scrollbar-width` (before Safari 18.2). */
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
 
 /* Draggable window area under the macOS overlay title bar. */
 .drag-region {

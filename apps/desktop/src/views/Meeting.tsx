@@ -19,6 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
+import { PlayerColumn } from "../components/PlayerColumn";
 import { MeetingTags } from "../components/Tags";
 import {
   Badge,
@@ -213,7 +214,7 @@ function SpeakerTimeline({
   return (
     <div className="flex flex-col gap-3">
       {speakers.map((s) => (
-        <div key={s.id} className="group/row">
+        <div key={s.id} data-speaker className="group/row">
           <div className="mb-1.5 flex items-center gap-2 text-[13px]">
             <span className="h-2 w-2 rounded-full" style={{ background: s.color }} />
             <button
@@ -1148,13 +1149,16 @@ export function MeetingView({
           {actionInfo ? <Notice className="mb-4 shrink-0">{actionInfo}</Notice> : null}
 
           <div className="grid gap-8 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:grid-rows-[minmax(0,1fr)]">
-            <div className="flex min-w-0 flex-col gap-6 lg:overflow-y-auto lg:pb-6">
-              <MediaPlayer
-                detail={detail}
-                mediaRef={mediaRef}
-                onTime={setCurrentMs}
-                spans={spans}
-              />
+            <PlayerColumn
+              player={
+                <MediaPlayer
+                  detail={detail}
+                  mediaRef={mediaRef}
+                  onTime={setCurrentMs}
+                  spans={spans}
+                />
+              }
+            >
               {speakers.length ? (
                 <section>
                   <h3 className="mb-3 text-[13px] font-semibold text-fg-muted">Speakers</h3>
@@ -1167,7 +1171,7 @@ export function MeetingView({
                   />
                 </section>
               ) : null}
-            </div>
+            </PlayerColumn>
             <div className="flex min-w-0 flex-col">
               <div className="mb-4 shrink-0">
                 <PillTabs

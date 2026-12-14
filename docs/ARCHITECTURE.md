@@ -504,6 +504,16 @@ stays as it is. MKV, AVI and WMA don't play there, so the import converts them.
 When a file still doesn't play, the player says so and offers **Show files**
 instead of staying black.
 
+### Speakers under the player
+
+The player keeps its size however many speakers are listed below it. In a
+wide window it stays at the top of its column and the speakers scroll under
+it, so the video is in sight while the user clicks through who spoke when.
+This column has no scroll bar, which would run along the video; a button at
+the bottom ("2 more") tells how many speakers are further down and scrolls to
+them. In a short window the video first slides up until the speakers have
+200 px, with its controls still in sight (`PlayerColumn.tsx`).
+
 ### Following playback in the transcript
 
 In a wide window the meeting page has two columns that scroll on their own,

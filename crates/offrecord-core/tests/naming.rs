@@ -378,3 +378,63 @@ async fn an_existing_meeting_gets_a_review_and_only_what_the_user_picks_changes(
     assert_eq!(m.participants.len(), 2);
     assert_eq!(apply_review(&mut m, &mut t, &choice), None, "applied once");
 }
+
+#[tokio::test]
+async fn a_new_transcript_starts_speakers_over_and_typed_names_follow_their_voices() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    // The new transcript numbers speakers its own way: someone else says
+    // "Hi" first, so the voice that was s1 is s2 now, and Bob's is s3.
+    let openai = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/audio/transcriptions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "segments": [
+                {"speaker": "C", "start": 0.0, "end": 1.0, "text": "Hi."},
+                {"speaker": "A", "start": 1.0, "end": 20.0, "text": "Let's start with the budget."},
+                {"speaker": "B", "start": 22.0, "end": 35.0, "text": "The numbers are in the deck."},
+                {"speaker": "C", "start": 40.0, "end": 55.0, "text": "Then we ship on Friday."}
+            ]
+        })))
+        .expect(1)
+        .mount(&openai)
+        .await;
+    let mut cfg = Config::default();
+    cfg.transcription.provider = Some("openai".into());
+    cfg.transcription.fallback = false;
+    cfg.endpoints.insert("openai".into(), openai.uri());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    video_meeting(&ff, &dir);
+    let mut m = Meeting::load(&dir).unwrap();
+    m.participants = vec![offrecord_core::meeting::Participant {
+        name: "Georgy".into(),
+        id: None,
+        is_self: true,
+    }];
+    // s1 was the user (found by the microphone), s2 Bob, typed by the user.
+    m.speakers.insert(
+        "s1".into(),
+        offrecord_core::meeting::Speaker::new("Georgy", true),
+    );
+    let mut bob = offrecord_core::meeting::Speaker::new("Bob", false);
+    bob.named_by = Some(ChosenBy::User);
+    m.speakers.insert("s2".into(), bob);
+    m.save(&dir).unwrap();
+
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    let m = Meeting::load(&dir).unwrap();
+    // Bob's name went with his voice (22-35 s), now s3.
+    assert_eq!(m.speakers["s3"].name, "Bob");
+    assert_eq!(m.speakers["s3"].named_by, Some(ChosenBy::User));
+    // Nothing else carries over by number: without tracks nobody is "me",
+    // and s1 and s2 get the new transcript's own automatic names.
+    assert!(m.speakers.values().all(|s| !s.is_me), "{:?}", m.speakers);
+    assert_eq!(m.speakers["s1"].name, "Speaker 1");
+    assert_eq!(m.speakers["s2"].name, "Speaker 2");
+    assert_eq!(m.speakers.len(), 3);
+}

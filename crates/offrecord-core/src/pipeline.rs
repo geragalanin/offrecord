@@ -12,14 +12,14 @@ use crate::audio::{self, PartRange, UploadLimits, UploadPart};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
-use crate::meeting::{ChosenBy, FailedAttempt, Meeting, ProviderInfo, Stage, StageStatus};
+use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, Stage, StageStatus};
 use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
-use crate::secrets;
 use crate::stitch::{PartTranscript, stitch};
 use crate::stt::{SttError, SttRequest, SttResult, Transcriber};
 use crate::transcript::{self, Segment, Transcript};
 use crate::usage::{UsageKind, UsageRecord};
+use crate::{secrets, speakers};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PipelineError {
@@ -433,15 +433,34 @@ async fn run_transcription(
         model: resolved.model.clone(),
         segments,
     };
+    // Read before it is replaced: the names the user typed follow its voices.
+    let previous = Transcript::load(dir).ok();
     transcript.save(dir)?;
 
     // Re-read so concurrent title/speaker edits from the UI are not lost.
     let mut latest = Meeting::load(dir)?;
-    // Names read from the video and merges were about the old transcript's
-    // voices; names the user typed stay with their ids.
-    latest
-        .speakers
-        .retain(|_, s| s.named_by != Some(ChosenBy::Video));
+    // The new transcript numbers speakers its own way, so speakers start over
+    // from attribution (automatic names, who is "me"); names read from the
+    // video and merges were about the old voices. Names the user typed go to
+    // whoever talks at the same moments now.
+    let carried = previous
+        .map(|p| {
+            speakers::carry_typed_names(
+                &p.segments,
+                &latest.speakers,
+                &latest.participants,
+                &transcript.segments,
+            )
+        })
+        .unwrap_or_default();
+    let mut fresh = speakers;
+    for (id, typed) in carried {
+        if let Some(s) = fresh.get_mut(&id) {
+            s.name = typed.name;
+            s.named_by = typed.named_by;
+        }
+    }
+    latest.speakers = fresh;
     latest.merges.clear();
     latest.kept_apart.clear();
     if latest.names_review.take().is_some() {
@@ -449,9 +468,6 @@ async fn run_transcription(
     }
     latest.stages.speakers = Stage::default();
     latest.naming = None;
-    for (id, speaker) in speakers {
-        latest.speakers.entry(id).or_insert(speaker);
-    }
     if latest.participants.is_empty() {
         latest.participants = participants;
     }

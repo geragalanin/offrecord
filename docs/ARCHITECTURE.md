@@ -412,10 +412,19 @@ can't be separated. A separated pair is remembered (`kept_apart`), so
 reading names from the video again doesn't merge it back; merging the two
 by hand forgets it.
 
-Transcribing again replaces the transcript and clears the merges. Names the
-user typed for s1, s2… stay and go to whoever gets those ids in the new one
-(`Speaker::named_by: user`); names read from the video are dropped, since
-they were about the old transcript's voices.
+Transcribing again replaces the transcript, whose diarization numbers
+speakers its own way, so speakers start over instead of keeping what was
+said about s1, s2…: attribution names them afresh (who is "you" comes from
+the microphone again), and the merges, kept-apart pairs, names read from
+the video and a waiting review are dropped. Names the user typed follow
+their voices (`speakers::carry_typed_names`): each goes to the new speaker
+who talks at the same moments its old speaker did, when that is at least
+half of the new speaker's talk time, each name once. Keeping them by id, as
+before, could put "Anna" on someone else after a provider or the parts
+changed, and the video, which never overrides a typed name, could not fix
+it. With **Name speakers from the video** on, names are then read again and
+go in at once, as for a new recording (the typed ones stay), and the notes
+follow when automatic notes are on.
 
 ### Naming speakers from the video
 

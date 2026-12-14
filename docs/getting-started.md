@@ -149,6 +149,10 @@ can be recorded from the icon.
   two speakers. Use **Merge** next to their name on the meeting page; when
   the video shows it is the same person, Offrecord merges them itself. A
   merged speaker shows "Includes Speaker 3" with **Separate** to undo it.
+- **Transcribe again** (the ⋯ menu on a meeting) starts the speakers over:
+  merges and names read from the video go, and with **Name speakers from the
+  video** on the names are read from the video again. Names you typed stay
+  with the same people.
 - If transcription failed and you don't need a transcript for that meeting,
   click **Don't transcribe** on its Transcript tab: the library stops showing
   the error. **Transcribe** there still works later.

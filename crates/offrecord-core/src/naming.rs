@@ -692,6 +692,10 @@ const CUT: char = '…';
 /// three, like "ova", end half the surnames of some languages.)
 const PART_LETTERS: usize = 4;
 
+/// A word this long may be misread, by this many letters.
+const MISREAD_WORD: usize = 6;
+const MISREAD_LETTERS: usize = 2;
+
 /// A name as the model gives it, with one sign for what is covered.
 fn cut_name(name: &str) -> String {
     name.trim().replace("...", "…")
@@ -761,6 +765,112 @@ fn complete_names(sightings: &mut [Sighting], listed: &[String]) {
     }
 }
 
+/// Whether two names may be one, misread in some frames: they differ in one
+/// long word, by a letter or two that are not its first. ("Anna" and "Inna" or
+/// "Petrov" and "Petrova" next to two first names are two people.)
+fn may_be_misread(a: &str, b: &str) -> bool {
+    let (a, b) = (name_key(a), name_key(b));
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), b.split(' ').collect());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut other = a.iter().zip(&b).filter(|(a, b)| a != b);
+    let (Some((a, b)), None) = (other.next(), other.next()) else {
+        return false;
+    };
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    a.len().min(b.len()) >= MISREAD_WORD && a[0] == b[0] && letters_apart(&a, &b) <= MISREAD_LETTERS
+}
+
+/// How many letters to add, drop or change to get from one word to the other.
+fn letters_apart(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let change = corner + usize::from(x != y);
+            corner = row[j + 1];
+            row[j + 1] = change.min(corner + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// Gives a name that was misread in some frames one spelling: the one
+/// known otherwise (`listed`), else the one most frames show. Small letters
+/// on small tiles lose some, and one person would come out as two. Names that
+/// some frame shows next to each other stay: those are two people.
+fn one_spelling(sightings: &mut [Sighting], listed: &[String]) {
+    struct Name {
+        key: String,
+        /// As spelled, and how often.
+        spelled: Vec<(String, usize)>,
+        frames: Vec<usize>,
+        listed: bool,
+    }
+    let mut names: Vec<Name> = Vec::new();
+    for name in listed {
+        names.push(Name {
+            key: name_key(name),
+            spelled: vec![(name.trim().to_string(), usize::MAX)],
+            frames: Vec::new(),
+            listed: true,
+        });
+    }
+    for (i, s) in sightings.iter().enumerate() {
+        let marked = std::iter::once(&s.speaker);
+        let marked = marked.filter(|m| s.names.iter().any(|n| name_key(n) == name_key(m)));
+        for name in marked.chain(&s.names).filter(|n| !n.contains(CUT)) {
+            let (key, name) = (name_key(name), name.trim());
+            let known = match names.iter().position(|n| n.key == key) {
+                Some(known) => &mut names[known],
+                None => {
+                    names.push(Name {
+                        key,
+                        spelled: Vec::new(),
+                        frames: Vec::new(),
+                        listed: false,
+                    });
+                    names.last_mut().expect("just pushed")
+                }
+            };
+            if known.frames.last() != Some(&i) {
+                known.frames.push(i);
+            }
+            match known.spelled.iter_mut().find(|(n, _)| n == name) {
+                Some((_, times)) => *times = times.saturating_add(1),
+                None => known.spelled.push((name.to_string(), 1)),
+            }
+        }
+    }
+    // Best known first, so that a misread name meets the right one.
+    names.sort_by_key(|n| (!n.listed, std::cmp::Reverse(n.frames.len())));
+    let mut right: BTreeMap<&str, &str> = BTreeMap::new();
+    for (i, name) in names.iter().enumerate() {
+        let better = names[..i].iter().find(|other| {
+            !name.listed
+                && may_be_misread(&other.key, &name.key)
+                && !other.frames.iter().any(|f| name.frames.contains(f))
+        });
+        let spelling = match better {
+            Some(other) => right[other.key.as_str()],
+            None => {
+                let often = name.spelled.iter().rev().max_by_key(|(_, times)| *times);
+                often.map_or("", |(spelling, _)| spelling)
+            }
+        };
+        right.insert(&name.key, spelling);
+    }
+    for s in sightings {
+        for name in s.names.iter_mut().chain(std::iter::once(&mut s.speaker)) {
+            if let Some(spelling) = right.get(name_key(name).as_str()) {
+                *name = spelling.to_string();
+            }
+        }
+    }
+}
+
 /// The answers in frame order (a frame the model skipped saw nothing).
 fn answers(value: serde_json::Value, frames: usize) -> Result<Vec<Sighting>, NamingError> {
     let answer: Answer =
@@ -782,9 +892,11 @@ fn answers(value: serde_json::Value, frames: usize) -> Result<Vec<Sighting>, Nam
     Ok(out)
 }
 
-/// What the frames show together: names that something covers are completed,
-/// and guesses dropped. `listed` are the names the call page gave.
+/// What the frames show together: misread names get one spelling, those that
+/// something covers are completed, and guesses dropped. `listed` are the names
+/// known otherwise.
 fn together(mut seen: Vec<Sighting>, listed: &[String]) -> Vec<Sighting> {
+    one_spelling(&mut seen, listed);
     complete_names(&mut seen, listed);
     for seen in &mut seen {
         // A name marked as talking can be read in the frame. One that is not
@@ -2412,6 +2524,62 @@ mod tests {
         assert_eq!(s[1].names, ["Milena Ivanova", "Boris Petrov"]);
         assert_eq!(s[2].speaker, "Milena Ivanova");
         assert_eq!(s[3].speaker, "Margaret Thornfield-Ashworth");
+    }
+
+    #[test]
+    fn a_misread_name_gets_the_spelling_of_the_other_frames() {
+        let frame = |n: i64, speaker: &str, others: &[&str]| {
+            let names: Vec<&str> = [speaker].iter().chain(others).copied().collect();
+            json!({"frame": n, "speaker": speaker, "is_self": false, "names": names})
+        };
+        let read = |frames: Vec<serde_json::Value>, listed: &[String]| -> Vec<String> {
+            let n = frames.len();
+            let s = sightings_from(json!({"frames": frames}), n, listed).unwrap();
+            s.into_iter().map(|s| s.speaker).collect()
+        };
+        // A syllable lost on a small tile, and the end of the name in a frame
+        // where something covers the rest.
+        let frames = vec![
+            frame(1, "Milena Sokorova", &["Boris"]),
+            frame(2, "Milena Sokorova", &["Boris"]),
+            frame(3, "Milena Sokolorova", &["Boris"]),
+            frame(4, "milena sokolorova", &["Boris"]),
+            frame(5, "Milena Sokolorova", &[]),
+            frame(6, "…olorova", &["Boris"]),
+        ];
+        assert_eq!(read(frames.clone(), &[]), ["Milena Sokolorova"; 6]);
+        // The call page knows better than most frames.
+        let listed = ["Milena Sokorova".to_string()];
+        let known = read(frames[..5].to_vec(), &listed);
+        assert_eq!(known, ["Milena Sokorova"; 5]);
+        // Next to each other in one frame: two people.
+        let mut two = frames;
+        two[1] = frame(2, "Milena Sokorova", &["Milena Sokolorova"]);
+        let both = read(two, &[]);
+        assert_eq!(both[0], "Milena Sokorova");
+        assert_eq!(both[2], "Milena Sokolorova");
+    }
+
+    #[test]
+    fn names_that_are_only_alike_stay_apart() {
+        for (a, b) in [
+            ("Anna Petrova", "Inna Petrova"),
+            ("Marina Orlova", "Karina Orlova"),
+            ("Maria Orlova", "Marina Orlova"),
+            ("Ivan Petrov", "Ivana Petrova"),
+            ("Boris Petrov", "Boris Sidorov"),
+            ("Petrov", "Boris Petrov"),
+            ("Anna Petrova", "anna petrova"),
+        ] {
+            assert!(!may_be_misread(a, b), "{a}, {b}");
+        }
+        for (a, b) in [
+            ("Boris Petrovsky", "Boris Petrosky"),
+            ("Margaret Thornfield", "Margaret Thornfeld"),
+            ("Konstantin Orlov", "konstantn Orlov"),
+        ] {
+            assert!(may_be_misread(a, b) && may_be_misread(b, a), "{a}, {b}");
+        }
     }
 
     #[test]

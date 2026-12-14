@@ -660,6 +660,12 @@ for review (below).
    bottom left tile, which left three of five voices unnamed in a real call.
    New recordings have the pill in Meet's bottom bar, where the window is
    wide enough (1200 px) to keep it off the call controls.
+   A name that differs from another in one long word by a letter or two is
+   the same name misread, unless some frame or the call page has both, and
+   gets the spelling most frames show. Claude's smallest model dropped a
+   syllable of one name on small tiles, and one person came out as two.
+   Otherwise it read 47 of 48 frames of that call right, and the last one not
+   at all, at about a thirtieth of Claude Opus's price per frame.
 4. **Tally**, in code: a speaker's name needs a majority of the frames that
    named anyone, and two agreeing frames when two or more were taken, so
    one misread frame doesn't name anyone. Telling the model which frames

@@ -356,7 +356,8 @@ tested on real calls yet.
    IOProc records the microphone the call app has open
    (`kAudioProcessPropertyDevices`, which answers only for the input scope) or
    the default input, and follows it when the user picks another one in the
-   app. A virtual device counts only when it is the system's default too: call
+   app. If it can't be opened, the default one is recorded and the call's is
+   tried again after a minute. A virtual device counts only when it is the system's default too: call
    apps install loopback devices of their own ("Microsoft Teams Audio"), which
    have the computer's sound and not the user's voice.
    Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
@@ -420,17 +421,19 @@ one loses the video and records something the user never meant to.
 noticed, before anyone presses Record:
 
 - The call's window is the app's front window when the call starts, or the
-  first one that comes up in front of it in the next 6 s: Zoom connects the
-  audio a second or two before it shows the meeting over the home window.
+  first one that comes up after it in the next 6 s: Zoom connects the audio a
+  second or two before it shows the meeting, over the home window or, if the
+  user likes, on a full screen of its own. A window that closes again within
+  10 s was a splash screen or a dialog, and the search starts over.
 - After that it stays the same window, also when it is minimized, on another
   desktop or behind the app's other windows, so it doesn't matter when and
   where the user presses Record. A minimized window sends no frames and the
   video keeps the last one.
 - When it closes during the call, only a window made since the call started
-  takes its place (the call moved), and not one the user had already opened
-  next to it: the home window and chats are never filmed instead. Once the app
-  has hung up nothing is: the call counts as ended 6 s later, and by then Zoom
-  shows its home window, sometimes with a pop-up.
+  takes its place (the call moved), and only if it opened less than 10 s before
+  or any time after: not the home window and not a chat that was already open.
+  Once the app has hung up nothing does: the call counts as ended 6 s later,
+  and by then Zoom shows its home window, sometimes with a pop-up.
 - If none of the app's windows has been on screen since the call started (it
   was noticed from another desktop), recording starts with a black picture and
   the window is filmed as soon as the user goes back to it.
@@ -442,10 +445,17 @@ either: "the newest window" was the rule until Zoom was tested, and Zoom makes
 its meeting window at launch, before the home window, so in the first meeting
 after a launch the newest window is the home one.
 
-Two cases stay open, because nothing in the window list tells them apart: if
-Offrecord starts in the middle of a call it takes the window in front at that
-moment, and if a call is noticed while only the app's home window is on the
-user's desktop and the call is on another, it takes the home window.
+Some cases stay open, because nothing in the window list tells them apart:
+
+- Offrecord starts in the middle of a call: it takes the window in front at that
+  moment.
+- A call is noticed while only the app's home window is on the user's desktop,
+  or the user goes to that desktop in the first 6 s: it takes the home window.
+- The user opens another window of the app in the first 6 s and keeps it open
+  longer than 10 s: it takes that one.
+- An app hides its old call window instead of closing it when a call moves to a
+  new one: the video stays with the old one. Zoom's breakout rooms have not
+  been tried.
 
 ## Video or audio per service
 

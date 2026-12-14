@@ -8,6 +8,8 @@ mod system;
 mod video;
 mod windows;
 
+use std::time::{Duration, Instant};
+
 use objc2_core_audio::{AudioObjectID, kAudioHardwarePropertyDevices};
 
 pub use audio::host_now_ns;
@@ -36,6 +38,9 @@ pub fn audio_processes() -> Vec<AudioProcess> {
     }
     hal::processes().into_iter().map(|(_, p)| p).collect()
 }
+
+/// How long to leave the call's microphone alone after it could not be opened.
+const RETRY_MIC: Duration = Duration::from_secs(60);
 
 /// What a call app does with audio right now.
 struct AppAudio {
@@ -103,9 +108,9 @@ pub struct CallCapture {
     /// The microphone the call app used last: kept while the app records
     /// nothing, e.g. between two devices.
     app_mic: Option<AudioObjectID>,
-    /// The call app's microphone, if we could not open it: the default one is
-    /// recorded instead.
-    bad_mic: Option<AudioObjectID>,
+    /// The call app's microphone, if we could not open it, and when: the
+    /// default one is recorded instead.
+    bad_mic: Option<(AudioObjectID, Instant)>,
     want_mic: bool,
     video: Option<video::WindowVideo>,
     video_error: Option<String>,
@@ -132,7 +137,7 @@ impl CallCapture {
                 Ok(m) => Some(Ok(m)),
                 Err(e) => {
                     tracing::warn!("the call's microphone: {e}");
-                    bad_mic = Some(d);
+                    bad_mic = Some((d, Instant::now()));
                     None
                 }
             });
@@ -225,37 +230,45 @@ impl CallCapture {
         {
             self.app_mic = None; // unplugged
         }
-        if self.app_mic != self.bad_mic {
-            self.bad_mic = None; // the user picked another one
+        let default = hal::default_input_device();
+        let from_app = self.app_mic.filter(|d| {
+            self.bad_mic
+                .is_none_or(|(bad, at)| bad != *d || at.elapsed() >= RETRY_MIC)
+        });
+        let Some(wanted) = from_app.or(default) else {
+            return events;
+        };
+        let before = self.mic.as_ref().map(|m| m.device);
+        if let Some(m) = &self.mic
+            && m.device == wanted
+        {
+            m.refresh();
+            return events;
         }
-        let wanted = self
-            .app_mic
-            .filter(|d| Some(*d) != self.bad_mic)
-            .or_else(hal::default_input_device);
-        match (&self.mic, wanted) {
-            (Some(m), Some(w)) if m.device == w => m.refresh(),
-            (_, Some(w)) => {
-                // Stop the old device first: two IOProcs would double the mic.
-                self.mic = None;
-                match audio::MicCapture::start(w, self.sink.clone(), MIC) {
-                    Ok(m) => {
-                        tracing::info!(device = %m.name, "microphone changed");
-                        events.push(serde_json::json!({
-                            "kind": "mic_device",
-                            "t": chrono::Utc::now().timestamp_millis(),
-                            "name": m.name,
-                        }));
-                        self.mic = Some(m);
-                    }
-                    Err(e) => {
-                        tracing::warn!("microphone: {e}");
-                        if self.app_mic == Some(w) {
-                            self.bad_mic = Some(w); // next time the default one
-                        }
-                    }
-                }
+        // Stop the old device first: two IOProcs would double the mic.
+        self.mic = None;
+        let open = |d| audio::MicCapture::start(d, self.sink.clone(), MIC);
+        let opened = open(wanted).or_else(|e| match default {
+            Some(d) if from_app.is_some() => {
+                tracing::warn!("the call's microphone: {e}");
+                self.bad_mic = Some((wanted, Instant::now()));
+                open(d)
             }
-            (_, None) => {}
+            _ => Err(e),
+        });
+        match opened {
+            Ok(m) => {
+                if before != Some(m.device) {
+                    tracing::info!(device = %m.name, "microphone changed");
+                    events.push(serde_json::json!({
+                        "kind": "mic_device",
+                        "t": chrono::Utc::now().timestamp_millis(),
+                        "name": m.name,
+                    }));
+                }
+                self.mic = Some(m);
+            }
+            Err(e) => tracing::warn!("microphone: {e}"),
         }
         events
     }

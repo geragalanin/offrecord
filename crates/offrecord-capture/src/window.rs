@@ -8,22 +8,28 @@
 //! moment the call starts:
 //!
 //! - the call's window is the app's front window as the call starts, or the
-//!   first one that comes up in front of it in the next seconds (Zoom
-//!   connects the audio before it shows the meeting over the home window);
+//!   first one that comes up after it in the next seconds (Zoom connects the
+//!   audio before it shows the meeting, over the home window or on a full
+//!   screen of its own);
 //! - after that it stays the same window, also while it is minimized, on
 //!   another desktop, or behind the app's other windows;
-//! - when it closes during the call, only a window made since the call started
-//!   takes its place (the call moved to a new window), and not one the user
-//!   had already opened next to the call: a chat, the home window.
+//! - a window that closes again within seconds was a splash screen or a
+//!   dialog, and the search starts over;
+//! - when the call's window closes during the call, only a window made since
+//!   the call started takes its place (the call moved to a new window), and
+//!   not one the user had already opened next to the call: a chat, the home
+//!   window.
 //!
 //! Pure logic: the caller lists the windows, so every rule has a unit test.
 //! No titles are compared, because apps rename and translate them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How long after the first window was picked another one can come up in front
-/// of it and turn out to be the call.
+/// How long after a window was picked another one can come up and turn out to
+/// be the call.
 const SETTLE_MS: u64 = 6_000;
+/// A window that closes this soon after it was picked was not the call.
+const BRIEF_MS: u64 = 10_000;
 /// When a call moves, its new window may open this long before the old one
 /// closes.
 const MOVE_MS: u64 = 10_000;
@@ -46,17 +52,13 @@ pub struct AppWindow {
     pub height: f64,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-enum Pick {
-    /// None of the app's windows has been on screen yet.
-    #[default]
-    Waiting,
-    /// A window that comes up in front before `until_ms` replaces it.
-    Likely { id: u32, until_ms: u64 },
-    /// The call, for as long as the window exists.
-    Sure { id: u32 },
-    /// It closed while the app was still in the call.
-    Lost { at_ms: u64 },
+#[derive(Debug, Clone, Copy)]
+struct Pick {
+    id: u32,
+    since_ms: u64,
+    /// It came up in place of another pick, so it is the call: nothing that
+    /// comes up after it replaces it.
+    sure: bool,
 }
 
 /// Follows one call's window. Make a new one for every call.
@@ -66,16 +68,15 @@ pub struct CallWindow {
     old: Option<BTreeSet<u32>>,
     /// When each window was first seen on screen.
     shown: BTreeMap<u32, u64>,
-    pick: Pick,
+    pick: Option<Pick>,
+    /// When the call's window closed while the app was still in the call.
+    closed_ms: Option<u64>,
 }
 
 impl CallWindow {
     /// The call's window, once one was found and while it exists.
     pub fn id(&self) -> Option<u32> {
-        match self.pick {
-            Pick::Likely { id, .. } | Pick::Sure { id } => Some(id),
-            Pick::Waiting | Pick::Lost { .. } => None,
-        }
+        self.pick.map(|p| p.id)
     }
 
     /// Feeds the app's windows as they are now, the ones on screen from front
@@ -97,35 +98,44 @@ impl CallWindow {
             self.shown.entry(id).or_insert(now_ms);
         }
         let shown = |id: u32| self.shown.get(&id).copied().unwrap_or(now_ms);
-        let exists = |id: u32| windows.iter().any(|w| w.id == id);
-        let front = on_screen.first().copied();
 
-        if let Pick::Likely { id, until_ms } = self.pick
-            && now_ms > until_ms
+        if let Some(p) = self.pick
+            && !windows.iter().any(|w| w.id == p.id)
         {
-            self.pick = Pick::Sure { id };
-        }
-        self.pick = match self.pick {
-            // Something short-lived, like a splash screen: start over.
-            Pick::Likely { id, .. } if !exists(id) => Pick::Waiting,
-            Pick::Sure { id } if !exists(id) => Pick::Lost { at_ms: now_ms },
-            pick => pick,
-        };
-        self.pick = match (self.pick, front) {
-            (Pick::Waiting, Some(id)) => Pick::Likely {
-                id,
-                until_ms: now_ms + SETTLE_MS,
-            },
-            (Pick::Likely { id, .. }, Some(front)) if shown(front) > shown(id) => {
-                Pick::Sure { id: front }
+            self.pick = None;
+            if now_ms.saturating_sub(p.since_ms) > BRIEF_MS {
+                self.closed_ms = Some(now_ms);
             }
-            (Pick::Lost { at_ms }, _) => on_screen
-                .iter()
-                .copied()
-                .find(|id| !old.contains(id) && shown(*id) + MOVE_MS >= at_ms)
-                .map_or(self.pick, |id| Pick::Sure { id }),
-            (pick, _) => pick,
+        }
+        // The front window that can be the call.
+        let front = on_screen.into_iter().find(|id| {
+            self.closed_ms
+                .is_none_or(|at| !old.contains(id) && shown(*id) + MOVE_MS >= at)
+        });
+        let Some(front) = front else {
+            return;
         };
+        match self.pick {
+            None => {
+                self.pick = Some(Pick {
+                    id: front,
+                    since_ms: now_ms,
+                    sure: false,
+                })
+            }
+            Some(p)
+                if !p.sure
+                    && now_ms.saturating_sub(p.since_ms) <= SETTLE_MS
+                    && shown(front) > shown(p.id) =>
+            {
+                self.pick = Some(Pick {
+                    id: front,
+                    since_ms: now_ms,
+                    sure: true,
+                })
+            }
+            Some(_) => {}
+        }
     }
 }
 
@@ -198,6 +208,19 @@ mod tests {
     }
 
     #[test]
+    fn the_meeting_can_open_on_a_full_screen_of_its_own() {
+        // Zoom's setting to enter full screen when joining: the home window
+        // stays on the desktop the user came from.
+        let mut c = CallWindow::default();
+        let looks: &[(u64, &[AppWindow])] = &[
+            (0, &[window(HOME), hidden(MEETING)]),
+            (3_000, &[window(MEETING), hidden(HOME)]),
+            (60_000, &[window(HOME), hidden(MEETING)]),
+        ];
+        assert_eq!(watch(&mut c, looks), Some(MEETING));
+    }
+
+    #[test]
     fn a_splash_screen_is_not_the_call() {
         let mut c = CallWindow::default();
         let looks: &[(u64, &[AppWindow])] = &[
@@ -206,6 +229,27 @@ mod tests {
             (4_000, &[window(MEETING)]),
         ];
         assert_eq!(watch(&mut c, looks), Some(MEETING));
+        // Over the home window, before the meeting shows.
+        let mut c = CallWindow::default();
+        let looks: &[(u64, &[AppWindow])] = &[
+            (0, &[window(HOME), hidden(MEETING)]),
+            (1_000, &[window(300), window(HOME), hidden(MEETING)]),
+            (3_000, &[window(HOME), hidden(MEETING)]),
+            (4_000, &[window(MEETING), window(HOME)]),
+            (60_000, &[window(HOME), window(MEETING)]),
+        ];
+        assert_eq!(watch(&mut c, looks), Some(MEETING));
+    }
+
+    #[test]
+    fn a_dialog_in_the_first_seconds_gives_the_call_back() {
+        let mut c = CallWindow::default();
+        let looks: &[(u64, &[AppWindow])] = &[
+            (0, &[window(20), window(10)]),
+            (4_000, &[window(CHAT), window(20), window(10)]),
+            (9_000, &[window(20), window(10)]),
+        ];
+        assert_eq!(watch(&mut c, looks), Some(20));
     }
 
     #[test]
@@ -310,6 +354,15 @@ mod tests {
             (60_000, &[window(HOME)]),
             (62_000, &[window(HOME), hidden(600)]),
             (85_000, &[window(600), window(HOME)]),
+        ];
+        assert_eq!(watch(&mut c, looks), Some(600));
+        // With something else new on screen just before it.
+        let mut c = in_meeting();
+        let looks: &[(u64, &[AppWindow])] = &[
+            (60_000, &[window(HOME)]),
+            (65_000, &[window(CHAT), window(HOME)]),
+            (70_000, &[window(600), window(CHAT), window(HOME)]),
+            (90_000, &[window(CHAT), window(600), window(HOME)]),
         ];
         assert_eq!(watch(&mut c, looks), Some(600));
     }

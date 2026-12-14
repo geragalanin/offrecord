@@ -238,6 +238,11 @@ fn build(
                 "1500k".into(),
                 "-pix_fmt".into(),
                 "yuv420p".into(),
+                // The browser records at most 30 pictures a second, but at
+                // uneven moments. ffmpeg takes that for 1000 a second, and
+                // before 7.1 it really made that many for MP4.
+                "-fpsmax".into(),
+                "30".into(),
             ]);
             "video.mp4"
         } else {

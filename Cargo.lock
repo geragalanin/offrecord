@@ -3234,6 +3234,7 @@ dependencies = [
  "indexmap 2.14.2",
  "offrecord-capture",
  "offrecord-core",
+ "percent-encoding",
  "rustix",
  "serde",
  "serde_json",

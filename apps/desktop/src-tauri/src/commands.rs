@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
-use offrecord_core::import::{ImportMode, import_file};
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{Meeting, StageStatus};
 use offrecord_core::native_host::EXTENSION_ID;
@@ -134,6 +133,12 @@ fn mcp_binary() -> PathBuf {
 #[tauri::command(async)]
 pub fn agent_clients() -> Vec<agents::AgentClient> {
     agents::clients(&mcp_binary().display().to_string())
+}
+
+/// Other AI apps that loaded the MCP server lately.
+#[tauri::command(async)]
+pub fn other_agents() -> Vec<agents::OtherAgent> {
+    agents::others(&mcp_binary().display().to_string())
 }
 
 /// The path agents start the server with, once it is installed.
@@ -798,56 +803,6 @@ pub fn summarize(app: AppHandle, id: String, template: Option<String>) -> CmdRes
     Ok(())
 }
 
-#[tauri::command]
-pub async fn import_files(
-    app: AppHandle,
-    paths: Vec<String>,
-    move_files: bool,
-) -> CmdResult<usize> {
-    let state = app.state::<AppState>();
-    let library = state.library().ok_or("Choose a library folder first.")?;
-    let ff = state.ffmpeg()?.clone();
-    let mode = if move_files {
-        ImportMode::Move
-    } else {
-        ImportMode::Copy
-    };
-    let mut imported = Vec::new();
-    let mut errors = Vec::new();
-    for p in paths {
-        let (lib, ff, src) = (library.clone(), ff.clone(), PathBuf::from(&p));
-        let result =
-            tauri::async_runtime::spawn_blocking(move || import_file(&ff, &lib, &src, mode, None))
-                .await
-                .map_err(err)?;
-        match result {
-            Ok(dir) => imported.push(dir),
-            Err(e) => errors.push(format!("{p}: {e}")),
-        }
-    }
-    let auto = {
-        let c = state.config();
-        c.auto_transcribe && jobs::within_budget(&c)
-    };
-    for dir in &imported {
-        state.reindex(dir);
-        if auto && let Ok(m) = Meeting::load(dir) {
-            jobs::enqueue(
-                &state,
-                Job::Transcribe {
-                    id: m.id,
-                    dir: dir.clone(),
-                },
-            );
-        }
-    }
-    changed(&app, None);
-    if !errors.is_empty() {
-        return Err(errors.join("\n"));
-    }
-    Ok(imported.len())
-}
-
 /// Searches the library, or only the meetings with `tag`.
 #[tauri::command]
 pub fn search(
@@ -856,7 +811,11 @@ pub fn search(
     tag: Option<String>,
 ) -> CmdResult<Vec<index::SearchHit>> {
     let conn = state.index.lock().expect("index lock");
-    index::search(&conn, &query, tag.as_deref(), 50).map_err(err)
+    let scope = index::Scope {
+        tag: tag.as_deref(),
+        ..Default::default()
+    };
+    index::search_in(&conn, &query, scope, 50).map_err(err)
 }
 
 #[tauri::command]

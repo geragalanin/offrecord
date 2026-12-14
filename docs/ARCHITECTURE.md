@@ -115,12 +115,36 @@ Rules:
   via write-to-temp + rename (a temp file per write, so two threads saving one
   file never share one).
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
-- Importing copies (or moves) the file as it is, except for WebM: browser
-  recordings stamp audio packets a few milliseconds off, which the app's
-  webview can play with crackles although Chrome does not. The import
-  re-encodes that audio (Opus, 128 kbit/s) with even timestamps, keeps real
-  pauses as silence so it stays in sync, and copies the video untouched. If
-  that fails, the file stays as it was.
+- Importing copies (or moves) the file as it is, with two exceptions. If
+  either fails, the file is imported as it was; only a full disk fails the
+  import. Files are imported one after another (`imports.rs` in the app);
+  more can be added meanwhile, and the sidebar counts them along.
+  - MKV, AVI and WMA become MP4 or M4A (`convert.rs`), because the app's
+    player can't open them. Streams that MP4 can hold are copied: H.264 (and
+    HEVC on a Mac) and AAC, so an hour of MKV from OBS takes seconds and loses
+    nothing. Anything else is encoded again as H.264 and AAC, at most 4096
+    pixels on a side (a Mac's encoder takes no more) and 60 pictures a second.
+    That takes minutes for a long video; the sidebar shows the file being
+    converted (`import-progress`). The file is copied into the library first
+    and converted from there, because ffmpeg takes a disk that was pulled out
+    for the end of the recording. Two things can be copied without an error
+    and still play wrong, so they are looked for and encoded again: a picture
+    that changes its size midway (a browser recording of a window that was
+    resized), because MP4 has room for one size, and a pause in the sound
+    without packets, because Apple's player skips it and the sound runs ahead
+    of the picture. When the file is moved rather than copied (the CLI's
+    `--move`), the original goes into the meeting folder too, because there is
+    no other copy of it.
+  - WebM stays WebM, but gets its audio repaired: browser recordings stamp
+    audio packets a few milliseconds off, which the app's webview can play
+    with crackles although Chrome does not. The import re-encodes that audio
+    (Opus, 128 kbit/s) with even timestamps, keeps real pauses as silence so
+    it stays in sync, and copies the video untouched.
+- An import cut off midway (the app quit while it converted a video) leaves
+  its folder in `.offrecord-incoming`. The app deletes it when nothing in it
+  has changed for an hour (`import::clean_up`, after launch and a few times a
+  day), but only if the original was copied (`copy-<id>`): a folder that a
+  file was moved into may hold the only copy of it.
 - The app rebuilds the index at launch and then checks the library folder
   every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
   that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
@@ -428,6 +452,37 @@ command `merge_speakers`). It rewrites `transcript.json`, `meeting.json` and
 `transcript.md`. Transcribing again replaces the transcript, but names saved
 for s1, s2… stay and go to whoever gets those ids in the new one.
 
+### Playing recordings
+
+The player and the thumbnails load library files by `asset:` addresses. The
+app answers them itself (`media.rs`), in place of Tauri's handler, which sends
+at most 1000 KB per request. macOS asks for each table of an MP4 by its exact
+size and doesn't ask again when less arrives. The tables grow with the length:
+after about an hour the one of the sound is bigger than 1000 KB, so the video
+played without sound, and an audio file of more than an hour and a half didn't
+open. A request that names its end now gets all of it, whatever the length of
+the recording. One without an end still gets 1000 KB at a time, so hours of
+video stay out of memory. The asset protocol scope still decides which files
+can be read: those in the library folder. On Linux Tauri's GStreamer plugin
+reads the media itself; this handler serves the thumbnails there.
+
+Tauri trusts a page from a scheme the app registers like the app's own pages
+and lets it call every command, and the library holds text from outside: the
+names people join a call with are in the transcript. So library files never
+work as pages. Only sound, video and pictures (not SVG) get their type,
+anything else is sent as unknown data, and every answer carries
+`Content-Security-Policy: sandbox`, which stops scripts. Links in notes open
+in the browser, so a click doesn't take the app's window to a website.
+
+What plays is up to the web view. On macOS MP4 and M4A, the formats Offrecord
+records in, are read in small parts, so a ten-hour recording opens as fast as
+a short one. An imported WebM is loaded whole (WebKit's player for it works
+that way): opening one of 450 MB took 1.3 GB of memory. Converting it to MP4
+would take about five minutes for an hour of video and lose quality, so it
+stays as it is. MKV, AVI and WMA don't play there, so the import converts them.
+When a file still doesn't play, the player says so and offers **Show files**
+instead of staying black.
+
 ### Following playback in the transcript
 
 In a wide window the meeting page has two columns that scroll on their own,
@@ -654,9 +709,9 @@ one job per platform and a last one that puts them together:
   menu bar menu), or, with `install_updates` on (the default, as in most apps;
   it needs automatic checks on), at
   the first quiet moment: no call going on (its prompt would come back after a
-  restart), nothing recorded, saved or processed, no window open, and an app
-  folder the user can write to (an automatic update must never ask for an
-  administrator password). A restart keeps the launch arguments but not the
+  restart), nothing recorded, imported, saved or processed, no window open, and
+  an app folder the user can write to (an automatic update must never ask for
+  an administrator password). A restart keeps the launch arguments but not the
   window, so a marker file says whether to show it again (ignored after ten
   minutes, so an install that never restarted doesn't hide the window at the
   user's next launch). How the new version replaces the old one depends on
@@ -726,7 +781,22 @@ so clients that ask before a change ask only for these two.
 - The tools the Claude extension's install window lists come from
   `offrecord_core::mcp_tools`, which a test keeps equal to the tools served.
 
-Besides tags, the server writes one thing, once per start: `mcp-clients/<name>.json` in the
+**Long transcripts come in parts** (`parts.rs`). Apps limit a tool's answer:
+Codex and ChatGPT cut it at about 10,000 tokens by default, Claude Code moves
+more than 50,000 characters to a file. A 90-minute call in Russian is over
+that, and to the agent a cut answer looks like the whole meeting. So an answer
+has at most 32,000 bytes (Codex counts a token per 4 bytes), and says before
+and after the text that it is a part and how to get the next one. Parts
+continue by line number (`from_line`), not by time, because several lines can
+share a second. Search takes one meeting (or a tag) and the lines around a hit, so a
+question about a detail doesn't need the transcript at all; its answer has the
+same limit (very long lines are cut in it) and says when there is more. No hits
+in a meeting without a transcript is an error, because an empty answer reads as
+"it was not said". These are parameters rather than new
+tools: the more tools, the more often an agent picks the wrong one.
+
+Besides tags, the server writes one thing, once per start:
+`mcp-clients/<name>.json` in the
 app data folder (`offrecord_core::mcp_clients`) with the name and version the
 app sends, the server's path and the time. They come with `initialize`, or
 with the request for the tools in protocol 2026-07-28, which has no
@@ -737,9 +807,9 @@ Agents shows "Last loaded 2 hours ago" for a connected app (and the restart
 it needs until then). One file per name, so apps starting the server at once
 don't overwrite each other. Names are matched to rows by part (`claude-code`,
 `claude`, `codex`/`chatgpt`/`openai`, `cursor`; Claude Desktop sends
-`claude-ai`), and only starts of the current server path count, so an old
-install doesn't vouch for a new entry. Connect and Remove forget the app's
-record for the same reason.
+`claude-ai` and `local-agent-mode-Offrecord`), and only starts of the current
+server path count, so an old install doesn't vouch for a new entry. Connect
+and Remove forget the app's record for the same reason.
 
 Stdio rather than a local HTTP server: the agent starts the binary itself, so
 there is no port, no access token to keep secret and nothing to switch on, and
@@ -800,6 +870,21 @@ locking; user scope makes the server work in every project and in the Claude
 app's Code tab. Every row shows whether the app lists the server with the
 current path ("Update" when it points at another copy), re-read when the
 window gets focus so a command run in Terminal shows up.
+
+**Any other app** gets a prompt (`setupPrompt` in `src/lib/agents.ts`): the
+server's data and the task to add it. Each app keeps MCP servers in its own
+place and format, and they change; its agent knows them or can look them up,
+while a list of ours would go stale. The prompt says that the server is
+already installed, so the agent doesn't look for a package with this name and
+run someone else's code, and to add it for all projects, because many command
+line tools add it to the current folder only. The settings to paste by hand
+are under "Set it up by hand", closed like in the other rows.
+
+Offrecord can't read such an app's config, so the server's record of who
+started it is the only sign that the prompt worked. Names that match no row are
+listed under Other apps ("Last loaded by gemini-cli just now"): the title the
+app sends, or its name without a `-client` ending. They stay for 30 days after
+the last start, because nothing tells that Offrecord was removed there.
 
 ## UI
 

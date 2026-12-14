@@ -519,6 +519,9 @@ pub struct SearchHit {
     pub start_ms: Option<i64>,
     pub speaker: Option<String>,
     pub snippet: String,
+    /// The line's number in the transcript, for [`lines_around`].
+    #[serde(skip)]
+    pub line: Option<i64>,
 }
 
 /// Quotes user input for FTS5 MATCH: every term becomes a prefix match.
@@ -532,28 +535,42 @@ fn fts_query(query: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
-/// Full-text search over titles, notes and transcripts; with `tag`, only in
-/// meetings with that tag.
-pub fn search(
+/// Which meetings a search looks in: every one unless narrowed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Scope<'a> {
+    /// Only this meeting.
+    pub meeting_id: Option<&'a str>,
+    /// Only the meetings with this tag, in any case.
+    pub tag: Option<&'a str>,
+}
+
+/// Full-text search over titles, notes and transcripts.
+pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    search_in(conn, query, Scope::default(), limit)
+}
+
+/// [`search`] in one meeting, in the meetings with a tag, or in all of them.
+pub fn search_in(
     conn: &Connection,
     query: &str,
-    tag: Option<&str>,
+    scope: Scope<'_>,
     limit: usize,
 ) -> Result<Vec<SearchHit>> {
     let mut hits = Vec::new();
     let Some(q) = fts_query(query) else {
         return Ok(hits);
     };
-    let tag_key = tag.map(tags::key);
+    let meeting_id = scope.meeting_id;
+    let tag_key = scope.tag.map(tags::key);
 
     let mut stmt = conn.prepare(
         "SELECT m.id, m.title, m.started_at, snippet(meetings_fts, 2, '«', '»', '…', 16)
          FROM meetings_fts JOIN meetings m ON m.id = meetings_fts.meeting_id
-         WHERE meetings_fts MATCH ?1
-           AND (?3 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?3))
+         WHERE meetings_fts MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
+           AND (?4 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?4))
          ORDER BY rank LIMIT ?2",
     )?;
-    for row in stmt.query_map(params![q, limit as i64, tag_key], |r| {
+    for row in stmt.query_map(params![q, limit as i64, meeting_id, tag_key], |r| {
         Ok(SearchHit {
             meeting_id: r.get(0)?,
             title: r.get(1)?,
@@ -561,6 +578,7 @@ pub fn search(
             start_ms: None,
             speaker: None,
             snippet: r.get(3)?,
+            line: None,
         })
     })? {
         hits.push(row?);
@@ -569,7 +587,7 @@ pub fn search(
     let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut push_segments = |sql: &str, q: &str, hits: &mut Vec<SearchHit>| -> Result<()> {
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map(params![q, limit as i64, tag_key], |r| {
+        let rows = stmt.query_map(params![q, limit as i64, meeting_id, tag_key], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 SearchHit {
@@ -579,6 +597,7 @@ pub fn search(
                     start_ms: Some(r.get(4)?),
                     speaker: r.get(5)?,
                     snippet: r.get(6)?,
+                    line: Some(r.get(7)?),
                 },
             ))
         })?;
@@ -592,11 +611,11 @@ pub fn search(
     };
     push_segments(
         "SELECT s.id, m.id, m.title, m.started_at, s.start_ms, s.speaker,
-                snippet(segments_fts, 0, '«', '»', '…', 16)
+                snippet(segments_fts, 0, '«', '»', '…', 16), s.idx
          FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
          JOIN meetings m ON m.id = s.meeting_id
-         WHERE segments_fts MATCH ?1
-           AND (?3 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?3))
+         WHERE segments_fts MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
+           AND (?4 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?4))
          ORDER BY rank LIMIT ?2",
         &q,
         &mut hits,
@@ -607,11 +626,11 @@ pub fn search(
         let tri = format!("\"{}\"", trimmed.replace('"', "\"\""));
         push_segments(
             "SELECT s.id, m.id, m.title, m.started_at, s.start_ms, s.speaker,
-                    snippet(segments_tri, 0, '«', '»', '…', 16)
+                    snippet(segments_tri, 0, '«', '»', '…', 16), s.idx
              FROM segments_tri JOIN segments s ON s.id = segments_tri.rowid
              JOIN meetings m ON m.id = s.meeting_id
-             WHERE segments_tri MATCH ?1
-               AND (?3 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?3))
+             WHERE segments_tri MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
+               AND (?4 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?4))
              ORDER BY rank LIMIT ?2",
             &tri,
             &mut hits,
@@ -619,6 +638,36 @@ pub fn search(
     }
     hits.truncate(limit);
     Ok(hits)
+}
+
+/// A transcript line around a search hit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub start_ms: i64,
+    pub speaker: Option<String>,
+    pub text: String,
+}
+
+/// The line at [`SearchHit::line`] with `around` lines before and after it.
+pub fn lines_around(
+    conn: &Connection,
+    meeting_id: &str,
+    line: i64,
+    around: u32,
+) -> Result<Vec<Line>> {
+    let around = i64::from(around);
+    let mut stmt = conn.prepare(
+        "SELECT start_ms, speaker, text FROM segments
+         WHERE meeting_id = ?1 AND idx BETWEEN ?2 AND ?3 ORDER BY idx",
+    )?;
+    let rows = stmt.query_map(params![meeting_id, line - around, line + around], |r| {
+        Ok(Line {
+            start_ms: r.get(0)?,
+            speaker: r.get(1)?,
+            text: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[cfg(test)]
@@ -684,7 +733,7 @@ mod tests {
             2
         );
 
-        let hits = search(&conn, "budget", None, 10).unwrap();
+        let hits = search(&conn, "budget", 10).unwrap();
         assert!(
             hits.iter()
                 .any(|h| h.title == "Budget review" && h.start_ms.is_none())
@@ -695,9 +744,9 @@ mod tests {
         );
 
         // Prefix match on Cyrillic, substring match on Japanese.
-        assert!(!search(&conn, "бюджет", None, 10).unwrap().is_empty());
-        assert!(!search(&conn, "議事録", None, 10).unwrap().is_empty());
-        assert!(search(&conn, "\"*()", None, 10).unwrap().is_empty());
+        assert!(!search(&conn, "бюджет", 10).unwrap().is_empty());
+        assert!(!search(&conn, "議事録", 10).unwrap().is_empty());
+        assert!(search(&conn, "\"*()", 10).unwrap().is_empty());
 
         // The read-only connection sees the same data.
         let ro = open_read_only(&tmp.path().join("index.db")).unwrap();
@@ -768,15 +817,19 @@ mod tests {
             std::slice::from_ref(&a)
         );
 
-        assert_eq!(search(&conn, "pricing", None, 10).unwrap().len(), 3);
-        let hits = search(&conn, "pricing", Some("hiring"), 10).unwrap();
+        assert_eq!(search(&conn, "pricing", 10).unwrap().len(), 3);
+        let hiring = Scope {
+            tag: Some("hiring"),
+            ..Default::default()
+        };
+        let hits = search_in(&conn, "pricing", hiring, 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Hiring sync");
-        assert!(
-            search(&conn, "pricing", Some("nobody"), 10)
-                .unwrap()
-                .is_empty()
-        );
+        let nobody = Scope {
+            tag: Some("nobody"),
+            ..Default::default()
+        };
+        assert!(search_in(&conn, "pricing", nobody, 10).unwrap().is_empty());
 
         // Re-indexing and removing a meeting drop its old tags.
         tag(&a, &["Acme"]);
@@ -824,7 +877,7 @@ mod tests {
             .query_row("SELECT count(*) FROM segments", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
-        assert_eq!(search(&conn, "first", None, 10).unwrap().len(), 1);
+        assert_eq!(search(&conn, "first", 10).unwrap().len(), 1);
     }
 
     #[test]
@@ -873,7 +926,7 @@ mod tests {
         assert_eq!(titles, ["Added", "Kept, retitled", "Renamed"]);
         let row = rows.iter().find(|r| r.title == "Renamed").unwrap();
         assert_eq!(row.dir, moved.display().to_string());
-        assert!(search(&conn, "three", None, 10).unwrap().is_empty());
-        assert_eq!(search(&conn, "two", None, 10).unwrap().len(), 1);
+        assert!(search(&conn, "three", 10).unwrap().is_empty());
+        assert_eq!(search(&conn, "two", 10).unwrap().len(), 1);
     }
 }

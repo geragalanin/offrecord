@@ -34,14 +34,15 @@ when you close its window.
 Offrecord asks GitHub for a new version at launch and once a day and
 downloads it in the background; the bottom of the sidebar shows the download
 and then **Restart to update**. It installs the update by restarting at a
-quiet moment: not during a call, while it records or processes a meeting, or
-while its window is open. To update right away, choose **Restart to update**
-in the sidebar or in **Settings → About**, or **Restart to Update** in the
-menu bar (tray) menu or, on macOS, the Offrecord menu. **Check for updates**
-in Settings → About (and **Offrecord → Check for Updates…** on macOS) checks
-now; while it checks and downloads, that menu item says so. Switches there turn off automatic checks or
-automatic installs. Your permissions, keys and settings stay as they are. A
-copy you build yourself doesn't update itself.
+quiet moment: not during a call, while it records, imports or processes a
+meeting, or while its window is open. To update right away, choose **Restart
+to update** in the sidebar or in **Settings → About**, or **Restart to
+Update** in the menu bar (tray) menu or, on macOS, the Offrecord menu.
+**Check for updates** in Settings → About (and **Offrecord → Check for
+Updates…** on macOS) checks now; while it checks and downloads, that menu item
+says so. Switches there turn off automatic checks or automatic installs. Your
+permissions, keys and settings stay as they are. A copy you build yourself
+doesn't update itself.
 
 Pre-releases (versions with a dash, such as 0.1.0-rc.4) don't update
 themselves: GitHub offers only full releases as the latest one, so install the
@@ -211,24 +212,34 @@ tray on Windows and Linux, ready to process the next recording. A recording
 made while Offrecord isn't running is saved when it starts again. Use its menu to reopen the window, import files,
 see usage and costs, or quit. **Open at login** is on by default.
 
-## 9. Watch what you spend
+## 9. Import recordings made elsewhere
+
+Press **Import** in the library, or drop audio and video files onto the
+window. Offrecord copies them into the library and leaves the originals where
+they are. MKV (from OBS), AVI and WMA become MP4 or M4A on the way, so that
+they play in the app. Usually that takes seconds; a long AVI can take a few
+minutes, and the window shows which file is being converted.
+
+## 10. Watch what you spend
 
 **Usage and costs** in the sidebar shows what transcription and notes cost per
 service, per meeting and per period. Prices are estimates from Offrecord's
 price table; your provider's bill is the final word. Set a monthly budget to
 pause automatic processing once it is reached.
 
-## 10. Save disk space
+## 11. Save disk space
 
 Video takes most of the space. **Keep audio only** (in a meeting's **⋯**
 menu) keeps the audio, transcript and notes and moves the video to the Trash.
 **Settings → Storage** shows how much space the library uses and does the same
 for every recording older than a chosen age, once or automatically.
 
-## 11. Use your meetings in AI agents
+## 12. Use your meetings in AI agents
 
 Open **Agents (MCP)** in the sidebar and click **Connect** next to your app.
 Claude Desktop opens and asks to install the Offrecord extension; restart
 ChatGPT, Codex or Cursor after connecting it. For Claude Code, copy the command
-and run it in Terminal. More in [mcp.md](mcp.md). Agents read your meetings
-and can add or remove tags for you; they change nothing else.
+and run it in Terminal. For any other AI app, click **Copy prompt** next to
+**Other apps** and paste it into the app's chat: its agent does the rest. More
+in [mcp.md](mcp.md). Agents read your meetings and can add or remove tags for
+you; they change nothing else.

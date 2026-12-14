@@ -3,7 +3,7 @@ import { AudioLines, Maximize2, Minimize2, Pause, Play, Volume2, VolumeX } from 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fileUrl, type MeetingDetail } from "../lib/api";
 import { formatClock } from "../lib/format";
-import { clsx } from "./ui";
+import { Button, clsx } from "./ui";
 
 /** Who is speaking when, for the seek bar's readout and the waveform colors. */
 export interface Span {
@@ -67,6 +67,7 @@ function useMediaControls(mediaRef: MediaRef, onTime: (ms: number) => void, fall
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
   const [rate, setRate] = useState(savedRate);
   const [muted, setMuted] = useState(false);
+  const [broken, setBroken] = useState(false);
   const duration = mediaDuration ?? fallbackMs / 1000;
 
   const toggle = useCallback(() => {
@@ -142,6 +143,7 @@ function useMediaControls(mediaRef: MediaRef, onTime: (ms: number) => void, fall
     onPause: () => setPlaying(false),
     onEnded: () => setPlaying(false),
     onVolumeChange: (e: React.SyntheticEvent<HTMLMediaElement>) => setMuted(e.currentTarget.muted),
+    onError: () => setBroken(true),
   };
 
   return {
@@ -151,6 +153,7 @@ function useMediaControls(mediaRef: MediaRef, onTime: (ms: number) => void, fall
     duration,
     rate,
     muted,
+    broken,
     toggle,
     seekTo,
     cycleRate,
@@ -281,6 +284,18 @@ function SeekInput({ c, onHover }: { c: Controls; onHover: (ratio: number | null
   );
 }
 
+/** In place of the controls when the web view can't open the file. */
+function DoesNotPlay({ id }: { id: string }) {
+  return (
+    <div className="flex flex-col items-center gap-3 text-[13px]">
+      This file doesn't play here.
+      <Button size="sm" onClick={() => void api.revealMeeting(id)}>
+        Show files
+      </Button>
+    </div>
+  );
+}
+
 // ---------- video ----------
 
 function VideoPlayer({
@@ -393,7 +408,13 @@ function VideoPlayer({
         <track kind="captions" />
       </video>
 
-      {!c.started ? (
+      {c.broken ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/70 text-white">
+          <DoesNotPlay id={detail.meeting.id} />
+        </div>
+      ) : null}
+
+      {!c.started && !c.broken ? (
         <button
           type="button"
           aria-label="Play"
@@ -408,7 +429,7 @@ function VideoPlayer({
         ref={panelRef}
         className={clsx(
           "absolute inset-x-3 bottom-3 rounded-lg bg-black/60 px-2 pt-1 pb-1 text-white transition-opacity duration-200",
-          shown ? "opacity-100" : "pointer-events-none opacity-0",
+          c.broken ? "hidden" : shown ? "opacity-100" : "pointer-events-none opacity-0",
         )}
       >
         <div className="group/seek relative mx-1 h-4">
@@ -552,6 +573,13 @@ function AudioPlayer({
   const durationMs = c.duration * 1000;
   const progress = c.duration > 0 ? Math.min(1, c.time / c.duration) : 0;
 
+  if (c.broken) {
+    return (
+      <div className="rounded-xl border border-border bg-subtle p-4 text-fg-muted">
+        <DoesNotPlay id={detail.meeting.id} />
+      </div>
+    );
+  }
   return (
     <div className="rounded-xl border border-border bg-bg px-4 pt-3 pb-2">
       <audio

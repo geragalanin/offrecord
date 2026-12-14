@@ -17,9 +17,16 @@ const ID: &str = "01jf3k9w2x7c4v5b6n8m0q1r2s";
 /// Writes a synthetic "recording": test video, left channel = tone (the user's
 /// microphone), right channel = silence (nobody else talking).
 fn make_segment(ff: &Ffmpeg, out: &Path, mp4: bool) {
+    // A browser writes pictures at uneven moments into WebM and no frame rate:
+    // these are about 20 a second, which ffmpeg takes for 1000.
+    let pictures = if mp4 {
+        "testsrc=size=320x240:rate=15"
+    } else {
+        r"testsrc=size=320x240:rate=1000,select=gt(random(0)\,0.98)"
+    };
     let mut cmd = Command::new(&ff.ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
-        .args(["-f", "lavfi", "-i", "testsrc=size=320x240:rate=15"])
+        .args(["-f", "lavfi", "-i", pictures])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
         .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono"])
         .args([
@@ -57,6 +64,17 @@ fn make_segment(ff: &Ffmpeg, out: &Path, mp4: bool) {
     }
     let status = cmd.arg(out).status().unwrap();
     assert!(status.success(), "failed to generate test segment");
+}
+
+/// How many pictures a video has.
+fn pictures(ff: &Ffmpeg, file: &Path) -> usize {
+    let out = Command::new(&ff.ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-of", "csv=p=0"])
+        .args(["-show_entries", "packet=pts"])
+        .arg(file)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().count()
 }
 
 fn mean_volume_db(ff: &Ffmpeg, file: &Path) -> f64 {
@@ -178,6 +196,8 @@ fn run_case(mp4: bool) {
     );
     assert!(dir.join("thumbnail.jpg").exists());
     assert!(dir.join("speaker-hints.jsonl").exists());
+    let count = pictures(&ff, &dir.join("video.mp4"));
+    assert!((50..150).contains(&count), "{count} pictures in 4 s");
 
     let tracks = m.tracks.as_ref().unwrap();
     let mic = mean_volume_db(&ff, &dir.join(&tracks.mic));

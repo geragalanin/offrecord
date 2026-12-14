@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   AudioLines,
+  ChevronDown,
   Download,
   FolderOpen,
   LocateFixed,
@@ -242,6 +243,9 @@ function SpeakerTimeline({
   onMerge: (row: SpeakerRow) => void;
   onSeparate: (from: string) => void;
 }) {
+  // Speakers whose merges are listed. Folded until asked for: once the
+  // speakers are right, nobody needs them.
+  const [listed, setListed] = useState<Record<string, boolean>>({});
   const total = speakers.reduce((a, s) => a + s.talkMs, 0) || 1;
   const span = Math.max(durationMs, ...speakers.flatMap((s) => s.segments.map((x) => x.end_ms)), 1);
   return (
@@ -262,6 +266,20 @@ function SpeakerTimeline({
               ) : null}
               <Pencil className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60" />
             </button>
+            {s.merged.length ? (
+              <button
+                type="button"
+                aria-expanded={!!listed[s.id]}
+                onClick={() => setListed((l) => ({ ...l, [s.id]: !l[s.id] }))}
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[12px] text-fg-subtle hover:bg-subtle hover:text-fg"
+                title={`Includes ${s.merged.map((m) => m.name).join(", ")}`}
+              >
+                {s.merged.length} merged
+                <ChevronDown
+                  className={clsx("h-3 w-3 transition-transform", listed[s.id] && "rotate-180")}
+                />
+              </button>
+            ) : null}
             {speakers.length > 1 ? (
               <button
                 type="button"
@@ -294,7 +312,7 @@ function SpeakerTimeline({
               />
             ))}
           </div>
-          {s.merged.map((m) => (
+          {(listed[s.id] ? s.merged : []).map((m) => (
             <div
               key={m.from}
               className="mt-1.5 flex items-center gap-1.5 text-[12px] text-fg-subtle"
@@ -419,7 +437,8 @@ function NameFromVideo({
   if (detail.naming_queued) {
     return <span className="text-[12px] text-fg-muted">Waiting to read names from the video</span>;
   }
-  const nothingNew = phase === "settled" && meeting.stages.speakers?.status === "done";
+  const read = meeting.stages.speakers?.status === "done";
+  const nothingNew = phase === "settled" && read;
   return (
     <span className="inline-flex items-center gap-2">
       {nothingNew ? (
@@ -442,7 +461,7 @@ function NameFromVideo({
         }
       >
         <ScanFace className="h-3 w-3" />
-        Name from video
+        {read ? "Read names again" : "Name from video"}
       </button>
     </span>
   );

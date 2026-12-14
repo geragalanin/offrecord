@@ -161,8 +161,8 @@ can be recorded from the icon.
   them: each gets the lines closest to the moments where they are marked.
 - Long recordings are transcribed in parts, and one person can show up as
   two speakers. Use **Merge** next to their name on the meeting page; when
-  the video shows it is the same person, Offrecord merges them itself. A
-  merged speaker shows "Includes Speaker 3" with **Separate** to undo it.
+  the video shows it is the same person, Offrecord merges them itself. Click
+  **1 merged** next to a name to see who it includes; **Separate** undoes it.
 - **Transcribe again** (the ⋯ menu on a meeting) starts the speakers over:
   merges and names read from the video go, and with **Name speakers from the
   video** on the names are read from the video again. Names you typed stay

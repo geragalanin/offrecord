@@ -583,8 +583,10 @@ Merges can be undone, whoever made them (the user, or naming from the video
 below). Each moved line keeps the id the transcription gave it
 (`Segment::original_speaker`), and `meeting.json` lists the merges in order
 with the absorbed speaker's entry (`merges`: from, into, by `user` or
-`video`). The speaker who absorbed another shows "Includes Speaker 3" under
-their row with **Separate** (command `separate_speakers`): the lines whose
+`video`). The speaker who absorbed another shows "1 merged" next to their name,
+which unfolds to "Includes Speaker 3" with **Separate** (command
+`separate_speakers`; folded by default, since once the speakers are right the
+list is only in the way): the lines whose
 original id is that speaker, or a speaker merged into it before, go back to
 it, and so does its name. Keeping the original id on the line instead of
 the list of moved lines in `meeting.json` keeps the transcript readable on
@@ -619,8 +621,8 @@ that voice's name, and the voice gets a name instead of "Speaker 2"
 (`offrecord_core::naming`, a job between transcription and notes, so the
 notes use the names; Settings → General → **Name speakers from the video**,
 on by default). For a meeting that already had speakers, **Name from video**
-in the Speakers block reads them in the background and leaves the changes
-for review (below).
+in the Speakers block (**Read names again** once it was done) reads them in the
+background and leaves the changes for review (below).
 
 1. **Moments.** For each speaker, the stretches where no one else talks
    within a second (diarized segments; parts of a segment where someone

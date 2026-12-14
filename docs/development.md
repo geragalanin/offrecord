@@ -73,8 +73,9 @@ app set to audio only) and `setup.html` for the first-launch permission setup.
 Settings → About and the sidebar take
 `?update=ready|password|downloading|installing|checking|failed|source|never`. The
 first meeting (Weekly product sync) shows names read from the video and a
-merge made from it (**Separate** works in the mock, and **Name from video**
-ends with "No new names in the video"); `?names=running|failed` shows
+merge made from it (**1 merged** unfolds it, **Separate** works in the mock, and
+**Read names again** ends with "No new names in the video");
+`?names=running|failed` shows
 naming in progress or failed, and `?names=stale` notes older than the
 names. Design review: onboarding has names waiting for review (**Names to
 review** in the sidebar opens it, with drawn frames, and **Apply** works):

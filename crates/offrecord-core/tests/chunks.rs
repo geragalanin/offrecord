@@ -144,8 +144,9 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
     );
 }
 
-/// How long the mocked provider takes to answer.
-const ANSWER: std::time::Duration = std::time::Duration::from_secs(4);
+/// How long the mocked provider takes to answer: well over what a slow CI
+/// machine needs to encode a part (4.4 s on the Intel Mac).
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Notes when each request arrives, then answers after a delay.
 struct Arrivals(std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>);

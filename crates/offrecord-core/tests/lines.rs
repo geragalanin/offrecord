@@ -403,7 +403,7 @@ impl Respond for KeyRevoked {
             0 => ResponseTemplate::new(401)
                 .set_delay(std::time::Duration::from_millis(500))
                 .set_body_json(json!({"error": {"message": "Incorrect API key"}})),
-            _ => ResponseTemplate::new(429).insert_header("retry-after", "30"),
+            _ => ResponseTemplate::new(429).insert_header("retry-after", "60"),
         }
     }
 }
@@ -431,7 +431,8 @@ async fn a_bad_key_ends_it_without_waiting_for_the_rest() {
         .await
         .unwrap_err();
     assert!(e.to_string().contains("Incorrect API key"), "{e}");
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    // Less than one such wait, with time to encode on a slow machine.
+    assert!(started.elapsed().as_secs() < 50, "{:?}", started.elapsed());
     // Nobody asked twice.
     let asked = server.received_requests().await.unwrap().len();
     assert!(asked <= 16, "{asked} requests");

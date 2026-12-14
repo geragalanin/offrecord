@@ -458,7 +458,7 @@ mod tests {
             stop.store(true, Ordering::Relaxed);
         });
         assert!(answer.is_err());
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[tokio::test]

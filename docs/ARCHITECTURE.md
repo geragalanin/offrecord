@@ -599,8 +599,9 @@ still work.
 ## Storage
 
 The meeting page shows how much space the meeting takes next to its length:
-the whole folder, with the video's part in the tooltip
-(`storage::meeting_size`). **Settings → Storage** has the total of the library.
+its folder without the temporary files of a running job, with the video's part
+in the tooltip (`storage::meeting_size`). **Settings → Storage** has the total
+of the library.
 
 Videos take most of the library's space. **Keep audio only**
 (`offrecord_core::storage`) extracts the video's sound into an `.m4a` file

@@ -1123,7 +1123,8 @@ export function MeetingView({
               </button>
             )}
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <div className="mr-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-muted">
+              {/* One line with the tags, twice as far apart. */}
+              <div className="contents text-[13px] text-fg-muted *:mr-1.5">
                 <span>{formatDateTime(meeting.started_at)}</span>
                 {meeting.duration_ms ? <span>{formatDuration(meeting.duration_ms)}</span> : null}
                 <DiskSize size={detail.size} />

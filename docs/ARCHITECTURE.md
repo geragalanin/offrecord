@@ -642,6 +642,12 @@ for review (below).
    the disagreements the tally needs.
 5. **Plan.** Speakers whose frames agree on the same person (names compared
    without case and spacing) are one person the transcript split in two:
+   A name something covers in part is copied as far as it can be read
+   ("…lena Ivanova") and completed in code, when exactly one name that another
+   frame or the call page shows whole fits it. Apps shorten long names, and
+   the extension's own recording pill used to lie over the name on Meet's
+   bottom left tile, which left three of five voices unnamed in a real call.
+   New recordings have the pill in Meet's bottom bar.
    a long recording is transcribed in parts and someone silent where two
    parts meet gets a new id (see [Long recordings](#long-recordings)), and
    diarizers split voices too. They are merged into the one who talks
@@ -670,10 +676,12 @@ complete:
   never in the longest ones.
 - Every frame that names anyone must name the same person, and at least three
   must.
-- No frame may show another participant but the user. Three more frames, of
-  the user talking, tell which name is on the user's own tile; the call page
-  or the user's name in Offrecord may say it too. A name nobody can place may
-  be a second person, so the side stays "Others".
+- No frame may show another participant but the user. Up to five more frames,
+  of the user talking, tell which name is on the user's own tile: the one
+  marked in every one of them that marks anybody, three at least, and not a
+  name the others' frames show talking (some layouts keep showing whoever
+  spoke last). The call page or the user's name in Offrecord may say it too. A
+  name nobody can place may be a second person, so the side stays "Others".
 
 A wrong name on a whole side of a call is worse than "Others", so any doubt
 leaves it. When the call page listed the participants, no frames are read: one
@@ -682,11 +690,13 @@ that only ever shows whoever talks, with a second person who said a few words
 between the frames.
 
 Frames don't split a group, although each shows who talks. They show it at
-one moment, and the apps move the mark about a second late: short replies
-never get one, and where a line passes from one person to the next stays
-unknown, with no word times to cut the text at. A frame for every line would
-also cost more than a transcription with speaker labels. So a group call gets
-"Others", and the app says which keys would tell them apart.
+one moment, and the apps move the mark about a second late, so short replies
+never get one; and where a line passes from one person to the next stays
+unknown, with no word times to cut the text at. Naming line by line would take
+a frame for each: at the price of a real run (15 frames, $0.10) that is about
+a dollar for a 90-minute call, three times what a transcription with speaker
+labels costs. So a group call gets "Others", and the app says which keys would
+tell them apart.
 
 **Review for meetings that already had speakers.** Right after
 transcription the changes go in at once (`naming::Mode::Apply`): every name

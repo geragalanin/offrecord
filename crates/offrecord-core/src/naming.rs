@@ -71,6 +71,10 @@ const MAX_FRAMES: usize = 24;
 const LONE_PARTS: usize = 6;
 /// How many of those must show a name before it counts for the whole call.
 const LONE_AGREEING: usize = 3;
+/// Frames of the user talking, to learn the name on their own tile, and how
+/// many must agree on it.
+const OWN_FRAMES: usize = 5;
+const OWN_AGREEING: usize = 3;
 /// Frames of one speaker are taken this far apart when the talk allows, so
 /// they show different moments (and layouts).
 const SPREAD_MS: u64 = 60_000;
@@ -229,6 +233,7 @@ pub fn pick_moments(segments: &[Segment], skip: &dyn Fn(&str) -> bool) -> Vec<Mo
             break;
         }
         let mut all = stretches.remove(id).unwrap_or_default();
+        let per = if id == ME { OWN_FRAMES } else { per };
         if id == REMOTE {
             out.extend(spread(&all, LONE_PARTS).into_iter().map(|at_ms| Moment {
                 speaker: id.to_string(),
@@ -312,6 +317,21 @@ fn lone_voice(sightings: &[&Sighting], user: &[String]) -> Option<String> {
             .flat_map(|s| &s.names)
             .all(|n| known(&name_key(n))))
     .then(|| name.to_string())
+}
+
+/// The name on the user's own tile, from frames taken while they talk
+/// (`own`): the one marked in every frame that marks anybody, three at least.
+/// Not a name that `others` show talking: some layouts keep showing whoever
+/// spoke last while the user talks.
+fn own_tile(own: &[&Sighting], others: &[&Sighting]) -> Option<String> {
+    let marked = |frames: &[&Sighting]| -> Vec<String> {
+        let keys = frames.iter().map(|s| name_key(&s.speaker));
+        keys.filter(|k| !k.is_empty()).collect()
+    };
+    let named = marked(own);
+    let key = named.first()?;
+    (named.len() >= OWN_AGREEING && named.iter().all(|n| n == key) && !marked(others).contains(key))
+        .then(|| key.clone())
 }
 
 /// The user's names, as compared: on the call page or given to the speaker
@@ -441,15 +461,15 @@ pub fn tally(
         }
     }
     if mixed {
-        let seen: Vec<&Sighting> = moments
-            .iter()
-            .zip(sightings)
-            .filter(|(m, _)| m.speaker == REMOTE)
-            .map(|(_, s)| s)
-            .collect();
-        // Who the app marks while the user talks is the user, whatever
-        // their tile says.
-        let tile = out.get(ME).and_then(|v| v.name.as_deref()).map(name_key);
+        let of = |id: &str| -> Vec<&Sighting> {
+            let pairs = moments.iter().zip(sightings);
+            pairs
+                .filter(|(m, _)| m.speaker == id)
+                .map(|(_, s)| s)
+                .collect()
+        };
+        let seen = of(REMOTE);
+        let tile = own_tile(&of(ME), &seen);
         let user: Vec<String> = user.iter().cloned().chain(tile).collect();
         if let Some(name) = lone_voice(&seen, &user) {
             let verdict = Verdict {
@@ -620,7 +640,7 @@ fn participants_seen(sightings: &[Sighting]) -> Vec<crate::meeting::Participant>
         let mut in_frame: Vec<String> = Vec::new();
         for n in &s.names {
             let (name, key) = (n.trim(), name_key(n));
-            if name.is_empty() || in_frame.contains(&key) {
+            if name.is_empty() || name.contains(CUT) || in_frame.contains(&key) {
                 continue;
             }
             in_frame.push(key.clone());
@@ -651,14 +671,17 @@ fn instruction() -> String {
 or glow around their tile, an animated sound or microphone indicator next to their name, or \
 the main tile of a layout that follows whoever talks. Copy the name exactly as the app shows \
 it, without additions such as \"(Host)\", \"(Guest)\", \"(External)\" or pronouns. Leave it \
-empty when nobody is clearly marked, when you cannot read the marked tile's name, or when you \
-are unsure. Never guess a name from a face, and never take one from the content of a shared \
+empty when nobody is clearly marked, when you cannot read any of the marked tile's name, or \
+when you are unsure. When something covers a part of the name or the app shortens it, copy the \
+letters you can read and put \"…\" for the rest (\"…lena Ivanova\", \"Alexandra K…\"); do not \
+complete it, even when you think you know it. Never guess a name from a face, and never take one from the content of a shared \
 screen.\n\
 - `is_self`: true when the participant marked as talking is the person who recorded the call: \
 their own tile, labeled \"You\" or the same in another language. Put their name in `speaker` \
 only if the tile shows it.\n\
 - `names`: every participant name you can read on tiles or in a participant list, exactly as \
-shown and without additions (the `speaker` name too); not \"You\". Empty when there are \
+shown and without additions (the `speaker` name too), with \"…\" for a part you cannot read; \
+not \"You\". Empty when there are \
 none.\n\
 Answer for every frame, in order."
         .to_string()
@@ -731,8 +754,68 @@ struct FrameAnswer {
     sighting: Sighting,
 }
 
+/// What stands for the covered part of a name.
+const CUT: char = '…';
+/// A part of a name needs this many letters to tell whose it is.
+const PART_LETTERS: usize = 3;
+
+/// A name as the model gives it, with one sign for what is covered.
+fn cut_name(name: &str) -> String {
+    name.trim().replace("...", "…")
+}
+
+/// The one of `known` a partly covered name ("…lena", "Alexandra K…") must
+/// be. `None` when none or several fit.
+fn whole_name<'a>(part: &str, known: &'a [String]) -> Option<&'a String> {
+    let key = name_key(part);
+    let (start, end) = key.split_once(CUT)?;
+    let (start, end) = (start.trim(), end.trim_start_matches(CUT).trim());
+    let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    if letters(start) + letters(end) < PART_LETTERS {
+        return None;
+    }
+    let mut fits = known.iter().filter(|name| {
+        let name = name_key(name);
+        name.len() > start.len() + end.len() && name.starts_with(start) && name.ends_with(end)
+    });
+    let one = fits.next()?;
+    fits.next().is_none().then_some(one)
+}
+
+/// Completes names that something covers in some frames (call apps shorten
+/// long ones, and our own recording pill once lay over the bottom left tile)
+/// from the frames that show them whole and from `listed`, the call page's
+/// names. A speaker whose name stays a part is nobody; a part among the names
+/// stays, since somebody is there.
+fn complete_names(sightings: &mut [Sighting], listed: &[String]) {
+    let mut known: Vec<String> = Vec::new();
+    for name in sightings.iter().flat_map(|s| &s.names).chain(listed) {
+        let key = name_key(name);
+        if !key.is_empty() && !key.contains(CUT) && !known.iter().any(|k| name_key(k) == key) {
+            known.push(name.trim().to_string());
+        }
+    }
+    for s in sightings {
+        for name in s.names.iter_mut().chain(std::iter::once(&mut s.speaker)) {
+            if name.contains(CUT)
+                && let Some(whole) = whole_name(name, &known)
+            {
+                *name = whole.clone();
+            }
+        }
+        if s.speaker.contains(CUT) {
+            s.speaker.clear();
+        }
+    }
+}
+
 /// The answers in frame order (a frame the model skipped saw nothing).
-fn sightings_from(value: serde_json::Value, frames: usize) -> Result<Vec<Sighting>, NamingError> {
+/// `listed` are the names the call page gave.
+fn sightings_from(
+    value: serde_json::Value,
+    frames: usize,
+    listed: &[String],
+) -> Result<Vec<Sighting>, NamingError> {
     let answer: Answer =
         serde_json::from_value(value).map_err(|e| NamingError::Shape(e.to_string()))?;
     let mut out = vec![Sighting::default(); frames];
@@ -742,14 +825,21 @@ fn sightings_from(value: serde_json::Value, frames: usize) -> Result<Vec<Sightin
             .and_then(|i| out.get_mut(i))
         {
             let mut seen = a.sighting;
-            // A name marked as talking can be read in the frame. One that
-            // is not among the frame's names was guessed: a model that
-            // can't see the image may answer anyway.
-            let key = name_key(&seen.speaker);
-            if !key.is_empty() && !seen.names.iter().any(|n| name_key(n) == key) {
-                seen.speaker.clear();
+            seen.speaker = cut_name(&seen.speaker);
+            for name in &mut seen.names {
+                *name = cut_name(name);
             }
             *slot = seen;
+        }
+    }
+    complete_names(&mut out, listed);
+    for seen in &mut out {
+        // A name marked as talking can be read in the frame. One that is not
+        // among the frame's names was guessed: a model that can't see the
+        // image may answer anyway.
+        let key = name_key(&seen.speaker);
+        if !key.is_empty() && !seen.names.iter().any(|n| name_key(n) == key) {
+            seen.speaker.clear();
         }
     }
     Ok(out)
@@ -905,6 +995,7 @@ async fn run(
     let video = video_path(dir, meeting).ok_or(NamingError::NoVideo)?;
     let transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
     let call_page = attribution::read_participants(dir);
+    let listed: Vec<String> = call_page.iter().map(|p| p.name.clone()).collect();
     let skip = |id: &str| {
         (id == REMOTE && !may_be_one_person(&call_page))
             || meeting
@@ -970,7 +1061,7 @@ async fn run(
             let client = LlmClient::new(&resolved, key)?;
             let resp = client.complete_json(&req).await?;
             spent = resp.usage;
-            let sightings = sightings_from(resp.value, asked.len())?;
+            let sightings = sightings_from(resp.value, asked.len(), &listed)?;
             Ok::<_, NamingError>((sightings, resp.model))
         }
         .await;
@@ -1553,14 +1644,30 @@ mod tests {
         assert_eq!(lone(&call, &[], &["Georgy G."]).as_deref(), Some("Anna"));
         // The other name is the user's when it is marked while they talk,
         // known under another spelling or not at all.
-        let own = [("Georgy G.", both), ("Georgy G.", both)];
+        let own = [("Georgy G.", both); 3];
         assert_eq!(lone(&call, &own, &["Georgy"]).as_deref(), Some("Anna"));
         assert_eq!(lone(&call, &own, &[]).as_deref(), Some("Anna"));
         // Nothing says so: it may be a second person who was never caught
         // talking, next to a user whose own tile is hidden.
         assert_eq!(lone(&call, &[], &[]), None);
         assert_eq!(lone(&call, &[], &["Gera"]), None);
-        assert_eq!(lone(&call, &[("", both), ("", both)], &["Gera"]), None);
+        assert_eq!(lone(&call, &[("", both); 5], &["Gera"]), None);
+        // The layout shows whoever spoke last while the user talks.
+        let last = [("Anna", both); 5];
+        assert_eq!(lone(&call, &last, &["Georgy G."]).as_deref(), Some("Anna"));
+        assert_eq!(lone(&call, &last, &[]), None);
+        // A second person's mark lingers into the user's lines: too few to
+        // take them for the user, or not in all of them.
+        let three: &[&str] = &["Anna", "Boris"];
+        let group = [("Anna", three); 8];
+        assert_eq!(lone(&group, &[("Boris", three); 2], &[]), None);
+        let mixed = [
+            ("Boris", three),
+            ("Boris", three),
+            ("Boris", three),
+            ("Anna", three),
+        ];
+        assert_eq!(lone(&group, &mixed, &[]), None);
         // Nobody else in sight at all.
         let only: &[&str] = &["Anna"];
         let alone = [("Anna", only), ("Anna", only), ("Anna", only)];
@@ -1991,13 +2098,57 @@ mod tests {
             {"frame": 9, "speaker": "Nobody", "is_self": false, "names": []},
             {"frame": 0, "speaker": "Zero", "is_self": false, "names": []}
         ]});
-        let s = sightings_from(value, 3).unwrap();
+        let s = sightings_from(value, 3, &[]).unwrap();
         assert_eq!(s[0], Sighting::default());
         assert_eq!(s[1].speaker, "Anna");
         // Not readable in its own frame: a guess.
         assert_eq!(s[2].speaker, "");
         assert_eq!(s[2].names, ["Boris"]);
-        assert!(sightings_from(json!({"nope": 1}), 1).is_err());
+        assert!(sightings_from(json!({"nope": 1}), 1, &[]).is_err());
+    }
+
+    #[test]
+    fn a_partly_covered_name_is_completed_from_other_frames() {
+        let frame = |n: i64, speaker: &str, names: &[&str]| json!({"frame": n, "speaker": speaker, "is_self": false, "names": names});
+        let value = json!({"frames": [
+            frame(1, "Milena Ivanova", &["Milena Ivanova", "Boris Petrov"]),
+            // Something lies over the beginning; another app spells it "...".
+            frame(2, "…lena Ivanova", &["…lena Ivanova", "Boris Petrov"]),
+            frame(3, "...ivanova", &["Boris Petrov", "...Ivanova"]),
+            // The call page's name, which no frame shows whole.
+            frame(4, "Alexandra K…", &["Alexandra K…"]),
+        ]});
+        let listed = ["Alexandra Konstantinopolskaya".to_string()];
+        let s = sightings_from(value, 4, &listed).unwrap();
+        assert_eq!(s[1].speaker, "Milena Ivanova");
+        assert_eq!(s[1].names, ["Milena Ivanova", "Boris Petrov"]);
+        assert_eq!(s[2].speaker, "Milena Ivanova");
+        assert_eq!(s[3].speaker, "Alexandra Konstantinopolskaya");
+    }
+
+    #[test]
+    fn a_part_that_fits_nobody_or_several_names_nobody() {
+        let known = ["Anna Petrova".to_string(), "Inna Petrova".to_string()];
+        assert_eq!(whole_name("…nna Petrova", &known), None);
+        assert_eq!(whole_name("An… Petrova", &known), Some(&known[0]));
+        assert_eq!(whole_name("…va", &known[..1]), None, "too short");
+        assert_eq!(whole_name("…", &known[..1]), None);
+        assert_eq!(whole_name("…Sidorova", &known), None);
+        assert_eq!(whole_name("Anna Petrova", &known), None, "not a part");
+
+        // Two frames with the same part don't make a name of it, and it is
+        // no participant; but somebody is there.
+        let value = json!({"frames": [
+            {"frame": 1, "speaker": "…orova", "is_self": false, "names": ["…orova", "Boris"]},
+            {"frame": 2, "speaker": "…orova", "is_self": false, "names": ["…orova", "Boris"]}
+        ]});
+        let s = sightings_from(value, 2, &[]).unwrap();
+        assert!(s.iter().all(|s| s.speaker.is_empty()));
+        let seen: Vec<String> = participants_seen(&s).into_iter().map(|p| p.name).collect();
+        assert_eq!(seen, ["Boris"]);
+        let boris: &[&str] = &["Boris", "…orova"];
+        let call = [("Boris", boris), ("Boris", boris), ("Boris", boris)];
+        assert_eq!(lone(&call, &[], &[]), None);
     }
 
     #[test]

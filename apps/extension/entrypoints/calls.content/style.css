@@ -5,8 +5,11 @@
 
 .root {
   position: fixed;
-  left: 16px;
-  bottom: 96px;
+  /* In Meet's bottom bar, left of the call controls and right of its corner
+     button. Above the bar the recording shows it over the name on the bottom
+     left tile, which then can't be read from the video. */
+  left: 72px;
+  bottom: 24px;
   z-index: 2147483000;
   display: flex;
   flex-direction: column;

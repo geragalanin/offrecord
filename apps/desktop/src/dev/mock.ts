@@ -378,8 +378,8 @@ const detail: MeetingDetail = {
   summary_markdown:
     "# Weekly product sync\n\nThe team confirmed the Friday release and agreed to start the onboarding redesign next sprint.\n\n## Key points\n\n- QA signed off; the release stays on Friday [00:09].\n- Analytics events for the new signup flow are the only blocker [00:20].\n- Onboarding mockups are final; the checklist moves into the sidebar [00:44].\n\n## Decisions\n\n- Ship the release first, start onboarding next sprint [01:02].\n\n## Action items\n\n- [ ] Merge the signup analytics events — **Sergey Ivanov** (due Wednesday) [00:31]\n- [ ] Write and share the release notes — **Anna Petrova** (due Thursday) [01:11]\n",
   busy: false,
-  estimated_cost_usd: 0.08,
-  stt_provider: "xAI (Grok)",
+  estimated_cost_usd: 0.17,
+  stt_provider: "OpenRouter",
 };
 
 const teams: CallAppView = {

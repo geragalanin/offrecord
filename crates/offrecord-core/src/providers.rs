@@ -150,8 +150,8 @@ pub const PROVIDERS: &[ProviderSpec] = &[
 ];
 
 /// Auto order for transcription (best first). OpenRouter runs ElevenLabs
-/// Scribe v2, the most accurate of the three in public benchmarks;
-/// docs/ARCHITECTURE.md ("Choosing providers") has the numbers.
+/// Scribe v2, which has the fewest errors of the three when words and speakers
+/// count together; docs/ARCHITECTURE.md ("Choosing providers") has the numbers.
 pub const STT_ORDER: &[&str] = &["openrouter", "xai", "openai"];
 /// Auto order for notes (best first). Local servers are used only when chosen.
 pub const LLM_ORDER: &[&str] = &["anthropic", "openai", "xai", "gemini", "openrouter"];
@@ -298,8 +298,9 @@ pub fn resolve_llm(cfg: &Config, has_key: &dyn Fn(&str) -> bool) -> Result<Resol
     llm_candidates(cfg, has_key).map(|mut v| v.remove(0))
 }
 
-/// Whether an HTTP status means "try another provider": bad or missing key,
-/// no balance/quota, rate limits that outlived retries, outages.
+/// Whether an HTTP status means "try another provider" for notes: bad or
+/// missing key, no balance/quota, rate limits that outlived retries, outages.
+/// Transcription hands over on any status (`SttError::should_failover`).
 pub fn is_failover_status(status: u16) -> bool {
     matches!(status, 401 | 402 | 403 | 404 | 408 | 429) || status >= 500
 }

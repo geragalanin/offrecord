@@ -67,13 +67,22 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
         secrets::set_api_key(p, "k").unwrap();
     }
 
-    let openrouter = out_of_balance().await;
+    // A refusal only this provider gives must not end the job either.
+    let openrouter = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": {"code": 400, "message": "diarize is not supported by this provider"}
+        })))
+        .expect(1)
+        .mount(&openrouter)
+        .await;
     let xai = out_of_balance().await;
     let anthropic = out_of_balance().await;
     let openai = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/audio/transcriptions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "language": "eng",
             "segments": [
                 {"speaker": "A", "start": 0.0, "end": 1.0, "text": "We ship on Friday."},
                 {"speaker": "B", "start": 1.2, "end": 1.9, "text": "I'll write the release notes."}
@@ -108,7 +117,8 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     let dir = tmp.path().join("m");
     audio_meeting(&ff, &dir);
 
-    // Auto: OpenRouter, then xAI (both out of balance), then OpenAI.
+    // Auto: OpenRouter (turns the request down), then xAI (out of balance),
+    // then OpenAI.
     let stt_usage = transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
     assert_eq!(stt_usage.provider, "openai");
     let audio_ms = stt_usage.audio_ms.unwrap();
@@ -116,13 +126,14 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     let expected = 0.36 * audio_ms as f64 / 3_600_000.0;
     assert!((stt_usage.cost_usd.unwrap() - expected).abs() < 1e-9);
     let m = Meeting::load(&dir).unwrap();
+    // Sent as the hint the next time, so it has to be a code providers take.
+    assert_eq!(m.language.as_deref(), Some("en"));
     let info = m.transcription.unwrap();
     assert_eq!(info.provider, "openai");
     let failed: Vec<&str> = info.failed.iter().map(|f| f.provider.as_str()).collect();
     assert_eq!(failed, ["openrouter", "xai"]);
-    for f in &info.failed {
-        assert!(f.error.contains("Insufficient balance"), "{}", f.error);
-    }
+    assert!(info.failed[0].error.contains("diarize is not supported"));
+    assert!(info.failed[1].error.contains("Insufficient balance"));
 
     // Auto: Claude first (out of balance), then OpenAI.
     let (notes, records) = summarize_meeting(&dir, &cfg, None).await;

@@ -12,6 +12,7 @@ use crate::audio::{self, PartRange, UploadLimits, UploadPart};
 use crate::config::Config;
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::fsutil;
+use crate::language;
 use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
 use crate::pricing;
 use crate::providers::{ResolveError, stt_candidates};
@@ -159,7 +160,7 @@ async fn transcribe_file(
     let mut raws = Vec::new();
     for result in results {
         for (part, r) in result? {
-            language = language.or(r.language);
+            language = language.or(r.language.map(|l| language::hint(&l).unwrap_or(l)));
             raws.push(r.raw);
             let mut segments = r.segments;
             for s in &mut segments {
@@ -298,7 +299,8 @@ fn reported_cost(raws: &[serde_json::Value]) -> Option<f64> {
 
 impl PipelineError {
     /// Errors where another provider may succeed (key, balance, outage,
-    /// unexpected answer). Local problems (files, ffmpeg) are not retried.
+    /// refusal, unexpected answer). Local problems (files, ffmpeg) are not
+    /// retried.
     pub fn should_failover(&self) -> bool {
         match self {
             Self::Stt(e) => e.should_failover(),
@@ -325,7 +327,8 @@ async fn run_transcription(
     let language = meeting
         .language
         .clone()
-        .or(cfg.transcription.language.clone());
+        .or(cfg.transcription.language.clone())
+        .and_then(|l| language::hint(&l));
     let work = dir.join(".work");
     // Loudness of the two tracks: tells the user's voice from the others in
     // every part of a long recording and when naming speakers.

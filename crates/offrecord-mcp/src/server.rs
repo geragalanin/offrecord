@@ -1,15 +1,16 @@
-//! MCP tools over the user's Offrecord library (read-only).
+//! MCP tools over the user's Offrecord library. They read it, except
+//! `add_tags` and `remove_tags`, which change meetings' tags.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use offrecord_core::config::Config;
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{Meeting, StageStatus};
 use offrecord_core::transcript::{TRANSCRIPT_MD, Transcript, format_timestamp};
-use offrecord_core::{mcp_clients, paths};
+use offrecord_core::{mcp_clients, paths, tags};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -30,14 +31,26 @@ computer. Find a meeting with `list_recordings` (by date) or `search_transcripts
 what it was about or what was decided, read its AI notes with `get_recording` first. For a detail, \
 use `search_transcripts` with `meeting_id` and `context`. Read `get_transcript` when the exact \
 words or the whole conversation matter; a long one comes in parts, so read them all before you \
-speak about the whole meeting. Speaker names come from the meeting; 'Me' or the user's own name \
-is the user. Timestamps are positions in the recording.";
+speak about the whole meeting. The user groups meetings with tags (a client, a project, a kind of \
+call): `list_tags` lists them, and `tag` narrows `list_recordings` and `search_transcripts` to \
+one. `add_tags` and `remove_tags` change a meeting's tags, the only thing this server changes: \
+use them when the user asks you to tag meetings. Speaker names come from the meeting; 'Me' or \
+the user's own name is the user. Timestamps are positions in the recording.";
+
+/// Most meetings and tags one `add_tags` or `remove_tags` call takes.
+const MAX_TAG_EDIT_IDS: usize = 500;
+const MAX_TAG_EDIT_TAGS: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct OffrecordServer {
     /// Overrides for tests; `None` uses the app's real locations.
     index_path: Option<PathBuf>,
     library: Option<PathBuf>,
+    /// Tool calls run concurrently (agents send several at once): tag edits
+    /// take turns, so a new tag sent in two spellings gets one, from the call
+    /// that comes first. (`Meeting::update` keeps edits of one `meeting.json`
+    /// from undoing each other, the app's included.)
+    edit_lock: Arc<Mutex<()>>,
     tool_router: ToolRouter<Self>,
     /// The app that started this process is recorded (stdio: one app each).
     client_recorded: Arc<AtomicBool>,
@@ -57,6 +70,9 @@ pub struct ListParams {
     /// `recorded` (by Offrecord) or `imported` (added from files).
     #[serde(default)]
     pub source: Option<String>,
+    /// Only meetings with this tag (any case); see `list_tags`.
+    #[serde(default)]
+    pub tag: Option<String>,
     /// Maximum number of meetings (default 50).
     #[serde(default)]
     pub limit: Option<u32>,
@@ -72,6 +88,7 @@ pub struct RecordingSummary {
     /// `recorded` or `imported`.
     pub source: String,
     pub platform: Option<String>,
+    pub tags: Vec<String>,
     pub has_transcript: bool,
     pub has_notes: bool,
 }
@@ -103,6 +120,7 @@ pub struct RecordingDetails {
     pub source: String,
     pub platform: Option<String>,
     pub language: Option<String>,
+    pub tags: Vec<String>,
     pub participants: Vec<String>,
     pub speakers: Vec<SpeakerInfo>,
     /// `pending`, `running`, `done`, `failed` or `skipped`.
@@ -133,6 +151,9 @@ pub struct SearchParams {
     /// Words to look for (any language). A line matches when it has all of
     /// them, so use one or two words and try other forms of a word.
     pub query: String,
+    /// Only meetings with this tag (any case); see `list_tags`.
+    #[serde(default)]
+    pub tag: Option<String>,
     /// Maximum number of hits (default 20).
     #[serde(default)]
     pub limit: Option<u32>,
@@ -166,6 +187,54 @@ pub struct SearchResults {
     /// There are more hits than these: raise `limit` or use other words. When
     /// the answer is long already, use less `context` or a `meeting_id`.
     pub more: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TagInfo {
+    pub name: String,
+    /// How many meetings have it.
+    pub recordings: usize,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TagList {
+    pub tags: Vec<TagInfo>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TagEditParams {
+    /// Meeting ids from `list_recordings` or `search_transcripts`.
+    pub ids: Vec<String>,
+    /// Tag names (any case; a tag the library has keeps its spelling).
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RecordingTags {
+    pub id: String,
+    pub title: String,
+    /// The meeting's tags after the change.
+    pub tags: Vec<String>,
+    /// False when the meeting already had (or lacked) those tags.
+    pub changed: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TagEditFailure {
+    pub id: String,
+    pub error: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TagEditResult {
+    pub recordings: Vec<RecordingTags>,
+    /// Ids that match no meeting.
+    pub not_found: Vec<String>,
+    /// Meetings that could not be updated (an unreadable `meeting.json`);
+    /// the others in `recordings` were.
+    pub failed: Vec<TagEditFailure>,
+    /// Set when the search index could not be updated yet.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -253,6 +322,7 @@ impl OffrecordServer {
         Self {
             index_path,
             library,
+            edit_lock: Arc::new(Mutex::new(())),
             tool_router: Self::tool_router(),
             client_recorded: Arc::default(),
         }
@@ -315,6 +385,135 @@ impl OffrecordServer {
             .ok_or_else(|| format!("No recording with id `{id}`."))
     }
 
+    /// Every tag with its number of meetings: from the index, or from the
+    /// folders when there is no index yet.
+    fn tag_counts(&self) -> Result<Vec<index::TagCount>, String> {
+        if let Ok(conn) = self.open_index() {
+            return index::list_tags(&conn).map_err(|e| e.to_string());
+        }
+        let library = self
+            .library()
+            .ok_or("No library folder is configured in Offrecord.")?;
+        let mut by_key: std::collections::BTreeMap<String, index::TagCount> =
+            std::collections::BTreeMap::new();
+        for dir in index::scan_library(&library) {
+            let Ok(m) = Meeting::load(&dir) else { continue };
+            let mut seen = Vec::new();
+            for t in m.tags.iter().filter_map(|t| tags::normalize(t)) {
+                let key = tags::key(&t);
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key.clone());
+                by_key
+                    .entry(key)
+                    .or_insert(index::TagCount {
+                        name: t,
+                        meetings: 0,
+                    })
+                    .meetings += 1;
+            }
+        }
+        Ok(by_key.into_values().collect())
+    }
+
+    /// Adds or removes tags in each meeting, then re-indexes the changed
+    /// ones so `list_recordings` and `search_transcripts` see them at once.
+    /// The app notices the changed `meeting.json` files within seconds.
+    fn edit_tags(&self, p: TagEditParams, adding: bool) -> Result<TagEditResult, String> {
+        if p.ids.is_empty() {
+            return Err("Give at least one meeting id.".into());
+        }
+        if p.ids.len() > MAX_TAG_EDIT_IDS || p.tags.len() > MAX_TAG_EDIT_TAGS {
+            return Err(format!(
+                "At most {MAX_TAG_EDIT_IDS} meetings and {MAX_TAG_EDIT_TAGS} tags per call."
+            ));
+        }
+        let mut names = Vec::new();
+        for t in &p.tags {
+            let name = tags::normalize(t).ok_or_else(|| format!("`{t}` is not a tag name."))?;
+            if !names
+                .iter()
+                .any(|n: &String| tags::key(n) == tags::key(&name))
+            {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return Err("Give at least one tag.".into());
+        }
+        let _turn = self.edit_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if adding {
+            let existing = self.tag_counts().unwrap_or_default();
+            for name in &mut names {
+                *name = tags::canonical(existing.iter().map(|t| t.name.as_str()), name);
+            }
+        }
+
+        let mut result = TagEditResult {
+            recordings: Vec::new(),
+            not_found: Vec::new(),
+            failed: Vec::new(),
+            note: None,
+        };
+        let mut changed_dirs = Vec::new();
+        for id in &p.ids {
+            if result.recordings.iter().any(|r| &r.id == id) {
+                continue;
+            }
+            let Ok(dir) = self.meeting_dir(id) else {
+                result.not_found.push(id.clone());
+                continue;
+            };
+            let (add, remove) = if adding {
+                (names.as_slice(), &[][..])
+            } else {
+                (&[][..], names.as_slice())
+            };
+            // One broken meeting must not hide what happened to the others.
+            let (m, changed) = match tags::edit(&dir, add, remove) {
+                Ok(edited) => edited,
+                Err(e) => {
+                    result.failed.push(TagEditFailure {
+                        id: id.clone(),
+                        error: e.to_string(),
+                    });
+                    continue;
+                }
+            };
+            if changed {
+                changed_dirs.push(dir);
+            }
+            result.recordings.push(RecordingTags {
+                id: m.id,
+                title: m.title,
+                tags: m.tags,
+                changed,
+            });
+        }
+
+        if !changed_dirs.is_empty() {
+            let path = self.index_path.clone().unwrap_or_else(paths::index_db);
+            let reindexed = index::open_for_update(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|mut conn| {
+                    changed_dirs
+                        .iter()
+                        .try_for_each(|d| index::index_meeting(&mut conn, d).map(|_| ()))
+                        .map_err(|e| e.to_string())
+                });
+            if reindexed.is_err() {
+                result.note = Some(
+                    "Saved. The search index catches up within seconds while the Offrecord app \
+                     runs, or at its next launch; until then filtering by these tags may miss \
+                     them."
+                        .into(),
+                );
+            }
+        }
+        Ok(result)
+    }
+
     fn summary_of(m: &Meeting, dir: &Path) -> RecordingSummary {
         RecordingSummary {
             id: m.id.clone(),
@@ -323,6 +522,7 @@ impl OffrecordServer {
             duration_minutes: minutes(m.duration_ms),
             source: source(m),
             platform: m.platform.clone(),
+            tags: m.tags.clone(),
             has_transcript: dir.join("transcript.json").is_file(),
             has_notes: dir.join(SUMMARY_MD).is_file(),
         }
@@ -342,8 +542,11 @@ mod rusqlite_conn {
 
 #[tool_router(router = tool_router)]
 impl OffrecordServer {
-    /// List meetings, newest first, optionally filtered by words, dates or source.
-    #[tool(name = "list_recordings")]
+    /// List meetings, newest first, optionally filtered by words, dates, source or tag.
+    #[tool(
+        name = "list_recordings",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn list_recordings(
         &self,
         Parameters(p): Parameters<ListParams>,
@@ -352,6 +555,7 @@ impl OffrecordServer {
         let from_ms = p.from.as_deref().map(|d| date_ms(d, false)).transpose()?;
         let to_ms = p.to.as_deref().map(|d| date_ms(d, true)).transpose()?;
         let source = p.source.filter(|s| !s.is_empty());
+        let tag = p.tag.filter(|t| !t.trim().is_empty());
 
         // Matching meeting ids when a query is given.
         let matching: Option<Vec<String>> =
@@ -359,7 +563,11 @@ impl OffrecordServer {
                 Some(q) => {
                     let conn = self.open_index()?;
                     let mut ids: Vec<String> = Vec::new();
-                    for hit in index::search(&conn, q, 500).map_err(|e| e.to_string())? {
+                    let scope = index::Scope {
+                        tag: tag.as_deref(),
+                        ..Default::default()
+                    };
+                    for hit in index::search_in(&conn, q, scope, 500).map_err(|e| e.to_string())? {
                         if !ids.contains(&hit.meeting_id) {
                             ids.push(hit.meeting_id);
                         }
@@ -377,6 +585,7 @@ impl OffrecordServer {
                     source: source.clone(),
                     from_ms,
                     to_ms,
+                    tag: tag.clone(),
                     limit: None,
                 },
             )
@@ -406,6 +615,9 @@ impl OffrecordServer {
                     from_ms.is_none_or(|f| t >= f)
                         && to_ms.is_none_or(|e| t < e)
                         && source.as_deref().is_none_or(|s| s == self::source(m))
+                        && tag
+                            .as_deref()
+                            .is_none_or(|t| m.tags.iter().any(|x| tags::key(x) == tags::key(t)))
                 })
                 .collect();
             all.sort_by_key(|(m, _)| std::cmp::Reverse(m.started_at));
@@ -419,7 +631,10 @@ impl OffrecordServer {
     }
 
     /// Details of one meeting: participants, speakers, processing status and AI notes.
-    #[tool(name = "get_recording")]
+    #[tool(
+        name = "get_recording",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn get_recording(
         &self,
         Parameters(p): Parameters<IdParams>,
@@ -434,6 +649,7 @@ impl OffrecordServer {
             source: source(&m),
             platform: m.platform.clone(),
             language: m.language.clone(),
+            tags: m.tags.clone(),
             participants: m.participants.iter().map(|p| p.name.clone()).collect(),
             speakers: m
                 .speakers
@@ -454,7 +670,10 @@ impl OffrecordServer {
     /// What was said in a meeting, as `[time] Speaker: text` lines. Use
     /// `start`/`end` to read around a moment. A long transcript comes in
     /// parts: the answer says which lines it has and how to get the next ones.
-    #[tool(name = "get_transcript")]
+    #[tool(
+        name = "get_transcript",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn get_transcript(
         &self,
         Parameters(p): Parameters<TranscriptParams>,
@@ -536,9 +755,13 @@ impl OffrecordServer {
         Ok(out)
     }
 
-    /// Full-text search in transcripts, titles and notes of all meetings, or
-    /// of one with `meeting_id`. `context` adds the lines around each hit.
-    #[tool(name = "search_transcripts")]
+    /// Full-text search in transcripts, titles and notes of all meetings, of
+    /// one with `meeting_id`, or of those with `tag`. `context` adds the lines
+    /// around each hit.
+    #[tool(
+        name = "search_transcripts",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn search_transcripts(
         &self,
         Parameters(p): Parameters<SearchParams>,
@@ -553,8 +776,12 @@ impl OffrecordServer {
             self.meeting_dir(id)?;
         }
         // One more than asked for tells whether there are more.
+        let scope = index::Scope {
+            meeting_id,
+            tag: p.tag.as_deref().filter(|t| !t.trim().is_empty()),
+        };
         let mut found =
-            index::search_in(&conn, &p.query, meeting_id, limit + 1).map_err(|e| e.to_string())?;
+            index::search_in(&conn, &p.query, scope, limit + 1).map_err(|e| e.to_string())?;
         let mut more = found.len() > limit;
         found.truncate(limit);
 
@@ -621,9 +848,65 @@ impl OffrecordServer {
         Ok(Json(SearchResults { hits, more }))
     }
 
+    /// The user's tags with how many meetings have each, by name.
+    #[tool(
+        name = "list_tags",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn list_tags(&self) -> Result<Json<TagList>, String> {
+        let counts = self.tag_counts()?;
+        Ok(Json(TagList {
+            tags: counts
+                .into_iter()
+                .map(|t| TagInfo {
+                    name: t.name,
+                    recordings: t.meetings,
+                })
+                .collect(),
+        }))
+    }
+
+    /// Adds tags to meetings. A tag the library already has keeps its
+    /// spelling; meetings that have the tag stay as they are.
+    #[tool(
+        name = "add_tags",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn add_tags(
+        &self,
+        Parameters(p): Parameters<TagEditParams>,
+    ) -> Result<Json<TagEditResult>, String> {
+        self.edit_tags(p, true).map(Json)
+    }
+
+    /// Removes tags from meetings (any case). The meetings themselves stay.
+    #[tool(
+        name = "remove_tags",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn remove_tags(
+        &self,
+        Parameters(p): Parameters<TagEditParams>,
+    ) -> Result<Json<TagEditResult>, String> {
+        self.edit_tags(p, false).map(Json)
+    }
+
     /// Absolute paths of a meeting's files (video/audio, separate tracks,
     /// transcript, notes), for tools that read files directly.
-    #[tool(name = "get_recording_files")]
+    #[tool(
+        name = "get_recording_files",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn get_recording_files(
         &self,
         Parameters(p): Parameters<IdParams>,
@@ -699,6 +982,7 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap(),
         );
         m.duration_ms = Some(125_000);
+        m.tags = vec!["Acme".into()];
         m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let dir = lib.join("2026").join("2026-12-01 10.00 Budget review");
         std::fs::create_dir_all(&dir).unwrap();
@@ -773,12 +1057,14 @@ mod tests {
                 from: Some("2026-12-01".into()),
                 to: Some("2026-12-01".into()),
                 source: Some("recorded".into()),
+                tag: Some("acme".into()),
                 limit: None,
             }))
             .await
             .unwrap();
         assert_eq!(list.recordings.len(), 1);
         assert_eq!(list.recordings[0].duration_minutes, Some(2));
+        assert_eq!(list.recordings[0].tags, ["Acme"]);
         assert!(list.recordings[0].has_transcript && list.recordings[0].has_notes);
 
         let Json(none) = server
@@ -787,21 +1073,57 @@ mod tests {
                 from: None,
                 to: None,
                 source: None,
+                tag: None,
                 limit: None,
             }))
             .await
             .unwrap();
         assert!(none.recordings.is_empty());
 
+        let Json(other_tag) = server
+            .list_recordings(Parameters(ListParams {
+                query: Some("marketing".into()),
+                from: None,
+                to: None,
+                source: None,
+                tag: Some("Hiring".into()),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        assert!(other_tag.recordings.is_empty());
+
+        let Json(tags) = server.list_tags().await.unwrap();
+        assert_eq!(tags.tags.len(), 1);
+        assert_eq!(
+            (tags.tags[0].name.as_str(), tags.tags[0].recordings),
+            ("Acme", 1)
+        );
+
         let Json(found) = server
             .search_transcripts(Parameters(SearchParams {
                 query: "marketing".into(),
+                tag: None,
                 limit: None,
                 meeting_id: None,
                 context: None,
             }))
             .await
             .unwrap();
+        // `tag` narrows the search to the meetings with it, in any case.
+        for (tag, any) in [("ACME", true), ("Hiring", false)] {
+            let Json(scoped) = server
+                .search_transcripts(Parameters(SearchParams {
+                    query: "marketing".into(),
+                    tag: Some(tag.into()),
+                    limit: None,
+                    meeting_id: None,
+                    context: None,
+                }))
+                .await
+                .unwrap();
+            assert_eq!(!scoped.hits.is_empty(), any, "{tag}");
+        }
         assert_eq!(found.hits[0].meeting_id, id);
         assert_eq!(found.hits[0].speaker.as_deref(), Some("Anna"));
         assert_eq!(found.hits[0].at.as_deref(), Some("00:00"));
@@ -824,6 +1146,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(details.transcript_status, "pending");
+        assert_eq!(details.tags, ["Acme"]);
         assert!(details.notes_markdown.unwrap().contains("Approved"));
 
         let Json(files) = server
@@ -963,6 +1286,7 @@ mod tests {
             server
                 .search_transcripts(Parameters(SearchParams {
                     query: query.into(),
+                    tag: None,
                     limit,
                     meeting_id: meeting_id.map(String::from),
                     context,
@@ -1044,6 +1368,7 @@ mod tests {
     fn search_params(query: &str, meeting_id: &str) -> SearchParams {
         SearchParams {
             query: query.into(),
+            tag: None,
             limit: None,
             meeting_id: Some(meeting_id.into()),
             context: None,
@@ -1136,6 +1461,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn adds_and_removes_tags() {
+        let (_tmp, server, id) = fixture();
+        let edit = |ids: &[&str], tags: &[&str]| TagEditParams {
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+        };
+
+        // "acme" joins the library's "Acme"; "#Q4  planning" is cleaned up.
+        let Json(added) = server
+            .add_tags(Parameters(edit(
+                &[&id, "missing"],
+                &["acme", "#Q4  planning"],
+            )))
+            .await
+            .unwrap();
+        assert_eq!(added.not_found, ["missing"]);
+        assert_eq!(added.recordings.len(), 1);
+        assert!(added.recordings[0].changed);
+        assert_eq!(added.recordings[0].tags, ["Acme", "Q4 planning"]);
+        assert!(added.note.is_none(), "the index was updated");
+        let dir = server.meeting_dir(&id).unwrap();
+        assert_eq!(Meeting::load(&dir).unwrap().tags, ["Acme", "Q4 planning"]);
+
+        // The index sees it at once.
+        let Json(tagged) = server
+            .list_recordings(Parameters(ListParams {
+                query: None,
+                from: None,
+                to: None,
+                source: None,
+                tag: Some("q4 planning".into()),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(tagged.recordings.len(), 1);
+        let Json(tags) = server.list_tags().await.unwrap();
+        assert_eq!(tags.tags.len(), 2);
+
+        // Again: nothing changes.
+        let Json(again) = server
+            .add_tags(Parameters(edit(&[&id], &["Q4 PLANNING"])))
+            .await
+            .unwrap();
+        assert!(!again.recordings[0].changed);
+
+        let Json(removed) = server
+            .remove_tags(Parameters(edit(&[&id], &["q4 planning", "never had"])))
+            .await
+            .unwrap();
+        assert!(removed.recordings[0].changed);
+        assert_eq!(removed.recordings[0].tags, ["Acme"]);
+        let Json(tags) = server.list_tags().await.unwrap();
+        assert_eq!(tags.tags.len(), 1);
+
+        // A meeting whose meeting.json broke after it was indexed is reported,
+        // and the others are still changed and re-indexed.
+        let tmp_index = server.index_path.clone().unwrap();
+        let mut broken = Meeting::new("Broken", Source::Imported, Utc::now());
+        broken.tags = vec!["Acme".into()];
+        let broken_dir = dir.parent().unwrap().join("broken");
+        std::fs::create_dir_all(&broken_dir).unwrap();
+        broken.save(&broken_dir).unwrap();
+        index::index_meeting(&mut index::open(&tmp_index).unwrap(), &broken_dir).unwrap();
+        std::fs::write(broken_dir.join("meeting.json"), "{ not json").unwrap();
+        let Json(partial) = server
+            .add_tags(Parameters(edit(&[&broken.id, &id], &["Later"])))
+            .await
+            .unwrap();
+        assert_eq!(partial.failed.len(), 1);
+        assert_eq!(partial.failed[0].id, broken.id);
+        assert_eq!(partial.recordings.len(), 1);
+        assert!(partial.recordings[0].changed);
+        let Json(later) = server
+            .list_recordings(Parameters(ListParams {
+                query: None,
+                from: None,
+                to: None,
+                source: None,
+                tag: Some("later".into()),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(later.recordings.len(), 1);
+
+        for bad in [
+            edit(&[&id], &["  # "]),
+            edit(&[&id], &[]),
+            edit(&[], &["x"]),
+        ] {
+            assert!(server.add_tags(Parameters(bad)).await.is_err());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_edits_of_one_meeting_all_land() {
+        let (_tmp, server, id) = fixture();
+        let calls = (0..32).map(|i| {
+            let (server, id) = (server.clone(), id.clone());
+            tokio::spawn(async move {
+                server
+                    .add_tags(Parameters(TagEditParams {
+                        ids: vec![id],
+                        tags: vec![format!("T{i}")],
+                    }))
+                    .await
+                    .unwrap();
+            })
+        });
+        for call in calls.collect::<Vec<_>>() {
+            call.await.unwrap();
+        }
+        let dir = server.meeting_dir(&id).unwrap();
+        assert_eq!(
+            Meeting::load(&dir).unwrap().tags.len(),
+            33,
+            "Acme and T0..T31"
+        );
+    }
+
+    #[tokio::test]
+    async fn tags_without_an_index() {
+        let (tmp, _server, id) = fixture();
+        let server = OffrecordServer::with_locations(
+            Some(tmp.path().join("missing.db")),
+            Some(tmp.path().join("lib")),
+        );
+        let Json(added) = server
+            .add_tags(Parameters(TagEditParams {
+                ids: vec![id.clone()],
+                tags: vec!["ACME".into(), "Hiring".into()],
+            }))
+            .await
+            .unwrap();
+        // The spelling still comes from the folders.
+        assert_eq!(added.recordings[0].tags, ["Acme", "Hiring"]);
+        assert!(added.note.is_some());
+        assert!(
+            !tmp.path().join("missing.db").exists(),
+            "no index is created"
+        );
+    }
+
+    #[tokio::test]
     async fn works_without_an_index() {
         let (tmp, _server, id) = fixture();
         let server = OffrecordServer::with_locations(
@@ -1148,15 +1618,31 @@ mod tests {
                 from: None,
                 to: None,
                 source: None,
+                tag: None,
                 limit: None,
             }))
             .await
             .unwrap();
         assert_eq!(list.recordings[0].id, id);
+        let Json(tagged) = server
+            .list_recordings(Parameters(ListParams {
+                query: None,
+                from: None,
+                to: None,
+                source: None,
+                tag: Some("ACME".into()),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(tagged.recordings.len(), 1);
+        let Json(tags) = server.list_tags().await.unwrap();
+        assert_eq!(tags.tags[0].name, "Acme");
         assert!(
             server
                 .search_transcripts(Parameters(SearchParams {
                     query: "budget".into(),
+                    tag: None,
                     limit: None,
                     meeting_id: None,
                     context: None,

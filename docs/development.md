@@ -44,6 +44,8 @@ Then load the extension from `apps/extension/.output/chrome-mv3` (see
 To review the UI in a browser without the backend, run `bun run --cwd
 apps/desktop dev` and open http://localhost:1420: a development-only mock
 (`apps/desktop/src/dev/mock.ts`) answers the commands with sample data.
+**Import** acts out an import of two files; with `?broken` in the address the
+second one fails, and the player shows a file that doesn't play.
 
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder, and
 `OFFRECORD_SKIP_HELPER_INSTALL=1` to keep the app from registering helpers.

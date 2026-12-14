@@ -226,8 +226,11 @@ pub async fn summarize_meeting(
     cfg: &Config,
     template_id: Option<&str>,
 ) -> (Result<Notes, NotesError>, Vec<UsageRecord>) {
-    let meeting = match Meeting::load(dir) {
-        Ok(m) => m,
+    let started = Meeting::update(dir, |m| {
+        m.stages.summarize.set(StageStatus::Running, None);
+    });
+    let meeting = match started {
+        Ok((m, ())) => m,
         Err(e) => return (Err(e.into()), Vec::new()),
     };
     let mut usage = Vec::new();
@@ -239,28 +242,26 @@ async fn summarize(
     dir: &Path,
     cfg: &Config,
     template_id: Option<&str>,
-    mut meeting: Meeting,
+    meeting: Meeting,
     usage: &mut Vec<UsageRecord>,
 ) -> Result<Notes, NotesError> {
-    meeting.stages.summarize.set(StageStatus::Running, None);
-    meeting.save(dir)?;
     let result = run(dir, cfg, template_id, &meeting, usage).await;
-    let mut latest = Meeting::load(dir).unwrap_or(meeting);
-    latest.usage.extend(usage.iter().cloned());
-    match &result {
-        Ok((notes, info)) => {
-            if !latest.title_is_custom && !notes.title.trim().is_empty() {
-                latest.title = notes.title.trim().to_string();
+    Meeting::update_or(dir, meeting, |m| {
+        m.usage.extend(usage.iter().cloned());
+        match &result {
+            Ok((notes, info)) => {
+                if !m.title_is_custom && !notes.title.trim().is_empty() {
+                    m.title = notes.title.trim().to_string();
+                }
+                m.summary = Some(info.clone());
+                m.stages.summarize.set(StageStatus::Done, None);
             }
-            latest.summary = Some(info.clone());
-            latest.stages.summarize.set(StageStatus::Done, None);
+            Err(e) => m
+                .stages
+                .summarize
+                .set(StageStatus::Failed, Some(e.to_string())),
         }
-        Err(e) => latest
-            .stages
-            .summarize
-            .set(StageStatus::Failed, Some(e.to_string())),
-    }
-    latest.save(dir)?;
+    })?;
     result.map(|(notes, _)| notes)
 }
 

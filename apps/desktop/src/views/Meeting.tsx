@@ -22,6 +22,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
+import { MeetingTags } from "../components/Tags";
 import {
   Badge,
   Button,
@@ -49,7 +50,7 @@ import {
   type Segment,
   type UsageRecord,
 } from "../lib/api";
-import { useMeeting, useReviewFrames } from "../lib/data";
+import { useMeeting, useMeetings, useReviewFrames } from "../lib/data";
 import { followDelta, isVisible } from "../lib/follow";
 import {
   formatBytes,
@@ -65,6 +66,7 @@ import {
   speakerColor,
 } from "../lib/format";
 import type { Router } from "../lib/route";
+import { tagCounts } from "../lib/tags";
 
 type Seek = (ms: number) => void;
 
@@ -929,9 +931,15 @@ function NotesPanel({
     </div>
   );
 
-  // Make "[12:05]" timestamps in notes clickable.
+  // Make "[12:05]" timestamps in notes clickable. Links open in the browser:
+  // a plain one would take the app's own window to the website.
   const components = useMemo(
     () => ({
+      a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
+        <a href={href} target="_blank" rel="noreferrer">
+          {children}
+        </a>
+      ),
       p: ({ children }: { children?: React.ReactNode }) => <p>{linkTimes(children, onSeek)}</p>,
       li: ({ children }: { children?: React.ReactNode }) => <li>{linkTimes(children, onSeek)}</li>,
     }),
@@ -1418,6 +1426,9 @@ export function MeetingView({
       setReviewing(true);
     }
   }, [review, hasReview]);
+  // Every tag in the library, for the tag picker.
+  const { data: cards } = useMeetings();
+  const libraryTags = useMemo(() => tagCounts(cards ?? []), [cards]);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const [currentMs, setCurrentMs] = useState(0);
   const [tab, setTab] = useState<"notes" | "transcript">(at != null ? "transcript" : "notes");
@@ -1606,6 +1617,13 @@ export function MeetingView({
                 <Badge>Without your microphone</Badge>
               ) : null}
             </div>
+            <MeetingTags
+              meetingId={meeting.id}
+              tags={meeting.tags ?? []}
+              library={libraryTags}
+              onOpenTag={(tag) => router.go({ view: "library", filter: { tag } })}
+              onError={setActionError}
+            />
           </div>
 
           {actionError ? (

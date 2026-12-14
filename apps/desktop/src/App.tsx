@@ -4,18 +4,18 @@ import { Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { recordingLabel, Sidebar } from "./components/Sidebar";
 import { Notice, Spinner } from "./components/ui";
-import { api, errorText } from "./lib/api";
+import { errorText } from "./lib/api";
 import { useAppInfo, useLibraryEvents, useMeetings } from "./lib/data";
 import { useRouter } from "./lib/route";
 import { useTheme } from "./lib/theme";
-import { LibraryView, MEDIA_EXTENSIONS, pickAndImport } from "./views/Library";
+import { importFiles, LibraryView, MEDIA_EXTENSIONS, pickAndImport } from "./views/Library";
 import { MeetingView } from "./views/Meeting";
 import { Onboarding } from "./views/Onboarding";
 import { SettingsView } from "./views/Settings";
 import { UsagePage } from "./views/Usage";
 
 /** Files dropped onto the window are imported. */
-function useDropImport(enabled: boolean, onError: (e: string) => void) {
+function useDropImport(enabled: boolean, onError: (e: string | null) => void) {
   const [hovering, setHovering] = useState(false);
   useEffect(() => {
     if (!enabled) return;
@@ -28,7 +28,7 @@ function useDropImport(enabled: boolean, onError: (e: string) => void) {
         const files = p.paths.filter((f) =>
           MEDIA_EXTENSIONS.includes(f.split(".").pop()?.toLowerCase() ?? ""),
         );
-        if (files.length) api.importFiles(files, false).catch((e) => onError(errorText(e)));
+        if (files.length) void importFiles(files, onError);
         else onError("Only audio and video files can be imported.");
       }
     });
@@ -45,20 +45,22 @@ export function App() {
   const { data: info, error } = useAppInfo();
   const { data: meetings = [] } = useMeetings();
   const [onboarding, setOnboarding] = useState<boolean | null>(null);
-  const [dropError, setDropError] = useState<string | null>(null);
+  // Kept here and not in the library view: converting a video takes minutes,
+  // and by the time it fails the user may be looking at something else.
+  const [importError, setImportError] = useState<string | null>(null);
   useTheme(info?.config.theme);
 
   useEffect(() => {
     if (info && onboarding === null) setOnboarding(!info.library_ok);
   }, [info, onboarding]);
 
-  const hovering = useDropImport(onboarding === false, setDropError);
+  const hovering = useDropImport(onboarding === false, setImportError);
 
   // Actions chosen in the menu bar menu.
   const { go } = router;
   useEffect(() => {
     const unlisten = listen<{ action: string }>("tray-action", (e) => {
-      if (e.payload.action === "import") void pickAndImport(setDropError);
+      if (e.payload.action === "import") void pickAndImport(setImportError);
       if (e.payload.action === "settings") go({ view: "settings", section: "general" });
       if (e.payload.action === "usage") go({ view: "usage" });
     });
@@ -89,7 +91,13 @@ export function App() {
       <Sidebar router={router} meetings={meetings} recording={recordingLabel(info)} />
       <main className="relative min-w-0 flex-1">
         {route.view === "library" ? (
-          <LibraryView router={router} meetings={meetings} info={info} filter={route.filter} />
+          <LibraryView
+            router={router}
+            meetings={meetings}
+            info={info}
+            filter={route.filter}
+            onImportError={setImportError}
+          />
         ) : null}
         {route.view === "meeting" ? (
           <MeetingView
@@ -105,13 +113,15 @@ export function App() {
         {route.view === "settings" ? (
           <SettingsView router={router} info={info} section={route.section} />
         ) : null}
-        {dropError ? (
+        {importError ? (
           <button
             type="button"
-            onClick={() => setDropError(null)}
+            onClick={() => setImportError(null)}
             className="absolute right-4 bottom-4 max-w-sm text-left"
           >
-            <Notice tone="danger">{dropError}</Notice>
+            <Notice tone="danger" className="wrap-anywhere whitespace-pre-wrap">
+              {importError}
+            </Notice>
           </button>
         ) : null}
         {hovering ? (

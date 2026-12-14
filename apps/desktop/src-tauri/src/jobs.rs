@@ -73,11 +73,7 @@ fn mark_running(
     dir: &Path,
     stage: fn(&mut Meeting) -> &mut Stage,
 ) {
-    let Ok(mut m) = Meeting::load(dir) else {
-        return;
-    };
-    stage(&mut m).set(StageStatus::Running, None);
-    if m.save(dir).is_ok() {
+    if Meeting::update(dir, |m| stage(m).set(StageStatus::Running, None)).is_ok() {
         state.reindex(dir);
         notify(app, Some(id.to_string()));
     }
@@ -204,10 +200,9 @@ async fn run(app: &AppHandle, job: Job) {
                     (r.map_err(|e| e.to_string()), records)
                 }
                 Err(e) => {
-                    if let Ok(mut m) = Meeting::load(&dir) {
+                    let _ = Meeting::update(&dir, |m| {
                         m.stages.speakers.set(StageStatus::Failed, Some(e.clone()));
-                        let _ = m.save(&dir);
-                    }
+                    });
                     (Err(e), Vec::new())
                 }
             };

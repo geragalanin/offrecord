@@ -4,6 +4,7 @@
 pub mod attribution;
 pub mod audio;
 pub mod config;
+pub mod convert;
 pub mod export;
 pub mod ffmpeg;
 pub mod finalize;
@@ -29,6 +30,7 @@ pub mod staging;
 pub mod stitch;
 pub mod storage;
 pub mod stt;
+pub mod tags;
 pub mod templates;
 pub mod transcript;
 pub mod usage;

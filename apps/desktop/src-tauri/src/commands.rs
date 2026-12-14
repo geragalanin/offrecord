@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
-use offrecord_core::import::{ImportMode, import_file};
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{ChosenBy, Meeting, NameChange, StageStatus};
 use offrecord_core::native_host::EXTENSION_ID;
@@ -15,7 +14,7 @@ use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::templates::{self, Template};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{fsutil, naming, paths, secrets, speakers};
+use offrecord_core::{fsutil, naming, paths, secrets, speakers, tags};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -457,6 +456,7 @@ pub struct MeetingCard {
     transcribe: String,
     speakers: String,
     summarize: String,
+    tags: Vec<String>,
 }
 
 fn rfc3339_ms(ms: i64) -> String {
@@ -496,6 +496,7 @@ pub fn list_meetings(
                 transcribe: r.transcribe,
                 speakers: r.speakers,
                 summarize: r.summarize,
+                tags: r.tags,
             }
         })
         .collect())
@@ -562,10 +563,11 @@ pub fn rename_meeting(app: AppHandle, id: String, title: String) -> CmdResult<()
         return Err("The title is empty.".into());
     }
     let dir = meeting_dir(&state, &id)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    m.title = title.to_string();
-    m.title_is_custom = true;
-    m.save(&dir).map_err(err)?;
+    Meeting::update(&dir, |m| {
+        m.title = title.to_string();
+        m.title_is_custom = true;
+    })
+    .map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id));
@@ -580,19 +582,43 @@ pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String)
         return Err("The name is empty.".into());
     }
     let dir = meeting_dir(&state, &id)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    let entry = m
-        .speakers
-        .entry(speaker)
-        .or_insert_with(|| offrecord_core::meeting::Speaker::new("", false));
-    entry.name = name.to_string();
-    // Never replaced by a name read from the video.
-    entry.named_by = Some(ChosenBy::User);
-    m.save(&dir).map_err(err)?;
+    Meeting::update(&dir, |m| {
+        let entry = m
+            .speakers
+            .entry(speaker)
+            .or_insert_with(|| offrecord_core::meeting::Speaker::new("", false));
+        entry.name = name.to_string();
+        // Never replaced by a name read from the video.
+        entry.named_by = Some(ChosenBy::User);
+    })
+    .map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id));
     Ok(())
+}
+
+/// Changes a meeting's speakers in `meeting.json` and `transcript.json`
+/// together, in the meeting's turn (`Meeting::update`), so no other writer
+/// comes between the two files. The transcript is saved first, and the
+/// meeting only if that worked: a failed save leaves both as they were.
+fn with_transcript<T>(
+    dir: &Path,
+    change: impl FnOnce(&mut Meeting, &mut Transcript) -> T,
+) -> CmdResult<T> {
+    let (_, out) = Meeting::update(dir, |m| -> std::io::Result<T> {
+        let mut t = Transcript::load(dir)?;
+        let before = t.clone();
+        let mut changed = m.clone();
+        let out = change(&mut changed, &mut t);
+        if t != before {
+            t.save(dir)?;
+        }
+        *m = changed;
+        Ok(out)
+    })
+    .map_err(err)?;
+    out.map_err(err)
 }
 
 /// Makes `from` the same person as `into` in a meeting (`from` = "unknown":
@@ -601,14 +627,13 @@ pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String)
 pub fn merge_speakers(app: AppHandle, id: String, from: String, into: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
-    let mut t = Transcript::load(&dir).map_err(err)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
     let from_id = (from != "unknown").then_some(from.as_str());
-    if speakers::merge(&mut m, &mut t, from_id, &into, ChosenBy::User) == 0 {
+    let moved = with_transcript(&dir, |m, t| {
+        speakers::merge(m, t, from_id, &into, ChosenBy::User)
+    })?;
+    if moved == 0 {
         return Ok(());
     }
-    t.save(&dir).map_err(err)?;
-    m.save(&dir).map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id));
@@ -621,13 +646,9 @@ pub fn merge_speakers(app: AppHandle, id: String, from: String, into: String) ->
 pub fn separate_speakers(app: AppHandle, id: String, speaker: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
-    let mut t = Transcript::load(&dir).map_err(err)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    if !speakers::separate(&mut m, &mut t, &speaker) {
+    if !with_transcript(&dir, |m, t| speakers::separate(m, t, &speaker))? {
         return Err("These speakers are no longer merged.".into());
     }
-    t.save(&dir).map_err(err)?;
-    m.save(&dir).map_err(err)?;
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id));
@@ -676,21 +697,18 @@ pub fn apply_names(
         return Err("Wait until processing finishes.".into());
     }
     let dir = meeting_dir(&state, &id)?;
-    let mut t = Transcript::load(&dir).map_err(err)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    let Some((named, merged)) = naming::apply_review(&mut m, &mut t, &choice) else {
+    let Some((named, merged)) = with_transcript(&dir, |m, t| naming::apply_review(m, t, &choice))?
+    else {
         return Err("These names were already applied or dismissed.".into());
     };
-    if merged > 0 {
-        t.save(&dir).map_err(err)?;
-    }
-    m.save(&dir).map_err(err)?;
     let _ = std::fs::remove_dir_all(naming::review_frames_dir(&id));
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
     changed(&app, Some(id.clone()));
     if rewrite_notes && named + merged > 0 && dir.join(SUMMARY_MD).is_file() {
-        let template = m.summary.and_then(|s| s.template);
+        let template = Meeting::load(&dir)
+            .ok()
+            .and_then(|m| m.summary.and_then(|s| s.template));
         jobs::enqueue(&state, Job::Summarize { id, dir, template });
     }
     Ok(())
@@ -797,6 +815,84 @@ pub fn name_speakers_in_library(app: AppHandle) -> CmdResult<usize> {
     Ok(queued)
 }
 
+// ---------- tags ----------
+
+/// Adds a tag to a meeting and returns it as saved: in the spelling the
+/// library already uses for it, if any ("sales" joins "Sales").
+#[tauri::command]
+pub fn add_meeting_tag(app: AppHandle, id: String, tag: String) -> CmdResult<String> {
+    let state = app.state::<AppState>();
+    let tag = tags::normalize(&tag).ok_or("The tag is empty.")?;
+    let tag = {
+        let conn = state.index.lock().expect("index lock");
+        let existing = index::list_tags(&conn).map_err(err)?;
+        tags::canonical(existing.iter().map(|t| t.name.as_str()), &tag)
+    };
+    let dir = meeting_dir(&state, &id)?;
+    let (_, added) = tags::edit(&dir, std::slice::from_ref(&tag), &[]).map_err(err)?;
+    if added {
+        state.reindex(&dir);
+        changed(&app, Some(id));
+    }
+    Ok(tag)
+}
+
+#[tauri::command]
+pub fn remove_meeting_tag(app: AppHandle, id: String, tag: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let (_, removed) = tags::edit(&dir, &[], &[tag]).map_err(err)?;
+    if removed {
+        state.reindex(&dir);
+        changed(&app, Some(id));
+    }
+    Ok(())
+}
+
+/// Rewrites a tag in every meeting that has it (`to` = `None` removes it)
+/// and re-indexes them.
+fn retag_library(app: &AppHandle, from: &str, to: Option<&str>) -> CmdResult<usize> {
+    let state = app.state::<AppState>();
+    let dirs = {
+        let conn = state.index.lock().expect("index lock");
+        let mut dirs = index::tagged_dirs(&conn, from).map_err(err)?;
+        // Meetings with the new name in another spelling take this one.
+        if let Some(to) = to {
+            for d in index::tagged_dirs(&conn, to).map_err(err)? {
+                if !dirs.contains(&d) {
+                    dirs.push(d);
+                }
+            }
+        }
+        dirs
+    };
+    let result = tags::retag(&dirs, from, to);
+    // After a failure some folders changed and some didn't: re-read them all.
+    let reread = result.as_ref().map_or(&dirs, |changed| changed);
+    for dir in reread {
+        state.reindex(dir);
+    }
+    changed(app, None);
+    result
+        .map(|changed| changed.len())
+        .map_err(|e| format!("Some recordings could not be updated: {e}"))
+}
+
+/// Renames a tag everywhere; onto an existing tag, the two become one.
+/// Returns the new name as saved.
+#[tauri::command(async)]
+pub fn rename_tag(app: AppHandle, from: String, to: String) -> CmdResult<String> {
+    let to = tags::normalize(&to).ok_or("The name is empty.")?;
+    retag_library(&app, &from, Some(&to))?;
+    Ok(to)
+}
+
+/// Removes a tag from every meeting. Returns how many meetings had it.
+#[tauri::command(async)]
+pub fn delete_tag(app: AppHandle, tag: String) -> CmdResult<usize> {
+    retag_library(&app, &tag, None)
+}
+
 #[tauri::command]
 pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
@@ -846,9 +942,10 @@ pub fn reveal_path(path: String) -> CmdResult<()> {
 pub fn transcribe(app: AppHandle, id: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
-    let mut m = Meeting::load(&dir).map_err(err)?;
-    m.stages.transcribe.set(StageStatus::Pending, None);
-    m.save(&dir).map_err(err)?;
+    Meeting::update(&dir, |m| {
+        m.stages.transcribe.set(StageStatus::Pending, None);
+    })
+    .map_err(err)?;
     if !jobs::enqueue(
         &state,
         Job::Transcribe {
@@ -875,12 +972,18 @@ pub fn skip_transcription(app: AppHandle, id: String) -> CmdResult<()> {
         if busy.contains(&id) {
             return Err("Wait until processing finishes.".into());
         }
-        let mut m = Meeting::load(&dir).map_err(err)?;
-        if m.stages.transcribe.status == StageStatus::Done {
+        let (_, skipped) = Meeting::update(&dir, |m| {
+            let stage = &mut m.stages.transcribe;
+            let open = stage.status != StageStatus::Done;
+            if open {
+                stage.set(StageStatus::Skipped, None);
+            }
+            open
+        })
+        .map_err(err)?;
+        if !skipped {
             return Err("This meeting is already transcribed.".into());
         }
-        m.stages.transcribe.set(StageStatus::Skipped, None);
-        m.save(&dir).map_err(err)?;
     }
     state.reindex(&dir);
     changed(&app, Some(id));
@@ -908,60 +1011,19 @@ pub fn summarize(app: AppHandle, id: String, template: Option<String>) -> CmdRes
     Ok(())
 }
 
+/// Searches the library, or only the meetings with `tag`.
 #[tauri::command]
-pub async fn import_files(
-    app: AppHandle,
-    paths: Vec<String>,
-    move_files: bool,
-) -> CmdResult<usize> {
-    let state = app.state::<AppState>();
-    let library = state.library().ok_or("Choose a library folder first.")?;
-    let ff = state.ffmpeg()?.clone();
-    let mode = if move_files {
-        ImportMode::Move
-    } else {
-        ImportMode::Copy
-    };
-    let mut imported = Vec::new();
-    let mut errors = Vec::new();
-    for p in paths {
-        let (lib, ff, src) = (library.clone(), ff.clone(), PathBuf::from(&p));
-        let result =
-            tauri::async_runtime::spawn_blocking(move || import_file(&ff, &lib, &src, mode, None))
-                .await
-                .map_err(err)?;
-        match result {
-            Ok(dir) => imported.push(dir),
-            Err(e) => errors.push(format!("{p}: {e}")),
-        }
-    }
-    let auto = {
-        let c = state.config();
-        c.auto_transcribe && jobs::within_budget(&c)
-    };
-    for dir in &imported {
-        state.reindex(dir);
-        if auto && let Ok(m) = Meeting::load(dir) {
-            jobs::enqueue(
-                &state,
-                Job::Transcribe {
-                    id: m.id,
-                    dir: dir.clone(),
-                },
-            );
-        }
-    }
-    changed(&app, None);
-    if !errors.is_empty() {
-        return Err(errors.join("\n"));
-    }
-    Ok(imported.len())
-}
-
-#[tauri::command]
-pub fn search(state: State<'_, AppState>, query: String) -> CmdResult<Vec<index::SearchHit>> {
+pub fn search(
+    state: State<'_, AppState>,
+    query: String,
+    tag: Option<String>,
+) -> CmdResult<Vec<index::SearchHit>> {
     let conn = state.index.lock().expect("index lock");
-    index::search(&conn, &query, 50).map_err(err)
+    let scope = index::Scope {
+        tag: tag.as_deref(),
+        ..Default::default()
+    };
+    index::search_in(&conn, &query, scope, 50).map_err(err)
 }
 
 #[tauri::command]

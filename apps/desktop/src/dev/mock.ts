@@ -3,6 +3,7 @@
  * reviewed in a regular browser (`bun run dev`, then open localhost:1420).
  * Never loaded inside the app.
  */
+import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type {
   AgentClient,
@@ -14,6 +15,7 @@ import type {
 } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
+import { normalizeTag, sameTag, tagCounts } from "../lib/tags";
 import type { UpdateStatus } from "../lib/updates";
 
 const now = Date.now();
@@ -33,6 +35,7 @@ const cards: MeetingCard[] = [
     transcribe: "done",
     speakers: "done",
     summarize: "done",
+    tags: ["Product", "Weekly"],
   },
   {
     id: "m6",
@@ -46,6 +49,7 @@ const cards: MeetingCard[] = [
     transcribe: "done",
     speakers: "pending",
     summarize: "running",
+    tags: [],
   },
   {
     id: "m2",
@@ -59,6 +63,7 @@ const cards: MeetingCard[] = [
     transcribe: "running",
     speakers: "pending",
     summarize: "pending",
+    tags: ["Hiring"],
   },
   {
     id: "m3",
@@ -72,6 +77,7 @@ const cards: MeetingCard[] = [
     transcribe: "failed",
     speakers: "pending",
     summarize: "pending",
+    tags: ["Acme", "Customers"],
   },
   {
     id: "m4",
@@ -85,6 +91,7 @@ const cards: MeetingCard[] = [
     transcribe: "done",
     speakers: "review",
     summarize: "done",
+    tags: ["Design", "Product"],
   },
   {
     id: "m7",
@@ -98,6 +105,7 @@ const cards: MeetingCard[] = [
     transcribe: "done",
     speakers: "running",
     summarize: "done",
+    tags: [],
   },
   {
     id: "m5",
@@ -111,6 +119,7 @@ const cards: MeetingCard[] = [
     transcribe: "pending",
     speakers: "pending",
     summarize: "pending",
+    tags: [],
   },
 ];
 
@@ -801,22 +810,69 @@ function usageView() {
   };
 }
 
+/** The mock sends no events; refetch as library-changed would. */
+function changed() {
+  setTimeout(() => void invalidateAll());
+}
+
+function addTag(tags: string[], tag: string): string[] {
+  return tags.some((t) => sameTag(t, tag))
+    ? tags
+    : [...tags, tag].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
+/** `?broken`: files don't play, and the last one of an import fails. */
+const broken = new URLSearchParams(location.search).has("broken");
+
+/** Goes through the files as the backend does, a few seconds for each. */
+async function importFiles(paths: string[]): Promise<number> {
+  const names = paths.map((path) => path.split("/").pop() ?? path);
+  for (const [i, file] of names.entries()) {
+    await emit("import-progress", {
+      file,
+      number: i + 1,
+      total: names.length,
+      converting: /\.(mkv|avi|wma)$/i.test(file),
+    });
+    await new Promise((r) => setTimeout(r, 5_000));
+  }
+  await emit("import-progress", null);
+  if (broken) throw `Couldn't import ${names.at(-1)}: No space left on device (os error 28)`;
+  return names.length;
+}
+
+/** There are no media files here, so no player could open its file. */
+function hideMediaErrors() {
+  if (broken) return;
+  const hide = (e: Event) => {
+    if (e.target instanceof HTMLMediaElement) e.stopImmediatePropagation();
+  };
+  window.addEventListener("error", hide, true);
+}
+
 export function install() {
   mockWindows("main");
   mockConvertFileSrc("macos");
-  mockIPC((cmd, args) => {
+  hideMediaErrors();
+  const answer = (cmd: string, args: unknown) => {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
       case "app_info":
         return info;
       case "list_meetings":
-        // A new list each time, as a real answer is: changes show.
+        // A copy, as the backend sends: the UI must see the changes.
         return structuredClone(cards);
       case "get_meeting": {
         const card = cards.find((c) => c.id === a.id);
         // A new object each time, as a real answer is: the page re-renders.
-        if (a.id === "m1" || !card) return structuredClone(detail);
-        if (a.id === "m4") return structuredClone(reviewed);
+        if (!card) return structuredClone(detail);
+        if (a.id === "m1")
+          return structuredClone({ ...detail, meeting: { ...detail.meeting, tags: card.tags } });
+        if (a.id === "m4")
+          return structuredClone({
+            ...reviewed,
+            meeting: { ...reviewed.meeting, tags: card.tags },
+          });
         return {
           ...detail,
           meeting: {
@@ -840,6 +896,7 @@ export function install() {
             merges: undefined,
             naming: undefined,
             summary: undefined,
+            tags: card.tags,
           },
           media_path:
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
@@ -889,11 +946,48 @@ export function install() {
       case "skip_transcription": {
         const card = cards.find((c) => c.id === a.id);
         if (card) card.transcribe = "skipped";
-        // The mock sends no events; refetch as library-changed would.
-        setTimeout(() => void invalidateAll());
+        changed();
         return null;
       }
+      case "add_meeting_tag": {
+        const typed = normalizeTag(String(a.tag ?? ""));
+        if (!typed) throw "The tag is empty.";
+        const tag = tagCounts(cards).find((t) => sameTag(t.name, typed))?.name ?? typed;
+        const card = cards.find((c) => c.id === a.id);
+        if (card) card.tags = addTag(card.tags, tag);
+        changed();
+        return tag;
+      }
+      case "remove_meeting_tag": {
+        const card = cards.find((c) => c.id === a.id);
+        if (card) card.tags = card.tags.filter((t) => !sameTag(t, String(a.tag)));
+        changed();
+        return null;
+      }
+      case "rename_tag": {
+        const to = normalizeTag(String(a.to ?? ""));
+        if (!to) throw "The name is empty.";
+        for (const card of cards) {
+          if (!card.tags.some((t) => sameTag(t, String(a.from)) || sameTag(t, to))) continue;
+          const rest = card.tags.filter((t) => !sameTag(t, String(a.from)) && !sameTag(t, to));
+          card.tags = addTag(rest, to);
+        }
+        changed();
+        return to;
+      }
+      case "delete_tag": {
+        let n = 0;
+        for (const card of cards) {
+          const kept = card.tags.filter((t) => !sameTag(t, String(a.tag)));
+          if (kept.length !== card.tags.length) n += 1;
+          card.tags = kept;
+        }
+        changed();
+        return n;
+      }
       case "search":
+        if (a.tag && !sameTag(String(a.tag), "Product") && !sameTag(String(a.tag), "Weekly"))
+          return [];
         return [
           {
             meeting_id: "m1",
@@ -979,10 +1073,18 @@ export function install() {
       case "keep_audio_only_older_than":
       case "set_auto_audio_only":
         return 0;
-      case "plugin:event|listen":
-        return 1;
+      case "plugin:dialog|open": {
+        // The import dialog; the others choose a folder.
+        const options = a.options as { directory?: boolean } | undefined;
+        return options?.directory
+          ? null
+          : ["/Users/me/Movies/2026-12-14 10-00-00.mkv", "/Users/me/Downloads/Interview.mp4"];
+      }
+      case "import_files":
+        return importFiles(a.paths as string[]);
       default:
         return null;
     }
-  });
+  };
+  mockIPC(answer, { shouldMockEvents: true });
 }

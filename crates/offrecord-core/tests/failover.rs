@@ -301,6 +301,44 @@ async fn empty_notes_that_never_fill_in_still_count() {
     assert_eq!(m.usage.len(), 1);
 }
 
+/// A sync tool may be replacing `meeting.json` just when the answer arrives.
+#[tokio::test]
+async fn a_paid_transcription_counts_when_the_meeting_file_is_unreadable() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        eprintln!("ffmpeg not found; skipping");
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    audio_meeting(&ff, &dir);
+
+    let server = MockServer::start().await;
+    let file = dir.join("meeting.json");
+    Mock::given(method("POST"))
+        .and(path("/audio/transcriptions"))
+        .respond_with(move |_: &wiremock::Request| {
+            std::fs::write(&file, "{\"id\":").unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "segments": [{"speaker": "A", "start": 0.0, "end": 1.0, "text": "We ship on Friday."}]
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut cfg = Config::default();
+    cfg.transcription.provider = Some("openai".into());
+    cfg.transcription.fallback = false;
+    cfg.endpoints.insert("openai".into(), server.uri());
+
+    let record = transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.title, "Imported call");
+    assert_eq!(m.stages.transcribe.status, StageStatus::Done);
+    assert_eq!(m.usage, [record]);
+}
+
 #[tokio::test]
 async fn answers_that_are_not_notes_still_count() {
     secrets::init_mock();

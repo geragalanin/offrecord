@@ -10,7 +10,7 @@ use offrecord_core::finalize::finalize_session;
 use offrecord_core::import::{ImportMode, import_file};
 use offrecord_core::meeting::Meeting;
 use offrecord_core::staging::{SessionState, list_sessions};
-use offrecord_core::{index, native_host, paths, pipeline, providers, secrets};
+use offrecord_core::{convert, index, native_host, paths, pipeline, providers, secrets};
 
 #[derive(Parser)]
 #[command(name = "offrecord", version, about = "Offrecord developer CLI")]
@@ -269,6 +269,10 @@ async fn main() -> Result<()> {
             } else {
                 ImportMode::Copy
             };
+            if convert::is_needed(&file) {
+                // Not on stdout: there only the folder is printed.
+                eprintln!("Converting so it plays in the app. A long video takes minutes.");
+            }
             let dir = import_file(&ff, &library, &file, mode, title.as_deref())?;
             reindex_one(&dir)?;
             println!("{}", dir.display());

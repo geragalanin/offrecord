@@ -14,14 +14,14 @@ export function mcpConfig(path: string, indent?: number): string {
  * it something to check the connection with.
  */
 export function setupPrompt(path: string): string {
-  return `Add the Offrecord MCP server to this app, so you can search and read my meetings.
+  return `Add the Offrecord MCP server to this app, so you can search, read and tag my meetings.
 
 The server is already installed on this computer, so don't download anything:
 - name: offrecord
 - type: stdio
 - command: ${path}
 - no arguments or environment variables
-- it only reads my meetings, with tools such as list_recordings
+- it reads my meetings and changes nothing but their tags, with tools such as list_recordings
 
 Use this app's own way to add MCP servers: its command or its settings file. If you're not sure about the place or the format, check the app's documentation. Many apps take this:
 

@@ -22,6 +22,9 @@
   the background and wait for review: before and after, with the frames,
   each change kept or dropped, names corrected, notes rewritten if asked.
 - Full-text search across titles, notes and transcripts.
+- Tags: add and remove them on a meeting, browse and search a tag from the
+  sidebar, rename, merge and delete tags; agents can filter by tag and add
+  or remove tags.
 - MCP server for AI agents.
 - Usage and costs: spending per request, service, meeting and period, with an
   optional monthly budget that pauses automatic processing.
@@ -64,7 +67,8 @@
 - More speech-to-text providers with their own keys: ElevenLabs (Scribe
   already works through OpenRouter), Deepgram, AssemblyAI, Soniox, Gladia,
   Mistral.
-- Collections and tags.
+- Tags, next: tag several recordings at once from the library, and suggest
+  tags with the AI notes.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
 - Speakers from the video, next: split a speaker the transcript joined
@@ -87,5 +91,5 @@
 - Chat across the whole library (local embeddings).
 - Clips and highlights, speaker insights, follow-up emails.
 - Export to Notion, Obsidian, Slack.
-- MCP write tools and HTTP transport.
+- More MCP write tools (tags are writable already) and HTTP transport.
 - Homebrew cask, winget and Flathub listings.

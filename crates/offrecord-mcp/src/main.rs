@@ -1,6 +1,8 @@
 //! Offrecord MCP server (stdio): lets AI agents list, search and read the
-//! user's meetings. Read-only for the library; works while the desktop app is
-//! closed. It only writes which app started it (`offrecord_core::mcp_clients`).
+//! user's meetings and add or remove their tags; works while the desktop app
+//! is closed. Besides tags (`meeting.json` and the index rows of those
+//! meetings), it only writes which app started it
+//! (`offrecord_core::mcp_clients`).
 //!
 //! Register it with an agent, for example:
 //! `claude mcp add offrecord -- "~/Library/Application Support/Offrecord/bin/offrecord-mcp"`

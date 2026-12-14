@@ -218,19 +218,17 @@ pub async fn transcribe_meeting(
     cfg: &Config,
     ff: &Ffmpeg,
 ) -> Result<UsageRecord, PipelineError> {
-    let mut meeting = Meeting::load(dir)?;
-    meeting.stages.transcribe.set(StageStatus::Running, None);
-    meeting.save(dir)?;
+    let (mut meeting, ()) = Meeting::update(dir, |m| {
+        m.stages.transcribe.set(StageStatus::Running, None);
+    })?;
 
     let result = run_transcription(dir, cfg, ff, &mut meeting).await;
     if let Err(e) = &result {
-        // Reload: the run may have changed nothing, but keep any user edits.
-        let mut latest = Meeting::load(dir).unwrap_or(meeting);
-        latest
-            .stages
-            .transcribe
-            .set(StageStatus::Failed, Some(e.to_string()));
-        latest.save(dir)?;
+        Meeting::update_or(dir, meeting, |m| {
+            m.stages
+                .transcribe
+                .set(StageStatus::Failed, Some(e.to_string()));
+        })?;
     }
     let _ = std::fs::remove_dir_all(dir.join(".work"));
     result
@@ -437,43 +435,6 @@ async fn run_transcription(
     let previous = Transcript::load(dir).ok();
     transcript.save(dir)?;
 
-    // Re-read so concurrent title/speaker edits from the UI are not lost.
-    let mut latest = Meeting::load(dir)?;
-    // The new transcript numbers speakers its own way, so speakers start over
-    // from attribution (automatic names, who is "me"); names read from the
-    // video and merges were about the old voices. Names the user typed go to
-    // whoever talks at the same moments now.
-    let carried = previous
-        .map(|p| {
-            speakers::carry_typed_names(
-                &p.segments,
-                &latest.speakers,
-                &latest.participants,
-                &transcript.segments,
-            )
-        })
-        .unwrap_or_default();
-    let mut fresh = speakers;
-    for (id, typed) in carried {
-        if let Some(s) = fresh.get_mut(&id) {
-            s.name = typed.name;
-            s.named_by = typed.named_by;
-        }
-    }
-    latest.speakers = fresh;
-    latest.merges.clear();
-    latest.kept_apart.clear();
-    if latest.names_review.take().is_some() {
-        let _ = std::fs::remove_dir_all(crate::naming::review_frames_dir(&latest.id));
-    }
-    latest.stages.speakers = Stage::default();
-    latest.naming = None;
-    if latest.participants.is_empty() {
-        latest.participants = participants;
-    }
-    if latest.language.is_none() {
-        latest.language = detected;
-    }
     // What this cost: what the provider charged when it says (OpenRouter
     // does, overlaps between parts included), else an estimate from the
     // audio sent (both tracks in split mode).
@@ -482,32 +443,73 @@ async fn run_transcription(
         (Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
         _ => duration(&media_path),
     };
-    let record = UsageRecord {
-        at: Utc::now(),
-        kind: UsageKind::Transcription,
-        provider: resolved.provider.id.to_string(),
-        model: resolved.model.clone(),
-        meeting_id: Some(latest.id.clone()),
-        meeting_title: Some(latest.title.clone()),
-        audio_ms: Some(audio_ms),
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: reported
-            .or_else(|| pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms)),
-        cost_reported: reported.is_some(),
-    };
-    latest.usage.push(record.clone());
-    latest.transcription = Some(ProviderInfo {
-        provider: resolved.provider.id.to_string(),
-        model: resolved.model,
-        at: Utc::now(),
-        template: None,
-        failed,
-    });
-    latest.stages.transcribe.set(StageStatus::Done, None);
-    latest.save(dir)?;
+    // Applied to the meeting as it is now: the title, speakers or tags may
+    // have been edited during the run.
+    let (latest, (record, had_review)) = Meeting::update_or(dir, meeting.clone(), |m| {
+        // The new transcript numbers speakers its own way, so speakers start
+        // over from attribution (automatic names, who is "me"); names read
+        // from the video and merges were about the old voices. Names the
+        // user typed go to whoever talks at the same moments now.
+        let carried = previous
+            .as_ref()
+            .map(|p| {
+                speakers::carry_typed_names(
+                    &p.segments,
+                    &m.speakers,
+                    &m.participants,
+                    &transcript.segments,
+                )
+            })
+            .unwrap_or_default();
+        let mut fresh = speakers;
+        for (id, typed) in carried {
+            if let Some(s) = fresh.get_mut(&id) {
+                s.name = typed.name;
+                s.named_by = typed.named_by;
+            }
+        }
+        m.speakers = fresh;
+        m.merges.clear();
+        m.kept_apart.clear();
+        let had_review = m.names_review.take().is_some();
+        m.stages.speakers = Stage::default();
+        m.naming = None;
+        if m.participants.is_empty() {
+            m.participants = participants;
+        }
+        if m.language.is_none() {
+            m.language = detected;
+        }
+        let record = UsageRecord {
+            at: Utc::now(),
+            kind: UsageKind::Transcription,
+            provider: resolved.provider.id.to_string(),
+            model: resolved.model.clone(),
+            meeting_id: Some(m.id.clone()),
+            meeting_title: Some(m.title.clone()),
+            audio_ms: Some(audio_ms),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            cost_usd: reported
+                .or_else(|| pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms)),
+            cost_reported: reported.is_some(),
+        };
+        m.usage.push(record.clone());
+        m.transcription = Some(ProviderInfo {
+            provider: resolved.provider.id.to_string(),
+            model: resolved.model,
+            at: Utc::now(),
+            template: None,
+            failed,
+        });
+        m.stages.transcribe.set(StageStatus::Done, None);
+        (record, had_review)
+    })?;
+    if had_review {
+        let _ = std::fs::remove_dir_all(crate::naming::review_frames_dir(&latest.id));
+    }
     transcript::write_markdown(dir, &latest, &transcript)?;
     *meeting = latest;
     Ok(record)

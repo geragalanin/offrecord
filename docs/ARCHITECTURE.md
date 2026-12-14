@@ -13,8 +13,8 @@ model provider, using the user's own API keys.
 | Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button on Meet and Teams pages, tab + microphone capture, participant lists, streams chunks to the host |
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
 | Capture (`crates/offrecord-capture`) | Rust, Core Audio and ScreenCaptureKit (macOS) | Notices calls in desktop apps (Teams, Zoom, Webex, Slack) and records them into the same staging format |
-| Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, staging (`SessionWriter`), finalization, library scan/import, SQLite index, ffmpeg, extension protocol, native host registration, keychain, providers, attribution, templates, usage, storage |
-| MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Read-only stdio MCP server over the index and library files |
+| Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, staging (`SessionWriter`), finalization, library scan/import, SQLite index, tags, ffmpeg, extension protocol, native host registration, keychain, providers, attribution, templates, usage, storage |
+| MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Stdio MCP server over the index and library files: reads meetings, changes nothing but tags |
 | CLI (`crates/offrecord-cli`) | Rust | Developer entry point to run the pipeline without the UI |
 | Protocol (`packages/protocol`) | TypeScript | Versioned extension ↔ host messages (mirrored by Rust types in core) |
 
@@ -84,7 +84,9 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
                             with one rename
   2026/
     2026-12-08 14.30 Weekly product sync/
-      meeting.json          metadata, source (recorded|imported), stage statuses
+      meeting.json          metadata, source (recorded|imported), stage statuses,
+                            tags
+      .meeting.lock         empty, locked while meeting.json is changed
       video.mp4             or video.webm if it can't be made H.264, audio.m4a,
                             or the original imported file (audio.m4a, or
                             <name>.m4a for an import, after "Keep audio only")
@@ -113,14 +115,60 @@ Rules:
 - Recorders (the host, the app's call recorder) write only `session.json`,
   `progress.json` and data files in `staging/<id>/`, under the session lock.
   `meeting.json` is created when the recording is finalized and from then on is
-  written only by the app (or the CLI), always via write-to-temp + rename.
+  written only by the app (or the CLI), and by the MCP server for tags, always
+  via write-to-temp + rename (a temp file per write, so two threads saving one
+  file never share one).
+- Every change to an existing `meeting.json` goes through `Meeting::update`,
+  which loads the file, applies the change and saves it while the other
+  writers of that meeting wait. Otherwise an agent adding a tag while the user
+  renames the meeting could save its older copy over the new title.
+  - Threads of one process queue for the folder first; then an advisory lock
+    on `.meeting.lock` (the standard library's `File::try_lock`, as for
+    staging sessions) keeps other processes out. `meeting.json` itself can't
+    be the lock: every save replaces it. The lock file stays empty and is
+    never deleted, so sync tools copy it once, and the library watcher
+    doesn't look at it.
+  - The lock is held for one load and save, never during a provider request or
+    an ffmpeg run. Jobs do the slow part first and then apply the result to
+    the meeting as it is by then.
+  - Where the folder can't be locked (some network drives) or another process
+    holds the lock for over 5 seconds, the change is saved without it and the
+    log says so: a rare lost edit is better than a library that can't be
+    edited or a window that hangs. For the next minute, changes of that
+    meeting don't wait for the lock again. A lock also doesn't reach another
+    computer through a synced folder; there the sync tool decides which copy
+    wins.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
-- Importing copies (or moves) the file as it is, except for WebM: browser
-  recordings stamp audio packets a few milliseconds off, which the app's
-  webview can play with crackles although Chrome does not. The import
-  re-encodes that audio (Opus, 128 kbit/s) with even timestamps, keeps real
-  pauses as silence so it stays in sync, and copies the video untouched. If
-  that fails, the file stays as it was.
+- Importing copies (or moves) the file as it is, with two exceptions. If
+  either fails, the file is imported as it was; only a full disk fails the
+  import. Files are imported one after another (`imports.rs` in the app);
+  more can be added meanwhile, and the sidebar counts them along.
+  - MKV, AVI and WMA become MP4 or M4A (`convert.rs`), because the app's
+    player can't open them. Streams that MP4 can hold are copied: H.264 (and
+    HEVC on a Mac) and AAC, so an hour of MKV from OBS takes seconds and loses
+    nothing. Anything else is encoded again as H.264 and AAC, at most 4096
+    pixels on a side (a Mac's encoder takes no more) and 60 pictures a second.
+    That takes minutes for a long video; the sidebar shows the file being
+    converted (`import-progress`). The file is copied into the library first
+    and converted from there, because ffmpeg takes a disk that was pulled out
+    for the end of the recording. Two things can be copied without an error
+    and still play wrong, so they are looked for and encoded again: a picture
+    that changes its size midway (a browser recording of a window that was
+    resized), because MP4 has room for one size, and a pause in the sound
+    without packets, because Apple's player skips it and the sound runs ahead
+    of the picture. When the file is moved rather than copied (the CLI's
+    `--move`), the original goes into the meeting folder too, because there is
+    no other copy of it.
+  - WebM stays WebM, but gets its audio repaired: browser recordings stamp
+    audio packets a few milliseconds off, which the app's webview can play
+    with crackles although Chrome does not. The import re-encodes that audio
+    (Opus, 128 kbit/s) with even timestamps, keeps real pauses as silence so
+    it stays in sync, and copies the video untouched.
+- An import cut off midway (the app quit while it converted a video) leaves
+  its folder in `.offrecord-incoming`. The app deletes it when nothing in it
+  has changed for an hour (`import::clean_up`, after launch and a few times a
+  day), but only if the original was copied (`copy-<id>`): a folder that a
+  file was moved into may hold the only copy of it.
 - The app rebuilds the index at launch and then checks the library folder
   every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
   that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
@@ -129,6 +177,38 @@ Rules:
   gets `library-changed`. Polling instead of file system events: it works
   the same on every platform and on network or synced folders, and a stat
   per file every few seconds costs little.
+
+## Tags
+
+Tags group meetings by what the user cares about (a client, a project, a kind
+of call). A meeting's tags are stored in its `meeting.json` (`"tags":
+["Acme", "Hiring"]`, left out when empty), like its title: files are the
+source of truth, so tags survive an index rebuild, move with the library and
+arrive with a synced folder.
+
+- **No list of tags apart from the meetings.** A tag exists while a meeting
+  has it; creating one is typing a new name in a meeting's tag picker. A
+  separate tags file would have to be kept in step with every `meeting.json`
+  (and with copies a sync tool makes), and would hold nothing else: tags
+  have no colors, to keep the neutral palette.
+- **One tag, any case.** `Sales` and `sales` are one tag
+  (`offrecord_core::tags::key`, Unicode lowercasing: SQLite's `NOCASE` folds
+  only ASCII and would split Cyrillic tags). Adding a tag the library already
+  has takes the library's spelling; renaming writes the new spelling into
+  every meeting that has either name, so renaming onto an existing tag merges
+  the two. Typed names are cleaned up (spaces folded, a leading `#` dropped,
+  at most 40 characters).
+- **Where.** A meeting's tags show under its title, with a picker to find,
+  create, add and remove them; cards show the first three. The sidebar lists
+  every tag with its count; a tag's page is the library filtered to it, with
+  **Rename tag** and **Delete tag**, and its search looks only in those
+  meetings.
+- **Index.** `meeting_tags` (meeting, tag, key) is filled from `meeting.json`
+  when a meeting is indexed and filters `list_meetings`, `search` and the MCP
+  tools by key. Renaming or deleting a tag rewrites the `meeting.json` of each
+  meeting the index lists for it, then re-indexes them. Like every change to a
+  meeting it goes through `Meeting::update` ([Library](#library)), so a job, an
+  agent or another edit at the same moment doesn't undo it.
 
 ## Recording flow (calls in Chrome)
 
@@ -395,7 +475,12 @@ and as a link in the rename dialog): the user picks who this speaker really
 is, with each candidate's talk time and first line to tell them apart. Their
 lines move to that speaker, who keeps their name (`offrecord_core::speakers`,
 command `merge_speakers`). It rewrites `transcript.json`, `meeting.json` and
-`transcript.md`.
+`transcript.md`. Merging, separating and applying a review of names change
+the first two together in the meeting's turn (`Meeting::update`), the
+transcript first and the meeting only if that worked, so a failed save leaves
+both as they were and no other writer comes between them. Naming from the
+video does the same once the frames are read: the plan is made on the
+meeting as it is by then, so edits made during the reading are kept.
 
 Merges can be undone, whoever made them (the user, or naming from the video
 below). Each moved line keeps the id the transcription gave it
@@ -551,6 +636,37 @@ the automatic names and an error in the Speakers block; notes run either
 way. Joining speakers after the parts are stitched, not during, keeps the
 stitching free of a second provider and works the same for a one-part
 transcript whose diarizer split a voice.
+
+### Playing recordings
+
+The player and the thumbnails load library files by `asset:` addresses. The
+app answers them itself (`media.rs`), in place of Tauri's handler, which sends
+at most 1000 KB per request. macOS asks for each table of an MP4 by its exact
+size and doesn't ask again when less arrives. The tables grow with the length:
+after about an hour the one of the sound is bigger than 1000 KB, so the video
+played without sound, and an audio file of more than an hour and a half didn't
+open. A request that names its end now gets all of it, whatever the length of
+the recording. One without an end still gets 1000 KB at a time, so hours of
+video stay out of memory. The asset protocol scope still decides which files
+can be read: those in the library folder. On Linux Tauri's GStreamer plugin
+reads the media itself; this handler serves the thumbnails there.
+
+Tauri trusts a page from a scheme the app registers like the app's own pages
+and lets it call every command, and the library holds text from outside: the
+names people join a call with are in the transcript. So library files never
+work as pages. Only sound, video and pictures (not SVG) get their type,
+anything else is sent as unknown data, and every answer carries
+`Content-Security-Policy: sandbox`, which stops scripts. Links in notes open
+in the browser, so a click doesn't take the app's window to a website.
+
+What plays is up to the web view. On macOS MP4 and M4A, the formats Offrecord
+records in, are read in small parts, so a ten-hour recording opens as fast as
+a short one. An imported WebM is loaded whole (WebKit's player for it works
+that way): opening one of 450 MB took 1.3 GB of memory. Converting it to MP4
+would take about five minutes for an hour of video and lose quality, so it
+stays as it is. MKV, AVI and WMA don't play there, so the import converts them.
+When a file still doesn't play, the player says so and offers **Show files**
+instead of staying black.
 
 ### Following playback in the transcript
 
@@ -779,9 +895,9 @@ one job per platform and a last one that puts them together:
   menu bar menu), or, with `install_updates` on (the default, as in most apps;
   it needs automatic checks on), at
   the first quiet moment: no call going on (its prompt would come back after a
-  restart), nothing recorded, saved or processed, no window open, and an app
-  folder the user can write to (an automatic update must never ask for an
-  administrator password). A restart keeps the launch arguments but not the
+  restart), nothing recorded, imported, saved or processed, no window open, and
+  an app folder the user can write to (an automatic update must never ask for
+  an administrator password). A restart keeps the launch arguments but not the
   window, so a marker file says whether to show it again (ignored after ten
   minutes, so an install that never restarted doesn't hide the window at the
   user's next launch). How the new version replaces the old one depends on
@@ -817,11 +933,41 @@ one job per platform and a last one that puts them together:
 
 ## MCP
 
-`offrecord-mcp` is a stdio server that opens the index read-only per call, so it
-works while the app is closed. A newer app changes the index's schema (version
-2 added the naming stage) and rebuilds it at launch; until then the server
-asks to open the app. Tools: `list_recordings`, `get_recording`,
-`get_transcript`, `search_transcripts`, `get_recording_files`.
+`offrecord-mcp` is a stdio server that opens the index read-only per call
+(and for writing only to re-index meetings whose tags it changed), so it
+works while the app is closed. Tools: `list_recordings`, `list_tags`,
+`get_recording`, `get_transcript`, `search_transcripts`, `get_recording_files`,
+`add_tags` and `remove_tags`. `list_recordings` and `search_transcripts` take
+a `tag`, so an agent can work with one client's or one project's meetings. A
+new index schema (tags came with schema 2, the naming stage with schema 3) is
+built by the app at its next launch; until then the server says to open the
+app.
+
+Tags are the one thing the server changes: an agent asked to "tag every Acme
+call" should not need the user to click through them. Everything else stays
+read-only, and the tools say so in their MCP annotations (`readOnlyHint` on
+the readers; `add_tags` additive, `remove_tags` destructive, both idempotent),
+so clients that ask before a change ask only for these two.
+
+- `add_tags` and `remove_tags` take up to 500 meeting ids and 20 tags, with
+  the app's rules (`offrecord_core::tags`): cleaned-up names, any case, the
+  library's spelling for a tag it has. Each meeting's `meeting.json` is
+  rewritten only if its tags change; the result lists each meeting's tags
+  after the change, ids that match no meeting and meetings it could not
+  update (one unreadable `meeting.json` doesn't stop the rest or hide what
+  changed).
+- The server then re-indexes those meetings through `index::open_for_update`,
+  which opens an index of the current schema for writing and never creates
+  or migrates one, so `list_recordings` with that tag finds them at once.
+  Without such an index the result says the app catches up at its next
+  launch. The app's library watcher notices the changed files within 5
+  seconds either way and refreshes the library.
+- Tool calls run concurrently (agents send several at once), so tag edits
+  take turns within the server: a new tag sent in two spellings gets one.
+  Edits by the app at the same moment are kept too, because both change
+  `meeting.json` through `Meeting::update` ([Library](#library)).
+- The tools the Claude extension's install window lists come from
+  `offrecord_core::mcp_tools`, which a test keeps equal to the tools served.
 
 **Long transcripts come in parts** (`parts.rs`). Apps limit a tool's answer:
 Codex and ChatGPT cut it at about 10,000 tokens by default, Claude Code moves
@@ -830,14 +976,15 @@ that, and to the agent a cut answer looks like the whole meeting. So an answer
 has at most 32,000 bytes (Codex counts a token per 4 bytes), and says before
 and after the text that it is a part and how to get the next one. Parts
 continue by line number (`from_line`), not by time, because several lines can
-share a second. Search takes one meeting and the lines around a hit, so a
+share a second. Search takes one meeting (or a tag) and the lines around a hit, so a
 question about a detail doesn't need the transcript at all; its answer has the
 same limit (very long lines are cut in it) and says when there is more. No hits
 in a meeting without a transcript is an error, because an empty answer reads as
 "it was not said". These are parameters rather than new
 tools: the more tools, the more often an agent picks the wrong one.
 
-The server writes one thing, once per start: `mcp-clients/<name>.json` in the
+Besides tags, the server writes one thing, once per start:
+`mcp-clients/<name>.json` in the
 app data folder (`offrecord_core::mcp_clients`) with the name and version the
 app sends, the server's path and the time. They come with `initialize`, or
 with the request for the tools in protocol 2026-07-28, which has no

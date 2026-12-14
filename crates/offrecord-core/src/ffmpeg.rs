@@ -33,6 +33,13 @@ pub enum FfmpegError {
     TimedOut { program: String, secs: u64 },
 }
 
+impl FfmpegError {
+    /// Whether ffmpeg stopped because the disk is full.
+    pub fn disk_full(&self) -> bool {
+        matches!(self, Self::Failed { stderr, .. } if stderr.contains("No space left on device"))
+    }
+}
+
 pub type Result<T> = std::result::Result<T, FfmpegError>;
 
 #[derive(Debug, Clone)]
@@ -49,6 +56,8 @@ pub struct VideoStream {
     pub codec: String,
     pub width: u32,
     pub height: u32,
+    /// How ffmpeg names the pixels, such as `yuv420p`.
+    pub pix_fmt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,11 +67,17 @@ pub struct AudioStream {
     /// Bits per second, when the container reports it.
     pub bit_rate: Option<u64>,
     pub duration_ms: Option<u64>,
+    /// How long the packets last together: less than `duration_ms` when some
+    /// are missing. Known for AAC in containers that count packets (MP4).
+    pub packets_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProbeInfo {
     pub duration_ms: Option<u64>,
+    /// The time of the first packet. Far from zero in a part that was cut out
+    /// of a longer recording.
+    pub start_ms: u64,
     pub video: Option<VideoStream>,
     pub audio: Option<AudioStream>,
 }
@@ -150,6 +165,14 @@ impl Ffmpeg {
         let out = me.capture(&me.ffmpeg.clone(), ["-hide_banner", "-encoders"])?;
         me.encoders = parse_encoders(&out);
         Ok(me)
+    }
+
+    /// The same ffmpeg as if it had no encoders.
+    #[cfg(test)]
+    pub fn without_encoders(mut self) -> Self {
+        self.encoders.clear();
+        self.h264 = Arc::default();
+        self
     }
 
     pub fn has_encoder(&self, name: &str) -> bool {
@@ -364,7 +387,11 @@ struct RawStream {
     codec_name: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    pix_fmt: Option<String>,
     channels: Option<u32>,
+    profile: Option<String>,
+    sample_rate: Option<String>,
+    nb_frames: Option<String>,
     duration: Option<String>,
     bit_rate: Option<String>,
     disposition: Option<RawDisposition>,
@@ -376,9 +403,23 @@ struct RawDisposition {
     attached_pic: u8,
 }
 
+impl RawStream {
+    fn packets_ms(&self) -> Option<u64> {
+        let samples = match (self.codec_name.as_deref()?, self.profile.as_deref()?) {
+            ("aac", "LC") => 1024,
+            ("aac", "HE-AAC" | "HE-AACv2") => 2048,
+            _ => return None,
+        };
+        let packets: u64 = self.nb_frames.as_deref()?.parse().ok()?;
+        let rate: u64 = self.sample_rate.as_deref()?.parse().ok()?;
+        (packets * samples * 1000).checked_div(rate)
+    }
+}
+
 #[derive(Deserialize)]
 struct RawFormat {
     duration: Option<String>,
+    start_time: Option<String>,
 }
 
 fn secs_to_ms(s: &str) -> Option<u64> {
@@ -389,12 +430,15 @@ fn secs_to_ms(s: &str) -> Option<u64> {
 fn parse_probe(json: &str) -> Result<ProbeInfo> {
     let raw: RawProbe =
         serde_json::from_str(json).map_err(|e| FfmpegError::Parse(e.to_string()))?;
+    let format = raw.format.as_ref();
     let mut info = ProbeInfo {
-        duration_ms: raw
-            .format
-            .and_then(|f| f.duration)
-            .as_deref()
+        duration_ms: format
+            .and_then(|f| f.duration.as_deref())
             .and_then(secs_to_ms),
+        start_ms: format
+            .and_then(|f| f.start_time.as_deref())
+            .and_then(secs_to_ms)
+            .unwrap_or(0),
         ..Default::default()
     };
     for s in raw.streams {
@@ -406,10 +450,12 @@ fn parse_probe(json: &str) -> Result<ProbeInfo> {
                     codec: s.codec_name.unwrap_or_default(),
                     width: s.width.unwrap_or(0),
                     height: s.height.unwrap_or(0),
+                    pix_fmt: s.pix_fmt,
                 });
             }
             Some("audio") if info.audio.is_none() => {
                 let duration_ms = s.duration.as_deref().and_then(secs_to_ms);
+                let packets_ms = s.packets_ms();
                 if info.duration_ms.is_none() {
                     info.duration_ms = duration_ms;
                 }
@@ -418,6 +464,7 @@ fn parse_probe(json: &str) -> Result<ProbeInfo> {
                     channels: s.channels.unwrap_or(0),
                     bit_rate: s.bit_rate.as_deref().and_then(|b| b.parse().ok()),
                     duration_ms,
+                    packets_ms,
                 });
             }
             _ => {}
@@ -476,15 +523,18 @@ mod tests {
     fn parses_probe_json() {
         let json = r#"{"streams":[
             {"codec_type":"video","codec_name":"h264","width":1280,"height":720},
-            {"codec_type":"audio","codec_name":"aac","channels":2,"duration":"61.5","bit_rate":"96000"}],
-            "format":{"duration":"61.523"}}"#;
+            {"codec_type":"audio","codec_name":"aac","channels":2,"duration":"61.5","bit_rate":"96000",
+             "profile":"LC","sample_rate":"48000","nb_frames":"2700"}],
+            "format":{"duration":"61.523","start_time":"0.021"}}"#;
         let p = parse_probe(json).unwrap();
         assert_eq!(p.duration_ms, Some(61_523));
+        assert_eq!(p.start_ms, 21);
         assert_eq!(p.video.unwrap().width, 1280);
         let audio = p.audio.unwrap();
         assert_eq!(audio.channels, 2);
         assert_eq!(audio.bit_rate, Some(96_000));
         assert_eq!(audio.duration_ms, Some(61_500));
+        assert_eq!(audio.packets_ms, Some(57_600), "some are missing");
     }
 
     #[test]

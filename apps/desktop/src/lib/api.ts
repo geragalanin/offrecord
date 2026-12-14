@@ -142,6 +142,8 @@ export interface MeetingCard {
   /** "review": names read from the video wait for the user. */
   speakers: StageStatus | "review";
   summarize: StageStatus;
+  /** Sorted without regard to case. */
+  tags: string[];
 }
 
 export interface Stage {
@@ -263,6 +265,7 @@ export interface Meeting {
   /** Names read from the video, waiting for the user's review. */
   names_review?: NamesReview;
   usage?: UsageRecord[];
+  tags?: string[];
 }
 
 /** A frame kept to show in a review (fetched with `namesReviewFrames`). */
@@ -397,6 +400,13 @@ export const api = {
   namesReviewFrames: (id: string) =>
     invoke<{ file: string; url: string }[]>("names_review_frames", { id }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
+  /** Returns the tag as saved, in the library's spelling if it has one. */
+  addMeetingTag: (id: string, tag: string) => invoke<string>("add_meeting_tag", { id, tag }),
+  removeMeetingTag: (id: string, tag: string) => invoke<void>("remove_meeting_tag", { id, tag }),
+  /** Renames a tag everywhere (onto an existing tag: merges). Returns the new name. */
+  renameTag: (from: string, to: string) => invoke<string>("rename_tag", { from, to }),
+  /** Removes a tag from every meeting; returns how many had it. */
+  deleteTag: (tag: string) => invoke<number>("delete_tag", { tag }),
   revealMeeting: (id: string) => invoke<void>("reveal_meeting", { id }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   transcribe: (id: string) => invoke<void>("transcribe", { id }),
@@ -406,7 +416,8 @@ export const api = {
     invoke<void>("summarize", { id, template: template ?? null }),
   importFiles: (paths: string[], moveFiles: boolean) =>
     invoke<number>("import_files", { paths, moveFiles }),
-  search: (query: string) => invoke<SearchHit[]>("search", { query }),
+  search: (query: string, tag?: string) =>
+    invoke<SearchHit[]>("search", { query, tag: tag ?? null }),
   exportTranscript: (id: string, format: string, path: string) =>
     invoke<void>("export_transcript", { id, format, path }),
   retryFailedRecordings: () => invoke<void>("retry_failed_recordings"),
@@ -475,6 +486,16 @@ export interface StorageView {
   older_bytes: number;
   auto_days: number | null;
   running: boolean;
+}
+
+/** Payload of the `import-progress` event; `null` when an import is over. */
+export interface ImportProgress {
+  file: string;
+  /** Counted from 1. */
+  number: number;
+  total: number;
+  /** The file is made playable first, which can take minutes. */
+  converting: boolean;
 }
 
 /** Payload of the `audio-only-progress` event. */

@@ -749,28 +749,29 @@ pub async fn name_speakers(
 ) -> (Result<Outcome, NamingError>, Vec<UsageRecord>) {
     let mut usage = Vec::new();
     let result = async {
-        let mut meeting = Meeting::load(dir)?;
-        meeting.stages.speakers.set(StageStatus::Running, None);
-        meeting.save(dir)?;
+        let (meeting, ()) =
+            Meeting::update(dir, |m| m.stages.speakers.set(StageStatus::Running, None))?;
         let work = dir.join(".work-names");
         let result = run(dir, cfg, ff, &meeting, &work, mode, &mut usage).await;
         let _ = std::fs::remove_dir_all(&work);
-        let mut latest = Meeting::load(dir).unwrap_or(meeting);
-        latest.usage.extend(usage.iter().cloned());
-        match &result {
-            Ok((outcome, info)) => {
-                if let Some(info) = info {
-                    latest.naming = Some(info.clone());
+        // The paid reading is recorded even when meeting.json is unreadable
+        // just now (a sync tool replacing it).
+        Meeting::update_or(dir, meeting, |m| {
+            m.usage.extend(usage.iter().cloned());
+            match &result {
+                Ok((outcome, info)) => {
+                    if let Some(info) = info {
+                        m.naming = Some(info.clone());
+                    }
+                    m.stages.speakers.set(StageStatus::Done, None);
+                    tracing::info!(?outcome, "speakers named from the video");
                 }
-                latest.stages.speakers.set(StageStatus::Done, None);
-                tracing::info!(?outcome, "speakers named from the video");
+                Err(e) => m
+                    .stages
+                    .speakers
+                    .set(StageStatus::Failed, Some(e.to_string())),
             }
-            Err(e) => latest
-                .stages
-                .speakers
-                .set(StageStatus::Failed, Some(e.to_string())),
-        }
-        latest.save(dir)?;
+        })?;
         result.map(|(o, _)| o)
     }
     .await;
@@ -906,10 +907,6 @@ async fn run(
         }),
     )?;
 
-    // Re-read both: the user may have renamed or merged meanwhile.
-    let mut latest = Meeting::load(dir)?;
-    let mut transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
-    let plan = plan(&latest, &transcript, &verdicts);
     let info = ProviderInfo {
         provider: resolved.provider.id.to_string(),
         model: if served_by.is_empty() {
@@ -927,20 +924,75 @@ async fn run(
         verdicts: &verdicts,
         files: &frames,
     };
-    match mode {
-        Mode::Apply => {
-            let (named, merged) = apply(&mut latest, &mut transcript, &plan);
-            if latest.participants.is_empty() {
-                latest.participants = participants_seen(&sightings);
+    let frames_read = asked.len();
+
+    /// What the meeting's turn did.
+    enum Step {
+        Applied {
+            named: usize,
+            merged: usize,
+            transcript: Transcript,
+        },
+        Review(usize),
+        Nothing,
+    }
+    // Planned on the meeting as it is now, in its turn (`Meeting::update`):
+    // the user may have renamed or merged while the frames were read. The
+    // transcript is saved before the meeting, which changes only if that
+    // worked.
+    let (latest, step) = Meeting::update(dir, |m| -> Result<Step, NamingError> {
+        let mut transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
+        let plan = plan(m, &transcript, &verdicts);
+        match mode {
+            Mode::Apply => {
+                let before = transcript.clone();
+                let mut changed = m.clone();
+                let (named, merged) = apply(&mut changed, &mut transcript, &plan);
+                if changed.participants.is_empty() {
+                    changed.participants = participants_seen(&sightings);
+                }
+                if transcript != before {
+                    transcript.save(dir)?;
+                }
+                *m = changed;
+                Ok(Step::Applied {
+                    named,
+                    merged,
+                    transcript,
+                })
             }
-            if merged > 0 {
-                transcript.save(dir)?;
+            Mode::Review { frames_dir } => {
+                let changes = review_changes(m, &plan, &seen, frames_dir)?;
+                if changes.is_empty() {
+                    // Nothing new: the meeting stays as it is, read all the same.
+                    m.names_review = None;
+                    return Ok(Step::Nothing);
+                }
+                let n = changes.len();
+                m.names_review = Some(NamesReview {
+                    info: info.clone(),
+                    frames_read,
+                    changes,
+                    participants: if m.participants.is_empty() {
+                        participants_seen(&sightings)
+                    } else {
+                        Vec::new()
+                    },
+                });
+                Ok(Step::Review(n))
             }
-            latest.save(dir)?;
+        }
+    })?;
+    match step? {
+        Step::Applied {
+            named,
+            merged,
+            transcript,
+        } => {
             transcript::write_markdown(dir, &latest, &transcript)?;
             Ok((
                 Outcome {
-                    frames: asked.len(),
+                    frames: frames_read,
                     named,
                     merged,
                     review: 0,
@@ -948,40 +1000,24 @@ async fn run(
                 Some(info),
             ))
         }
-        Mode::Review { frames_dir } => {
-            let changes = review_changes(&latest, &plan, &seen, frames_dir)?;
-            let review = changes.len();
-            if changes.is_empty() {
-                // Nothing new: the meeting stays as it is, read all the same.
-                latest.names_review = None;
-                latest.save(dir)?;
+        Step::Review(review) => Ok((
+            Outcome {
+                frames: frames_read,
+                review,
+                ..Outcome::default()
+            },
+            None,
+        )),
+        Step::Nothing => {
+            if let Mode::Review { frames_dir } = mode {
                 let _ = std::fs::remove_dir_all(frames_dir);
-                return Ok((
-                    Outcome {
-                        frames: asked.len(),
-                        ..Outcome::default()
-                    },
-                    Some(info),
-                ));
             }
-            latest.names_review = Some(NamesReview {
-                info,
-                frames_read: asked.len(),
-                changes,
-                participants: if latest.participants.is_empty() {
-                    participants_seen(&sightings)
-                } else {
-                    Vec::new()
-                },
-            });
-            latest.save(dir)?;
             Ok((
                 Outcome {
-                    frames: asked.len(),
-                    review,
+                    frames: frames_read,
                     ..Outcome::default()
                 },
-                None,
+                Some(info),
             ))
         }
     }

@@ -3,9 +3,16 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Numbers temp files, so two threads writing one file never share one.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `bytes` to `path` atomically: write a temp file in the same
-/// directory, fsync it, then rename over the destination.
+/// directory, fsync it, then rename over the destination. The temp name is
+/// unique per write, not only per process: two threads of one process (a UI
+/// command and a job, or two MCP calls) sharing it would rename each other's
+/// half-written file into place.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_and_rename(path, bytes, false)
 }
@@ -27,7 +34,8 @@ fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?
         .to_string_lossy();
-    let tmp = dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{file_name}.{}.{n}.tmp", std::process::id()));
     {
         let mut f = File::create(&tmp)?;
         #[cfg(unix)]
@@ -88,6 +96,30 @@ pub fn sanitize_file_name(input: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn threads_writing_one_file_never_leave_it_half_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meeting.json");
+        let writers: Vec<_> = (0..16)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let value = serde_json::json!({ "writer": i, "pad": "x".repeat(64 * 1024) });
+                    for _ in 0..20 {
+                        write_json_atomic(&path, &value).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let v: serde_json::Value = read_json(&path).unwrap();
+        assert!(v["writer"].is_u64());
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "no temp files left behind");
+    }
 
     #[test]
     fn sanitize_keeps_unicode_and_strips_invalid() {

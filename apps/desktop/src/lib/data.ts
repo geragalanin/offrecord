@@ -1,7 +1,7 @@
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect } from "react";
-import { api } from "./api";
+import { useEffect, useState } from "react";
+import { api, type ImportProgress } from "./api";
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false, retry: false } },
@@ -14,7 +14,7 @@ export const keys = {
   otherAgents: ["agents", "other"] as const,
   meetings: (source?: string) => ["meetings", source ?? "all"] as const,
   meeting: (id: string) => ["meeting", id] as const,
-  search: (q: string) => ["search", q] as const,
+  search: (q: string, tag?: string) => ["search", q, tag ?? null] as const,
   namingBacklog: ["naming-backlog"] as const,
   reviewFrames: (id: string, at: string) => ["review-frames", id, at] as const,
 };
@@ -46,14 +46,29 @@ export function useReviewFrames(id: string, at: string | undefined, enabled: boo
   });
 }
 
-export function useSearch(query: string) {
+/** Search results, only in meetings with `tag` when given. */
+export function useSearch(query: string, tag?: string) {
   const q = query.trim();
   return useQuery({
-    queryKey: keys.search(q),
-    queryFn: () => api.search(q),
+    queryKey: keys.search(q, tag),
+    queryFn: () => api.search(q, tag),
     enabled: q.length > 0,
     placeholderData: (prev) => prev,
   });
+}
+
+/** The file being imported right now, however the import was started. */
+export function useImportProgress(): ImportProgress | null {
+  const [progress, setProgress] = useState<ImportProgress | null>(null);
+  useEffect(() => {
+    const unlisten = listen<ImportProgress | null>("import-progress", (e) =>
+      setProgress(e.payload),
+    );
+    return () => {
+      void unlisten.then((f) => f());
+    };
+  }, []);
+  return progress;
 }
 
 /** Refreshes data whenever the backend reports a library change. */

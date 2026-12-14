@@ -1,5 +1,4 @@
-import type { Participant } from "@offrecord/protocol";
-import type { CallState, PlatformId } from "../messages";
+import type { CallParticipants, CallState, PlatformId } from "../messages";
 import { hostMatches } from "./common";
 import * as meet from "./meet";
 import * as teams from "./teams";
@@ -13,7 +12,7 @@ export interface CallPlatform {
   short: string;
   hosts: readonly string[];
   readState(doc?: Document, loc?: Location): CallState;
-  readParticipants(doc?: Document): Participant[];
+  readParticipants(doc?: Document): CallParticipants;
 }
 
 export const PLATFORMS: readonly CallPlatform[] = [

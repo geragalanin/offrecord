@@ -393,13 +393,6 @@ impl Listed {
     }
 }
 
-/// Whether the call page told who [`REMOTE`] is: it listed exactly one other
-/// person. (The meeting's own list may also hold names read in frames, the
-/// user's among them.)
-fn named_by_call_page(call_page: &[Participant]) -> bool {
-    call_page.iter().filter(|p| !p.is_self).count() == 1
-}
-
 /// `ranges` without `[a, b)`.
 fn subtract(ranges: &[(u64, u64)], a: u64, b: u64) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
@@ -1206,7 +1199,7 @@ pub fn video_path(dir: &Path, meeting: &Meeting) -> Option<PathBuf> {
 }
 
 /// Participant names attribution gives speakers by itself: the user's, and
-/// the other person's when the call page listed only one.
+/// the other person's in a call of two, where the call page lists no more.
 fn attributed_names(participants: &[Participant]) -> impl Iterator<Item = &str> {
     let others: Vec<&Participant> = participants.iter().filter(|p| !p.is_self).collect();
     let only_other = (others.len() == 1).then(|| others[0].name.trim());
@@ -1305,10 +1298,12 @@ async fn run(
 ) -> Result<(Outcome, Option<ProviderInfo>), NamingError> {
     let video = video_path(dir, meeting).ok_or(NamingError::NoVideo)?;
     let transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
-    let call_page = attribution::read_participants(dir);
-    let listed = Listed::new(&call_page, meeting);
+    // Not the meeting's own list: that may also hold names read in frames,
+    // the user's among them.
+    let call_page = attribution::read_call_page(dir);
+    let listed = Listed::new(&call_page.participants, meeting);
     let skip = |id: &str| {
-        (id == REMOTE && named_by_call_page(&call_page))
+        (id == REMOTE && call_page.only_other.is_some())
             || meeting
                 .speakers
                 .get(id)
@@ -2046,26 +2041,6 @@ mod tests {
         // A few lines: a frame for each.
         let few = at(&pick(&segments[..2], &|_| false), REMOTE);
         assert_eq!(few.len(), 2);
-    }
-
-    #[test]
-    fn the_call_page_says_who_the_only_other_person_is() {
-        let person = |name: &str, is_self| Participant {
-            name: name.into(),
-            id: None,
-            is_self,
-        };
-        assert!(named_by_call_page(&[
-            person("Georgy", true),
-            person("Anna", false)
-        ]));
-        // Nobody known, or several people: the frames tell.
-        assert!(!named_by_call_page(&[]));
-        assert!(!named_by_call_page(&[person("Georgy", true)]));
-        assert!(!named_by_call_page(&[
-            person("Anna", false),
-            person("Boris", false)
-        ]));
     }
 
     fn meeting(names: &[(&str, &str)]) -> Meeting {

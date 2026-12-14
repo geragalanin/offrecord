@@ -116,6 +116,23 @@ open -n --env OFFRECORD_HOME=/tmp/offrecord-test --env OFFRECORD_SKIP_HELPER_INS
   automatic stop when you leave.
 - A debug bundle needs several GB in `target/`.
 
+## Testing what the extension reads from a call
+
+Google changes Meet's page without notice, and the only sign is that names
+are missing from later recordings. An empty call is enough to check it:
+
+1. Start one at <https://meet.google.com/new> and join it again from a second
+   tab (**Other ways to join → Join here too**).
+2. Record half a minute in the first tab and open `speaker-hints.jsonl` in the
+   meeting's folder. It should have a line with two devices, `is_self` on one
+   of them, and `"others":1`.
+3. With a third tab and **Adjust view → Spotlight**, which shows one person, a
+   line names one other device but says `"others":2`. Meet keeps the layout for
+   later calls, so set it back.
+
+`apps/extension/tests/platforms.test.ts` holds a cut-down copy of the page.
+When Meet changes, bring it up to date, with made-up names.
+
 ## Building from source
 
 No certificate or account is needed:
@@ -352,7 +369,9 @@ pinned by version and hash in the workflow).
    Cursor, run the Claude Code command, restart each app but Claude and ask
    it to list your recordings; every row should say "Last loaded just now".
    If one doesn't, fix `agents.rs` or `claude_extension.rs` and the manual
-   steps first. Publish it. A full release becomes the latest one, which
+   steps first. Check too that the extension still
+   [reads who is in a Meet call](#testing-what-the-extension-reads-from-a-call).
+   Publish it. A full release becomes the latest one, which
    installed apps pick up within a day; a version with a `-` is published as
    a pre-release, which they never get.
 

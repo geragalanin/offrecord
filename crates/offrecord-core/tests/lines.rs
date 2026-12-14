@@ -136,7 +136,7 @@ async fn a_call_becomes_timed_lines_of_the_user_and_the_others() {
     std::fs::copy(dir.join("tracks/mic.m4a"), dir.join("audio.m4a")).unwrap();
     std::fs::write(
         dir.join("speaker-hints.jsonl"),
-        r#"{"kind":"participants","t":1,"participants":[{"id":"a","name":"Anna","is_self":false},{"id":"g","name":"Georgy","is_self":true}]}"#,
+        r#"{"kind":"participants","t":1,"participants":[{"id":"a","name":"Anna","is_self":false},{"id":"g","name":"Georgy","is_self":true}],"others":1}"#,
     )
     .unwrap();
     meeting(&dir, Source::Recorded, true);

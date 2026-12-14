@@ -739,8 +739,8 @@ async fn run_transcription(
         &raw,
     )?;
 
-    let participants = attribution::read_participants(dir);
-    let speakers = attribution::attribute(&segments, track_levels, &participants);
+    let call_page = attribution::read_call_page(dir);
+    let speakers = attribution::attribute(&segments, track_levels, &call_page);
 
     let transcript = Transcript {
         schema_version: transcript::SCHEMA_VERSION,
@@ -796,7 +796,7 @@ async fn run_transcription(
         m.stages.speakers = Stage::default();
         m.naming = None;
         if m.participants.is_empty() {
-            m.participants = participants;
+            m.participants = call_page.participants;
         }
         if m.language.is_none() || m.transcription.is_some() {
             m.language = detected.or(m.language.take());

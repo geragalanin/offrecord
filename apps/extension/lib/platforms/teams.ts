@@ -1,5 +1,5 @@
 import type { Participant } from "@offrecord/protocol";
-import type { CallState } from "../messages";
+import type { CallParticipants, CallState } from "../messages";
 import { displayName, SELF_LABEL } from "./common";
 
 /**
@@ -88,7 +88,7 @@ export function readTitle(doc: Document = document): string | null {
   return parts[0] ?? null;
 }
 
-export function readParticipants(doc: Document = document): Participant[] {
+export function readParticipants(doc: Document = document): CallParticipants {
   const byId = new Map<string, Participant>();
   for (const tile of Array.from(doc.querySelectorAll(TEAMS_SELECTORS.tiles))) {
     const label = attr(tile, "aria-label")?.split(",")[0];
@@ -109,7 +109,7 @@ export function readParticipants(doc: Document = document): Participant[] {
     if (byId.has(id)) continue;
     byId.set(id, { id, name, is_self: SELF_LABEL.test(raw) });
   }
-  return Array.from(byId.values());
+  return { participants: Array.from(byId.values()) };
 }
 
 export function readState(doc: Document = document, loc: Location = location): CallState {

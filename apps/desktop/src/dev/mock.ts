@@ -176,7 +176,7 @@ const info: AppInfo = {
       needs_key: true,
       key_url: "",
       stt_models: [],
-      llm_models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+      llm_models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
       stt_usd_per_hour: null,
       labels_speakers: false,
     },
@@ -234,7 +234,7 @@ const info: AppInfo = {
     {
       provider: "anthropic",
       name: "Anthropic (Claude)",
-      model: "claude-opus-5-5",
+      model: "claude-sonnet-5-5",
       labels_speakers: false,
     },
     { provider: "openai", name: "OpenAI", model: "gpt-6.2-sol", labels_speakers: false },

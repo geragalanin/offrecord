@@ -86,9 +86,11 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         name: "Anthropic (Claude)",
         stt_models: &[],
         stt_usd_per_hour: None,
+        // Sonnet first: notes and names from the video at half of Opus's
+        // price. Whoever wants Opus chooses it in Settings.
         llm_models: &[
-            "claude-opus-5-5",
             "claude-sonnet-5-5",
+            "claude-opus-5-5",
             "claude-haiku-5-5",
             "claude-fable-5-2",
         ],
@@ -380,6 +382,11 @@ mod tests {
         let cfg = Config::default();
         let has = keys(&["anthropic"]);
         assert_eq!(resolve_stt(&cfg, &has), Err(ResolveError::NoSttProvider));
+        assert_eq!(resolve_llm(&cfg, &has).unwrap().model, "claude-sonnet-5-5");
+        // Opus is a choice.
+        let mut cfg = cfg;
+        cfg.summary.provider = Some("anthropic".into());
+        cfg.summary.model = Some("claude-opus-5-5".into());
         assert_eq!(resolve_llm(&cfg, &has).unwrap().model, "claude-opus-5-5");
     }
 
@@ -417,7 +424,7 @@ mod tests {
         let llm = llm_candidates(&cfg, &has).unwrap();
         assert_eq!(ids(&llm), ["xai", "anthropic", "openai"]);
         assert_eq!(llm[0].model, "grok-custom");
-        assert_eq!(llm[1].model, "claude-opus-5-5");
+        assert_eq!(llm[1].model, "claude-sonnet-5-5");
 
         cfg.summary.fallback = false;
         assert_eq!(ids(&llm_candidates(&cfg, &has).unwrap()), ["xai"]);

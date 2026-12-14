@@ -676,8 +676,8 @@ for review (below).
    [Several people in one voice](#several-people-in-one-voice)). It takes
    other moments, spread over the speaker's talk, in one more request to the
    model that answered the first, 36 frames at most and never a third time, so
-   the cost has a ceiling: 60 frames, $0.40 with Claude Opus, and usually 10 to
-   20. If it fails, the first frames count, but a speaker they disagree on
+   the cost has a ceiling: 60 frames, $0.20 with Claude Sonnet (the default) and
+   twice that with Opus, and usually 10 to 20. If it fails, the first frames count, but a speaker they disagree on
    keeps its automatic name.
 6. **Plan.** Speakers whose frames agree on the same person (names compared
    without case and spacing) are one person the transcript split in two:
@@ -892,6 +892,10 @@ each step Offrecord builds an ordered list of candidates
   Gemini, OpenRouter).
 - **Explicit** provider and model: tried first; every other provider with a
   key follows, with its default model.
+- The default model is the first of each provider's list. For Claude that is
+  Sonnet, not Opus: half the price, for the notes and for the names read from
+  the video. Opus is one choice away (Settings → AI notes → Provider, then
+  Model).
 - **Fallback off** (it is on by default): only the first of the list is used,
   also under Auto, so the recording goes to one company and no other.
 - Local servers (Ollama, LM Studio) are used only when chosen. With fallback

@@ -625,7 +625,10 @@ function Notes({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void
       <div className="mb-4">
         <Chain items={info.llm_chain} error={info.llm_error} />
       </div>
-      <Field label="Provider" hint="Auto picks Claude, then OpenAI, Grok, Gemini, OpenRouter.">
+      <Field
+        label="Provider"
+        hint="Auto picks Claude, then OpenAI, Grok, Gemini, OpenRouter. Choose one to pick its model, for example Claude Opus."
+      >
         <Select
           ariaLabel="Notes provider"
           value={s.provider ?? ""}

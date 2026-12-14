@@ -99,7 +99,8 @@ With several keys, **Auto** uses the best provider for each step and falls
 back to the next one if a provider fails (for example, out of balance). For
 transcription the order is OpenRouter, xAI, OpenAI.
 You can also pick the provider and model yourself in **Settings →
-Transcription** and **Settings → AI notes**. Local models (Ollama, LM
+Transcription** and **Settings → AI notes** (Claude writes notes with Sonnet
+unless you choose Opus there). Local models (Ollama, LM
 Studio) can write notes without any key.
 
 ## 4. Install the Chrome extension

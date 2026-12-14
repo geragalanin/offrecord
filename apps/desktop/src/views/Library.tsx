@@ -44,19 +44,24 @@ export const MEDIA_EXTENSIONS = [
   "3gp",
 ];
 
-export async function pickAndImport(onError: (msg: string) => void) {
+/** Imports files. `onError` gets `null` first: what failed before is settled. */
+export async function importFiles(paths: string[], onError: (msg: string | null) => void) {
+  onError(null);
+  try {
+    await api.importFiles(paths, false);
+  } catch (e) {
+    onError(errorText(e));
+  }
+}
+
+export async function pickAndImport(onError: (msg: string | null) => void) {
   const picked = await open({
     multiple: true,
     title: "Import recordings",
     filters: [{ name: "Audio and video", extensions: MEDIA_EXTENSIONS }],
   });
   const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
-  if (!paths.length) return;
-  try {
-    await api.importFiles(paths, false);
-  } catch (e) {
-    onError(errorText(e));
-  }
+  if (paths.length) await importFiles(paths, onError);
 }
 
 /** What Offrecord is doing with a meeting right now, shown over its picture. */
@@ -314,14 +319,15 @@ export function LibraryView({
   meetings,
   info,
   filter,
+  onImportError,
 }: {
   router: Router;
   meetings: MeetingCard[];
   info: AppInfo;
   filter: "all" | "recorded" | "imported";
+  onImportError: (msg: string | null) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const shown = filter === "all" ? meetings : meetings.filter((m) => m.source === filter);
   // Recordings on their way into the library; a meeting replaces its card.
   const pending = useMemo(() => {
@@ -350,12 +356,12 @@ export function LibraryView({
   }, [pending, shown]);
 
   const title = { all: "All recordings", recorded: "Recorded", imported: "Imported" }[filter];
-  const importFiles = () => void pickAndImport(setError);
+  const onImport = () => void pickAndImport(onImportError);
 
   let body: ReactNode;
   if (query.trim()) body = <SearchResults query={query} router={router} />;
   else if (!meetings.length && !pending.length)
-    body = <EmptyLibrary router={router} onImport={importFiles} />;
+    body = <EmptyLibrary router={router} onImport={onImport} />;
   else if (!shown.length && !pending.length)
     body = <div className="py-16 text-center text-[13px] text-fg-muted">Nothing here yet.</div>;
   else
@@ -402,7 +408,7 @@ export function LibraryView({
           ) : null}
         </div>
         <div className="flex-1" />
-        <Button onClick={importFiles}>
+        <Button onClick={onImport}>
           <Plus className="h-3.5 w-3.5" />
           Import
         </Button>
@@ -411,11 +417,6 @@ export function LibraryView({
         <h1 className="mb-6 text-xl font-semibold tracking-tight">
           {query.trim() ? "Search" : title}
         </h1>
-        {error ? (
-          <Notice tone="danger" className="mb-4 whitespace-pre-wrap">
-            {error}
-          </Notice>
-        ) : null}
         {info.failed_recordings.length ? (
           <Notice tone="danger" className="mb-4 flex items-center justify-between gap-4">
             <span>

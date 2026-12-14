@@ -19,8 +19,8 @@
 //! It is installed by a restart: when the user picks Restart to Update (in
 //! the sidebar, Settings, the app menu or the menu bar menu), or, with "Install updates automatically"
 //! on, at the first quiet moment: nothing recorded, no call going on, nothing
-//! being saved or processed, no window open. Never during a recording, which
-//! a restart would end.
+//! being imported, saved or processed, no window open. Never during a
+//! recording, which a restart would end.
 //!
 //! How the new version replaces the running one depends on how Offrecord was
 //! installed (see [`Installer`]): on macOS the update archive replaces
@@ -365,6 +365,9 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     if crate::tray::is_recording(app) || crate::calls::is_recording(app) {
         return Err("Offrecord can restart after the recording ends.".into());
     }
+    if crate::imports::importing() {
+        return Err("Offrecord can restart after the import ends.".into());
+    }
     let (update, bytes) = {
         let updates = app.state::<Updates>();
         let mut inner = updates.lock();
@@ -426,10 +429,11 @@ fn install_when_quiet(app: &AppHandle) {
 }
 
 /// Nothing a restart would interrupt: no recording, no call going on (its
-/// prompt would come back), no recording waiting to be saved or meeting
-/// being processed, and no window open (the user is not looking at it).
+/// prompt would come back), no import, no recording waiting to be saved or
+/// meeting being processed, and no window open (the user is not looking at
+/// it).
 fn quiet(app: &AppHandle) -> bool {
-    if crate::tray::is_recording(app) || crate::calls::in_call(app) {
+    if crate::tray::is_recording(app) || crate::calls::in_call(app) || crate::imports::importing() {
         return false;
     }
     if !app

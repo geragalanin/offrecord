@@ -112,12 +112,36 @@ Rules:
   `meeting.json` is created when the recording is finalized and from then on is
   written only by the app (or the CLI), always via write-to-temp + rename.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
-- Importing copies (or moves) the file as it is, except for WebM: browser
-  recordings stamp audio packets a few milliseconds off, which the app's
-  webview can play with crackles although Chrome does not. The import
-  re-encodes that audio (Opus, 128 kbit/s) with even timestamps, keeps real
-  pauses as silence so it stays in sync, and copies the video untouched. If
-  that fails, the file stays as it was.
+- Importing copies (or moves) the file as it is, with two exceptions. If
+  either fails, the file is imported as it was; only a full disk fails the
+  import. Files are imported one after another (`imports.rs` in the app);
+  more can be added meanwhile, and the sidebar counts them along.
+  - MKV, AVI and WMA become MP4 or M4A (`convert.rs`), because the app's
+    player can't open them. Streams that MP4 can hold are copied: H.264 (and
+    HEVC on a Mac) and AAC, so an hour of MKV from OBS takes seconds and loses
+    nothing. Anything else is encoded again as H.264 and AAC, at most 4096
+    pixels on a side (a Mac's encoder takes no more) and 60 pictures a second.
+    That takes minutes for a long video; the sidebar shows the file being
+    converted (`import-progress`). The file is copied into the library first
+    and converted from there, because ffmpeg takes a disk that was pulled out
+    for the end of the recording. Two things can be copied without an error
+    and still play wrong, so they are looked for and encoded again: a picture
+    that changes its size midway (a browser recording of a window that was
+    resized), because MP4 has room for one size, and a pause in the sound
+    without packets, because Apple's player skips it and the sound runs ahead
+    of the picture. When the file is moved rather than copied (the CLI's
+    `--move`), the original goes into the meeting folder too, because there is
+    no other copy of it.
+  - WebM stays WebM, but gets its audio repaired: browser recordings stamp
+    audio packets a few milliseconds off, which the app's webview can play
+    with crackles although Chrome does not. The import re-encodes that audio
+    (Opus, 128 kbit/s) with even timestamps, keeps real pauses as silence so
+    it stays in sync, and copies the video untouched.
+- An import cut off midway (the app quit while it converted a video) leaves
+  its folder in `.offrecord-incoming`. The app deletes it when nothing in it
+  has changed for an hour (`import::clean_up`, after launch and a few times a
+  day), but only if the original was copied (`copy-<id>`): a folder that a
+  file was moved into may hold the only copy of it.
 - The app rebuilds the index at launch and then checks the library folder
   every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
   that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
@@ -418,8 +442,11 @@ in the browser, so a click doesn't take the app's window to a website.
 What plays is up to the web view. On macOS MP4 and M4A, the formats Offrecord
 records in, are read in small parts, so a ten-hour recording opens as fast as
 a short one. An imported WebM is loaded whole (WebKit's player for it works
-that way): opening one of 450 MB took 1.3 GB of memory. MKV, AVI and WMA don't
-play there; they are transcribed like the rest.
+that way): opening one of 450 MB took 1.3 GB of memory. Converting it to MP4
+would take about five minutes for an hour of video and lose quality, so it
+stays as it is. MKV, AVI and WMA don't play there, so the import converts them.
+When a file still doesn't play, the player says so and offers **Show files**
+instead of staying black.
 
 ### Following playback in the transcript
 
@@ -647,9 +674,9 @@ one job per platform and a last one that puts them together:
   menu bar menu), or, with `install_updates` on (the default, as in most apps;
   it needs automatic checks on), at
   the first quiet moment: no call going on (its prompt would come back after a
-  restart), nothing recorded, saved or processed, no window open, and an app
-  folder the user can write to (an automatic update must never ask for an
-  administrator password). A restart keeps the launch arguments but not the
+  restart), nothing recorded, imported, saved or processed, no window open, and
+  an app folder the user can write to (an automatic update must never ask for
+  an administrator password). A restart keeps the launch arguments but not the
   window, so a marker file says whether to show it again (ignored after ten
   minutes, so an install that never restarted doesn't hide the window at the
   user's next launch). How the new version replaces the old one depends on

@@ -10,10 +10,14 @@ import {
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { type AppInfo, errorText, type MeetingCard } from "../lib/api";
+import { useImportProgress } from "../lib/data";
 import { sourceLabel } from "../lib/format";
 import type { Router } from "../lib/route";
 import { updatesApi, useUpdateStatus } from "../lib/updates";
-import { Button, clsx } from "./ui";
+import { Button, clsx, Spinner } from "./ui";
+
+/** What goes on in the background is shown in boxes above the bottom links. */
+const box = "mx-3 mb-3 rounded-lg border border-border px-3 py-2 text-[12px]";
 
 function Item({
   icon,
@@ -63,7 +67,6 @@ function UpdateCard({ recording }: { recording: boolean }) {
   const status = useUpdateStatus();
   const [error, setError] = useState<string | null>(null);
   if (!status?.enabled) return null;
-  const box = "mx-3 mb-3 rounded-lg border border-border px-3 py-2 text-[12px]";
 
   if (status.state === "downloading") {
     return (
@@ -121,6 +124,30 @@ function UpdateCard({ recording }: { recording: boolean }) {
   );
 }
 
+/** The file being imported: most take seconds, converting a video minutes. */
+function ImportCard() {
+  const now = useImportProgress();
+  if (!now) return null;
+  return (
+    <div className={box}>
+      <div className="flex items-center gap-2">
+        <Spinner className="shrink-0 text-fg-muted" />
+        <span className="min-w-0 flex-1 truncate">
+          {now.converting ? "Converting…" : "Importing…"}
+        </span>
+        {now.total > 1 ? (
+          <span className="tabular shrink-0 text-fg-subtle">
+            {now.number} of {now.total}
+          </span>
+        ) : null}
+      </div>
+      <div className="mt-1 truncate text-fg-subtle" title={now.file}>
+        {now.file}
+      </div>
+    </div>
+  );
+}
+
 export function Sidebar({
   router,
   meetings,
@@ -171,9 +198,10 @@ export function Sidebar({
       <div className="flex-1" />
 
       <UpdateCard recording={recording != null} />
+      <ImportCard />
 
       {recording ? (
-        <div className="mx-3 mb-3 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[12px]">
+        <div className={clsx(box, "flex items-center gap-2")}>
           <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-record" />
           <span className="min-w-0 truncate">{recording}</span>
         </div>

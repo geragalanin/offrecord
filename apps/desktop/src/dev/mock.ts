@@ -3,6 +3,7 @@
  * reviewed in a regular browser (`bun run dev`, then open localhost:1420).
  * Never loaded inside the app.
  */
+import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AgentClient, AppInfo, MeetingCard, MeetingDetail, OtherAgent } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
@@ -609,10 +610,40 @@ function usageView() {
   };
 }
 
+/** `?broken`: files don't play, and the last one of an import fails. */
+const broken = new URLSearchParams(location.search).has("broken");
+
+/** Goes through the files as the backend does, a few seconds for each. */
+async function importFiles(paths: string[]): Promise<number> {
+  const names = paths.map((path) => path.split("/").pop() ?? path);
+  for (const [i, file] of names.entries()) {
+    await emit("import-progress", {
+      file,
+      number: i + 1,
+      total: names.length,
+      converting: /\.(mkv|avi|wma)$/i.test(file),
+    });
+    await new Promise((r) => setTimeout(r, 5_000));
+  }
+  await emit("import-progress", null);
+  if (broken) throw `Couldn't import ${names.at(-1)}: No space left on device (os error 28)`;
+  return names.length;
+}
+
+/** There are no media files here, so no player could open its file. */
+function hideMediaErrors() {
+  if (broken) return;
+  const hide = (e: Event) => {
+    if (e.target instanceof HTMLMediaElement) e.stopImmediatePropagation();
+  };
+  window.addEventListener("error", hide, true);
+}
+
 export function install() {
   mockWindows("main");
   mockConvertFileSrc("macos");
-  mockIPC((cmd, args) => {
+  hideMediaErrors();
+  const answer = (cmd: string, args: unknown) => {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
       case "app_info":
@@ -742,10 +773,18 @@ export function install() {
       case "keep_audio_only_older_than":
       case "set_auto_audio_only":
         return 0;
-      case "plugin:event|listen":
-        return 1;
+      case "plugin:dialog|open": {
+        // The import dialog; the others choose a folder.
+        const options = a.options as { directory?: boolean } | undefined;
+        return options?.directory
+          ? null
+          : ["/Users/me/Movies/2026-12-14 10-00-00.mkv", "/Users/me/Downloads/Interview.mp4"];
+      }
+      case "import_files":
+        return importFiles(a.paths as string[]);
       default:
         return null;
     }
-  });
+  };
+  mockIPC(answer, { shouldMockEvents: true });
 }

@@ -632,13 +632,16 @@ background and leaves the changes for review (below).
    middle, but at least 1.5 s in (apps mark a speaker after a moment of
    speech and keep the mark a moment after) and, when the provider gave
    word times, inside a word (a pause can take the mark away). Three per
-   speaker, 24 in all, those who talk most first: the longest stretch in each
-   third of the speaker's talk, since people joined into one voice by mistake
-   often talk in different parts of the call. Someone who never talks alone
-   that long is looked at as their lines end, if they last a second: in a real
-   call the mark was right there for 34 of 35 such lines, and for 6 of 10
-   shorter ones. Left out: the user (found by the microphone) and speakers the
-   user named. Everyone else as one speaker has rules of its own (below).
+   speaker, or one for every minute of their talk up to eight, 24 in all, those
+   who talk most first: whoever talks much under one name may be two people,
+   and three frames often miss the second. They come from all over the
+   speaker's talk, the longest stretch in each part of it, and one from the
+   shortest, since somebody whose lines a diarizer gave to another voice may
+   only have short ones. Someone who never talks alone that long is looked at as
+   their lines end, if they last a second: in a real call the mark was right
+   there for 34 of 35 such lines, and for 6 of 10 shorter ones. Left out: the
+   user (found by the microphone) and speakers the user named. Everyone else as
+   one speaker has rules of its own (below).
 2. **Frames.** ffmpeg reads each frame (at most 1280 wide, enough for the
    names on small tiles) into `.work-names/`, deleted afterwards. A frame
    that takes over 30 s means few keyframes (ffmpeg decodes from the last
@@ -657,9 +660,11 @@ background and leaves the changes for review (below).
    model that can't see images, but doesn't refuse them, may answer anyway.
    A name something covers in part is copied as far as it can be read
    ("…lena Ivanova") and completed in code, when exactly one name that another
-   frame or the call page shows whole fits it. Not a name that some frame
-   shows whole next to such a part: those are two people ("Anna Petrova" and
-   "…rova", who is Elena Sidorova). Apps shorten long names, and
+   frame or the call page shows whole fits it. A whole name next to such a part
+   may be two people ("Anna Petrova" and "…rova", who is Elena Sidorova) or one
+   shown twice (a presenter, the list of participants). The call page's list
+   tells; without it the part is not completed there, nor in other frames when
+   it happens twice. Apps shorten long names, and
    the extension's own recording pill used to lie over the name on Meet's
    bottom left tile, which left three of five voices unnamed in a real call.
    New recordings have the pill in Meet's bottom bar, where the window is
@@ -681,7 +686,7 @@ background and leaves the changes for review (below).
    other moments, spread over the speaker's talk, in one more request to the
    model that answered the first, 36 frames at most and never a third time, so
    the cost has a ceiling: 60 frames, $0.20 with Claude Sonnet (the default) and
-   twice that with Opus, and usually 10 to 20. If it fails, the first frames count, but a speaker they disagree on
+   twice that with Opus. If it fails, the first frames count, but a speaker they disagree on
    keeps its automatic name.
 6. **Plan.** Speakers whose frames agree on the same person (names compared
    without case and spacing) are one person the transcript split in two:
@@ -713,34 +718,51 @@ The frames tell who it is line by line (`offrecord_core::voices`):
   15% of those that name anybody; less is a mark that came late. For "Others",
   everyone marked whose name another frame shows too (one that no other frame
   has was misread).
-- **Whose a line is.** Whoever is marked in the frame nearest to it in time.
-  People talk in runs, a question and the answers to it, so a frame speaks for
-  the lines around it and not every line needs one.
-- **The result.** Whoever talks most keeps the speaker, the others get one of
-  their own ("s5-2"), and the plan names and merges them like any other. Merging
-  the two undoes it.
+- **Whose a line is.** Whoever is marked in a frame taken in it. For the lines
+  between frames it depends on the call: in an interview people talk in long
+  runs, and a frame speaks for the minutes around it; in a lively meeting it
+  says nothing about the next line. The frames tell which it is. They speak for
+  the lines between two neighbors that show the same person, or close to one,
+  as far apart as four in five neighbors still agree.
+- **What stays in doubt** stays with the speaker ("Others", "Speaker 4"), and
+  so do lines of somebody who is marked without a name that can be read. A
+  wrong name on somebody's words is worse than none. Only when the doubtful
+  lines are 15% of the speaker's talk or less, and nobody's name is
+  unreadable, do they go to the nearest frame's person: a speaker with a few
+  lines that are nobody's is more trouble than help.
+- **The result.** Everybody gets a speaker of their own ("s5-2"); when no line is
+  left over, whoever talks most keeps the old one. The plan names and merges
+  them like any other, and merging them undoes it. A line that an earlier merge
+  had brought to the voice forgets where it came from: **Separate** would
+  otherwise take it back from the person it is now known to be.
 
 Measured on that call with a program that reads the outline of the active tile
-off the video in place of the model: 99% of the others' talk got the right
-name, against 88% if every label had got the name it fits best. With everyone
-but the user as one voice, as OpenAI leaves them, 97%. When a third of the
-frames can't be read it is 96% and 91%. One call is not many, and people who
-interrupt each other all the time will come out worse, so a key for a provider
-that labels speakers stays the better way to a group call, and the app says so
-while anybody is "Others".
+off the video in place of the model: 99% of the others' talk got the right name
+and 1% a wrong one, against 88% and 12% if every label had got the name it fits
+best. With everyone but the user as one voice, as OpenAI leaves them, 79% got the
+right name, 2% a wrong one, and the rest stayed "Others". In simulated meetings
+of three to five people who take turns at random, 1 to 6% of that talk gets a
+wrong name, and from 20% (turns of 10 s, 90 minutes) to 97% (90 s, 30 minutes)
+the right one. A first version gave every line to the nearest frame: just as good
+on the real call, and up to half of the talk under a wrong name in those meetings.
+So a key for a provider that labels speakers stays the way to a group call, and
+the app says so while anybody is "Others".
 
 **The user's own tile** is marked while they talk too, and must not become one
-of the others. Five frames of the user talking show the name on it: marked in
-three of them at least (one more for each that marks somebody else) and seldom
-in anybody else's frames, since some layouts keep showing whoever spoke last.
-The call page, the user's name in Offrecord or a tile labeled "You" may say it
-too.
+of the others. When a tile shows the user's name as the call page or Offrecord
+knows it, that is the one. Otherwise five frames of the user talking show it: a
+name marked in three of them at least (one more for each that marks somebody
+else), seldom in anybody else's frames, since some layouts keep showing whoever
+spoke last, and not on the call page as another participant. Tiles labeled "You"
+count too, in two frames or more. If that takes somebody for the user after all,
+their lines stay "Others"; nobody else gets them.
 
 **One person on the other side** needs fewer frames, which completes a
 one-on-one call. Up to twelve are taken: the longest and the shortest line in
 each sixth of the call, since someone who only puts in a sentence now and then
-is never in the longest ones. If at least three name the same person, none names
-another, and nobody else is in sight but the user, that is who "Others" is.
+is never in the longest ones. If at least three name the same person, and three
+of four mark anybody (somebody on the phone has no tile), none names another, and
+nobody else is in sight but the user, that is who "Others" is.
 Somebody else in sight may just listen: then 24 frames must name that one
 person, which takes the second look. Anything less stays "Others": a wrong
 name on a whole side of a call is worse. No frames are read when the call page
@@ -779,18 +801,21 @@ queues them all, one at a time).
   with the new names** (on) queues them with the same template.
 - **What the video doesn't settle** stays, and the row says why: too little
   talk for a frame (with the line itself), not clear in the video (with its
-  frames) or someone in the user's room. The user often knows better, so
+  frames), lines left of several people, or someone in the user's room. The user often knows better, so
   instead of "Stays" they can pick **Same person as** anyone in the list, or
   **Someone else…** and type a name; the same goes for a change they untick.
-  What they decide is kept apart from the screen (`lib/review.ts`).
+  The dialog works out what becomes of everybody (`lib/review.ts`), on the
+  meeting as it is then: speakers merged, separated or named while the review
+  waited are followed, and a name the user typed meanwhile stays. It sends that
+  result, not the clicks, so what it shows under "After" is what Apply does
+  (compared on a quarter of a million random reviews and decisions).
 - **Applying** (`naming::apply_review`, command `apply_names`) splits the
-  speakers whose parts were kept, makes the kept merges (marked `by: video`)
-  and the user's own (`by: user`; **Separate** works for both), gives the
-  names and marks the user, against the meeting as it is then: a change
-  that no longer fits (a speaker merged or gone since) is left out. A part
-  left unticked stays with its speaker. A merge left unticked is kept apart
-  (`kept_apart`): the user said they are two
-  people. With nothing ticked the button reads **Keep everything as is**;
+  speakers whose parts were kept, makes the merges (marked `by: video` when the
+  review suggested them, else `by: user`; **Separate** works for both), gives
+  the names and marks the user. What no longer fits (a speaker gone since) is
+  left out. A suggested merge that was turned down is kept apart (`kept_apart`):
+  the user said they are two people. With nothing ticked the button reads **Keep
+  everything as is**;
   **Later** (or closing) keeps the review for another time. A new
   transcript drops the review.
 - **Frames** are kept in the app data cache (`cache/names-review/<meeting

@@ -10,7 +10,8 @@
   imported meetings side by side; import of any audio/video file.
 - Transcription with speaker separation: xAI and OpenRouter (ElevenLabs
   Scribe v2), long recordings in parallel parts; OpenAI, which returns only
-  text, line by line: the user and everyone else, told apart by the video.
+  text, line by line: the user and everyone else, whom the video tells apart
+  where it clearly shows who talks.
 - AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama,
   LM Studio. Auto picks the best provider for each step and falls back when
   one fails.
@@ -73,8 +74,10 @@
   tags with the AI notes.
 - Transcript translation.
 - Rename the meeting folder together with the meeting.
-- Speakers from the video, next: read the frames with a small model of the
-  same provider (a fraction of the price, once its reading is checked); speakers
+- Speakers from the video, next: a frame for every line of a group that OpenAI
+  transcribed, read by a small model of the same provider (Claude's read the
+  frames of a real call as well as the largest, at a thirtieth of the price), so
+  that nobody stays "Others"; speakers
   for imported calls that OpenAI transcribes; show the frame a name was read
   from; check the reading on real Meet, Teams and Zoom layouts with each
   provider, screen sharing included.

@@ -256,6 +256,9 @@ pub enum Why {
     /// Its frames mark the user: somebody in the same room, who talks into
     /// the user's microphone.
     Room,
+    /// Several people talk under it, and the frames don't tell whose the lines
+    /// are that it still has.
+    Unsure,
 }
 
 /// One change the video suggests, with the frames that show it.

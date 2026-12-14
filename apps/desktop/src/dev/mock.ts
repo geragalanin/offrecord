@@ -555,7 +555,8 @@ const reviewFrames: Record<string, string> = {
  * Design review: an older meeting whose names were read from the video in
  * the background and wait for review. The transcript gave Anna a second id
  * (s4) in its last part and took her and Sergey for one voice (s5) in the
- * middle; nobody is marked while s6 talks, and s7 says too little.
+ * middle, where the frames don't tell whose every line is; nobody is marked
+ * while s6 talks, and s7 says too little.
  */
 const reviewed: MeetingDetail = (() => {
   const d = structuredClone(detail);
@@ -612,19 +613,30 @@ const reviewed: MeetingDetail = (() => {
         },
         {
           kind: "merge",
-          from: "s5",
+          from: "s5-2",
           into: "s2",
           frames: [{ file: "frame-09.jpg", at_ms: 252_000 }],
         },
         {
           kind: "merge",
-          from: "s5-2",
+          from: "s5-3",
           into: "s3",
           frames: [{ file: "frame-08.jpg", at_ms: 272_000 }],
         },
       ],
-      splits: [{ from: "s5", id: "s5-2", lines: [] }],
+      splits: [
+        { from: "s5", id: "s5-2", lines: [] },
+        { from: "s5", id: "s5-3", lines: [] },
+      ],
       unclear: [
+        {
+          speaker: "s5",
+          why: "unsure",
+          frames: [
+            { file: "frame-09.jpg", at_ms: 252_000 },
+            { file: "frame-08.jpg", at_ms: 272_000 },
+          ],
+        },
         {
           speaker: "s6",
           why: "unread",
@@ -646,7 +658,9 @@ const reviewed: MeetingDetail = (() => {
       s.text = "Yeah, exactly.";
     }
     if (round === 3 || round === 4) {
-      if (s.speaker === "s3") d.meeting.names_review?.splits?.[0]?.lines.push(s.start_ms);
+      const [anna, sergey] = d.meeting.names_review?.splits ?? [];
+      if (s.speaker === "s3") sergey?.lines.push(s.start_ms);
+      if (s.speaker === "s2" && s.start_ms % ROUND_MS > 25_000) anna?.lines.push(s.start_ms);
       if (s.speaker !== "s1") s.speaker = "s5";
     }
     if (s.speaker === "s2" && round >= 6) s.speaker = "s4";
@@ -662,27 +676,23 @@ function applyReview(choice: NamesChoice) {
   const segments = reviewed.transcript?.segments ?? [];
   const speakers = { ...m.speakers };
   for (const split of review.splits ?? []) {
-    const { id } = split;
-    if (!choice.merges.includes(id) && !choice.names[id] && !choice.same[id]) continue;
+    if (!choice.splits.includes(split.id)) continue;
     for (const s of segments) {
-      if (s.speaker === split.from && split.lines.includes(s.start_ms)) s.speaker = id;
+      if (s.speaker === split.from && split.lines.includes(s.start_ms)) s.speaker = split.id;
     }
-    speakers[id] = speakers[split.from] ?? { name: id };
+    speakers[split.id] = speakers[split.from] ?? { name: split.id };
   }
-  const merge = (from: string, into: string, by: "video" | "user") => {
-    const held = m.merges?.find((x) => x.from === into)?.into ?? into;
+  for (const [from, into] of Object.entries(choice.merges)) {
     for (const s of segments) {
       if (s.speaker !== from) continue;
-      s.speaker = held;
+      s.speaker = into;
       s.original_speaker ??= from;
     }
-    m.merges = [...(m.merges ?? []), { from, into: held, speaker: speakers[from], by, at: iso(0) }];
+    const suggested = review.changes.some((c) => c.kind === "merge" && c.from === from);
+    const by = suggested ? "video" : "user";
+    m.merges = [...(m.merges ?? []), { from, into, speaker: speakers[from], by, at: iso(0) }];
     delete speakers[from];
-  };
-  for (const c of review.changes) {
-    if (c.kind === "merge" && choice.merges.includes(c.from)) merge(c.from, c.into, "video");
   }
-  for (const [from, into] of Object.entries(choice.same)) merge(from, into, "user");
   for (const [id, name] of Object.entries(choice.names)) {
     const read = review.changes.some((c) => c.kind === "rename" && c.name === name);
     if (speakers[id]) speakers[id] = { name, named_by: read ? "video" : "user" };

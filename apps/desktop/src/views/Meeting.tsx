@@ -73,9 +73,14 @@ import {
   type Decisions,
   endsAs,
   fateOf,
+  isKept,
   keep,
   left,
+  match,
+  type Present,
   reviewSummary,
+  stillFits,
+  upToDate,
 } from "../lib/review";
 import type { Router } from "../lib/route";
 import { tagCounts } from "../lib/tags";
@@ -361,6 +366,8 @@ function MixedVoices({
   // The video may still tell who they are.
   const reading = detail.naming_queued || detail.meeting.stages.speakers?.status === "running";
   if (!(nobody || others) || reading) return null;
+  // The video named those it clearly showed.
+  const some = speakers.some((s) => s.id.startsWith("remote-"));
   const made = detail.transcript?.provider;
   const provider = info.providers.find((p) => p.id === made)?.name;
   const able = info.providers.filter((p) => p.labels_speakers && p.id !== made);
@@ -378,8 +385,13 @@ function MixedVoices({
   );
   return (
     <Notice className={nobody ? undefined : "mt-3"}>
-      {provider ?? "This model"} doesn't tell voices apart, so{" "}
-      {nobody ? "this transcript has no speakers" : "everyone but you is “Others”"}.{" "}
+      {provider ?? "This model"} doesn't tell voices apart
+      {nobody
+        ? ", so this transcript has no speakers"
+        : some
+          ? ". Lines are “Others” where the video doesn't clearly show who talks"
+          : ", so everyone but you is “Others”"}
+      .{" "}
       {next?.labels_speakers ? (
         `For separate speakers, transcribe again with ${next.name}.`
       ) : ready.length ? (
@@ -526,11 +538,11 @@ function reviewRows(rows: SpeakerRow[], review: NamesReview): SpeakerRow[] {
     .flatMap((row) => {
       const splits = review.splits?.filter((s) => s.from === row.id) ?? [];
       const moved = new Set(splits.flatMap((s) => s.lines));
+      const own = row.segments.filter((s) => !moved.has(s.start_ms));
+      // Its other lines went elsewhere since: no more two people.
+      if (!own.length) return [row];
       return [
-        withLines(
-          row,
-          row.segments.filter((s) => !moved.has(s.start_ms)),
-        ),
+        withLines(row, own),
         ...splits.map((split, i) =>
           withLines(
             {
@@ -553,6 +565,7 @@ const WHY = {
   short: "too little talk for a frame",
   unread: "not clear in the video",
   room: "in the room with you",
+  unsure: "not clear whose lines these are",
 };
 
 /**
@@ -575,11 +588,22 @@ function NamesReviewDialog({
   onClose: () => void;
 }) {
   const { meeting } = detail;
-  const review = meeting.names_review;
-  const { data: images } = useReviewFrames(meeting.id, review?.info.at, open);
+  const read = meeting.names_review;
+  const { data: images } = useReviewFrames(meeting.id, read?.info.at, open);
   const urls = useMemo(() => new Map((images ?? []).map((i) => [i.file, i.url])), [images]);
-  const rows = useMemo(() => (review ? reviewRows(speakers, review) : []), [speakers, review]);
-  const [decisions, setDecisions] = useState<Decisions>({ off: {}, names: {}, picks: {} });
+  const rows = useMemo(() => (read ? reviewRows(speakers, read) : []), [speakers, read]);
+  const now: Present = useMemo(
+    () => ({
+      shown: rows.map((r) => r.id),
+      mine: rows.filter((r) => meeting.speakers?.[r.id]?.is_me).map((r) => r.id),
+      named: rows.filter((r) => r.namedBy === "user").map((r) => r.id),
+      merges: meeting.merges ?? [],
+    }),
+    [rows, meeting.speakers, meeting.merges],
+  );
+  /** What was read, for the speakers as they are now. */
+  const review = useMemo(() => read && upToDate(read, now), [read, now]);
+  const [made, setDecisions] = useState<Decisions>(asRead);
   const [rewrite, setRewrite] = useState(true);
   const [zoom, setZoom] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -587,16 +611,14 @@ function NamesReviewDialog({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: start over once per review
   useEffect(() => {
-    if (!review) return;
-    setDecisions(asRead(review));
+    setDecisions(asRead);
     setZoom(null);
     setError(null);
-  }, [review?.info.at]);
+  }, [read?.info.at]);
 
   if (!review) return null;
-  // Changes for a speaker merged away or gone since are not shown, and so
-  // neither counted nor sent.
-  const ids = rows.map((r) => r.id);
+  const decisions = stillFits(review, made, now);
+  const ids = now.shown;
   const rowOf = (id: string) => rows.find((r) => r.id === id);
   const selfName = meeting.participants?.find((p) => p.is_self)?.name;
   /** What the speaker who has `id`'s lines in the end is called. */
@@ -611,7 +633,7 @@ function NamesReviewDialog({
     return rowOf(end)?.name ?? end;
   };
   const after = left(review, decisions, ids);
-  const now = speakers.filter((r) => r.id !== NOBODY).length;
+  const before = speakers.filter((r) => r.id !== NOBODY).length;
   const { changes, choice } = choiceOf(review, decisions, ids);
   const span = Math.max(
     meeting.duration_ms ?? 0,
@@ -622,13 +644,9 @@ function NamesReviewDialog({
   const setName = (id: string, name: string) =>
     setDecisions((d) => ({ ...d, names: { ...d.names, [id]: name } }));
   const pick = (id: string, value: string) =>
-    setDecisions((d) => {
-      const { [id]: _, ...picks } = d.picks;
-      if (value === "stays") return { ...d, picks };
-      if (value === "name")
-        return { ...d, picks: { ...picks, [id]: "" }, names: { ...d.names, [id]: "" } };
-      return { ...d, picks: { ...picks, [id]: value } };
-    });
+    setDecisions((d) =>
+      match(review, d, id, value === "stays" ? undefined : value === "name" ? "" : value),
+    );
 
   const apply = async () => {
     setBusy(true);
@@ -670,10 +688,10 @@ function NamesReviewDialog({
         {rows.map((r) => {
           const c = changeFor(review, r.id);
           const picked = decisions.picks[r.id];
-          const on = !!c && !decisions.off[r.id] && picked === undefined;
+          const on = isKept(review, decisions, r.id);
           const unclear = review.unclear?.find((u) => u.speaker === r.id);
           const voice = review.splits?.find((s) => s.id === r.id)?.from;
-          const people = (review.splits?.filter((s) => s.from === r.id).length ?? 0) + 1;
+          const fate = fateOf(review, decisions, r.id);
           const end = endsAs(review, decisions, r.id);
           const target = end === r.id ? undefined : rowOf(end);
           const frames = c?.frames ?? unclear?.frames ?? [];
@@ -693,10 +711,9 @@ function NamesReviewDialog({
           );
           return (
             <div key={r.id} className="px-3 py-2.5">
-              {people > 1 ? (
+              {review.splits?.some((s) => s.from === r.id) ? (
                 <p className="mb-2 pl-[26px] text-[12px] text-fg-muted">
-                  The video shows {people} people talking as {r.name}. Each gets the lines nearest
-                  to their frames.
+                  The video shows several people talking as {r.name}. Lines go to whoever is marked.
                 </p>
               ) : null}
               <div className="flex items-center gap-2.5">
@@ -729,24 +746,24 @@ function NamesReviewDialog({
                   )}
                 />
                 <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
-                  {on && c.kind === "rename" ? (
+                  {on && fate.kind === "named" ? (
                     <Input
-                      value={decisions.names[r.id] ?? ""}
+                      value={decisions.names[r.id] ?? fate.name}
                       onChange={(e) => setName(r.id, e.target.value)}
                       aria-label={`New name for ${r.name}`}
                       className="h-7"
                     />
-                  ) : on && c.kind === "merge" ? (
+                  ) : on && fate.kind === "same" ? (
                     <span className="inline-flex min-w-0 items-center gap-1.5">
                       Same person as
                       <span
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{ background: target?.color }}
                       />
-                      <span className="truncate font-medium">{finalName(c.into)}</span>
+                      <span className="truncate font-medium">{finalName(end)}</span>
                     </span>
-                  ) : on && c.kind === "me" ? (
-                    <span>You{(selfName ?? c.name) ? ` (${selfName ?? c.name})` : ""}</span>
+                  ) : on && fate.kind === "me" ? (
+                    <span>You{finalName(r.id) === "Me" ? "" : ` (${finalName(r.id)})`}</span>
                   ) : settled ? (
                     <span className="text-[12px] text-fg-subtle">Stays: {settled}</span>
                   ) : (
@@ -872,7 +889,7 @@ function NamesReviewDialog({
       </div>
       <p className="mt-3 text-[12px] text-fg-muted">
         After: {after.length === 1 ? "1 speaker" : `${after.length} speakers`}
-        {after.length !== now ? ` (now ${now})` : ""}: {after.map(finalName).join(", ")}
+        {after.length !== before ? ` (now ${before})` : ""}: {after.map(finalName).join(", ")}
       </p>
       {hasNotes ? (
         <label className="mt-3 flex items-start gap-2.5 text-[13px]">

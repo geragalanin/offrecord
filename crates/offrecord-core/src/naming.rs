@@ -52,7 +52,7 @@ use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, Resolved, llm_candidates};
 use crate::transcript::{self, Segment, Transcript, format_timestamp};
 use crate::usage::{UsageKind, UsageRecord};
-use crate::voices::{self, Found, Frames};
+use crate::voices::{self, Found, Frames, Known};
 use crate::{fsutil, paths, secrets, speakers};
 
 /// The model's answers, with the moments they were asked about.
@@ -70,8 +70,13 @@ const MIN_LINE_MS: u64 = 1_000;
 const LEAD_MS: u64 = 1_500;
 /// Nobody else may talk this close to a stretch.
 const GUARD_MS: u64 = 1_000;
-/// Frames per speaker, and in all (a frame costs about 1,200 tokens).
+/// Frames per speaker: three, and with more talk one for every minute of it, up
+/// to eight. Whoever talks much under one name may be two people, and three
+/// frames miss the second one too often. (A frame costs about 1,200 tokens.)
 const PER_SPEAKER: usize = 3;
+const PER_TALKER: usize = 8;
+const A_FRAME_MS: u64 = 60_000;
+/// Frames of the first look in all.
 const MAX_FRAMES: usize = 24;
 /// Everyone but the user as one speaker gets two frames from each of this
 /// many equal parts of the call, enough to notice a second person.
@@ -166,6 +171,10 @@ pub struct Sighting {
     /// Every participant name readable in the frame.
     #[serde(default)]
     pub names: Vec<String>,
+    /// Somebody is marked whose name can't be read whole (`speaker` is empty
+    /// then).
+    #[serde(skip)]
+    pub cut: bool,
 }
 
 /// What a speaker's frames agree on.
@@ -235,10 +244,28 @@ pub(crate) fn solo_stretches<'a>(
     stretches
 }
 
-/// Speakers to name, and when each talks alone: up to [`PER_SPEAKER`]
-/// moments each (fewer when there are many speakers, those who talk most
-/// first), in time order. `skip` leaves speakers out.
-pub fn pick_moments(segments: &[Segment], skip: &dyn Fn(&str) -> bool) -> Vec<Moment> {
+/// The moments to look at first: [`MAX_FRAMES`] at most. With everyone but the
+/// user as one speaker, some show the user talking: whose of the names in the
+/// frames is theirs shows then.
+fn first_look(segments: &[Segment], skip: &dyn Fn(&str) -> bool) -> Vec<Moment> {
+    let of_remote = |s: &Segment| s.speaker.as_deref() == Some(REMOTE);
+    let own = if segments.iter().any(of_remote) && !skip(REMOTE) {
+        OWN_FRAMES
+    } else {
+        0
+    };
+    let mut out = pick_moments(segments, skip, MAX_FRAMES - own);
+    if out.iter().any(|m| m.speaker == REMOTE) {
+        out.extend(pick_moments(segments, &|id| id != ME, own));
+        out.sort_by_key(|m| m.at_ms);
+    }
+    out
+}
+
+/// Speakers to name, and when each talks alone: `most` moments in all, more
+/// for those who talk more (see [`PER_SPEAKER`]), in time order. `skip` leaves
+/// speakers out.
+pub fn pick_moments(segments: &[Segment], skip: &dyn Fn(&str) -> bool, most: usize) -> Vec<Moment> {
     let stretches = solo_stretches(segments, skip);
     let mut talk: HashMap<&str, u64> = HashMap::new();
     for s in segments {
@@ -247,20 +274,39 @@ pub fn pick_moments(segments: &[Segment], skip: &dyn Fn(&str) -> bool) -> Vec<Mo
         }
     }
 
+    let talk = |id: &str| talk.get(id).copied().unwrap_or(0);
     let mut ids: Vec<&str> = stretches.keys().copied().collect();
-    ids.sort_by_key(|id| std::cmp::Reverse(talk.get(id).copied().unwrap_or(0)));
-    let per = (MAX_FRAMES / ids.len().max(1)).clamp(1, PER_SPEAKER);
+    ids.sort_by_key(|id| std::cmp::Reverse(talk(id)));
+    ids.truncate(most);
+    // Everybody's share first, the rest to those who talk most.
+    let share = (most / ids.len().max(1)).min(PER_SPEAKER);
+    let mut room = most - share * ids.len();
     let mut out: Vec<Moment> = Vec::new();
     for id in ids {
-        if out.len() >= MAX_FRAMES {
-            break;
-        }
         let all = &stretches[id];
-        let chosen = match id {
-            REMOTE => spread(all, LONE_PARTS),
-            ME => voices::evenly(all, OWN_FRAMES),
-            _ => voices::evenly(all, per.min(MAX_FRAMES - out.len())),
+        let wanted = match id {
+            REMOTE => 2 * LONE_PARTS,
+            ME => OWN_FRAMES,
+            _ => ((talk(id) / A_FRAME_MS) as usize).clamp(PER_SPEAKER, PER_TALKER),
         };
+        let more = wanted.saturating_sub(share).min(room);
+        let mut chosen = match id {
+            REMOTE => spread(all, LONE_PARTS),
+            _ => voices::evenly(all, share + more),
+        };
+        chosen.truncate(share + more);
+        room -= more.min(chosen.len().saturating_sub(share));
+        // Somebody whose lines a diarizer gave to this voice may only have
+        // short ones.
+        let middle = chosen.len() / 2;
+        if chosen.len() >= PER_SPEAKER
+            && id != REMOTE
+            && id != ME
+            && let Some((_, at)) = all.iter().min()
+            && !chosen.contains(at)
+        {
+            chosen[middle] = *at;
+        }
         out.extend(chosen.into_iter().map(|at_ms| Moment {
             speaker: id.to_string(),
             at_ms,
@@ -306,6 +352,37 @@ fn user_names(meeting: &Meeting) -> impl Iterator<Item = &str> {
     mine.map(|s| s.name.as_str())
         .filter(|name| *name != "Me")
         .chain(listed.map(|p| p.name.as_str()))
+}
+
+/// The names known without the frames.
+#[derive(Debug, Clone, Default)]
+struct Listed {
+    /// The user's, and the other participants' from the call page.
+    user: Vec<String>,
+    others: Vec<String>,
+}
+
+impl Listed {
+    fn new(call_page: &[Participant], meeting: &Meeting) -> Self {
+        let others = call_page.iter().filter(|p| !p.is_self);
+        Self {
+            user: user_names(meeting).map(String::from).collect(),
+            others: others.map(|p| p.name.clone()).collect(),
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &String> {
+        self.others.iter().chain(&self.user)
+    }
+
+    fn known<'a>(&self, meeting: &'a Meeting) -> Known<'a> {
+        let me = meeting.speakers.iter().find(|(_, s)| s.is_me);
+        Known {
+            me: me.map(|(id, _)| id.as_str()),
+            user: self.user.iter().map(|n| name_key(n)).collect(),
+            others: self.others.iter().map(|n| name_key(n)).collect(),
+        }
+    }
 }
 
 /// Whether the call page told who [`REMOTE`] is: it listed exactly one other
@@ -448,6 +525,11 @@ pub fn plan(
     // the user is.
     let mut user_names: Vec<String> = user_names(meeting).map(name_key).collect();
     user_names.push(name_key("Me"));
+    // Speakers the user separated, or whoever has their lines by now.
+    let apart = meeting.kept_apart.iter();
+    let apart: Vec<[String; 2]> = apart
+        .map(|[a, b]| [speakers::holder(meeting, a), speakers::holder(meeting, b)])
+        .collect();
     // People, by name ("" for the person who recorded), with their ids.
     let mut people: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (id, v) in verdicts {
@@ -479,10 +561,7 @@ pub fn plan(
         for id in &ids[1..] {
             if kept.iter().any(|k| {
                 shared_ms(transcript, k, id) >= MAX_SHARED_MS
-                    || meeting
-                        .kept_apart
-                        .iter()
-                        .any(|pair| speakers::is_pair(pair, k, id))
+                    || apart.iter().any(|pair| speakers::is_pair(pair, k, id))
             }) {
                 continue;
             }
@@ -692,6 +771,9 @@ const CUT: char = '…';
 /// three, like "ova", end half the surnames of some languages.)
 const PART_LETTERS: usize = 4;
 
+/// A whole name and a part that fits it are two people when this many frames
+/// show them next to each other.
+const TWICE: usize = 2;
 /// A word this long may be misread, by this many letters.
 const MISREAD_WORD: usize = 6;
 const MISREAD_LETTERS: usize = 2;
@@ -721,44 +803,62 @@ fn whole_name<'a>(part: &str, known: &'a [String]) -> Option<&'a String> {
 
 /// Completes names that something covers in some frames (call apps shorten
 /// long ones, and our own recording pill once lay over the bottom left tile)
-/// from the frames that show them whole and from `listed`, the names known
-/// otherwise. A speaker whose name stays a part is nobody; a part among the
-/// names stays, since somebody is there.
+/// from the frames that show them whole and from the names known otherwise. A
+/// speaker whose name stays a part is nobody; a part among the names stays,
+/// since somebody is there.
 ///
-/// A name that some frame shows whole next to a part that fits it belongs to
-/// one of two people ("Anna Petrova" and "…ova", who is Elena Ivanova), so
-/// parts covered from that side are never completed into it.
-fn complete_names(sightings: &mut [Sighting], listed: &[String]) {
+/// A part next to a whole name that it fits is either two people ("Anna
+/// Petrova" and "…rova", who is Elena Sidorova) or one shown twice (a
+/// presenter, the list of participants). The call page's list tells. Without
+/// it such a part is never completed, nor in other frames when this happens
+/// time and again.
+fn complete_names(sightings: &mut [Sighting], listed: &Listed) {
     let mut known: Vec<String> = Vec::new();
-    for name in sightings.iter().flat_map(|s| &s.names).chain(listed) {
+    for name in sightings.iter().flat_map(|s| &s.names).chain(listed.all()) {
         let key = name_key(name);
         if !key.is_empty() && !key.contains(CUT) && !known.iter().any(|k| name_key(k) == key) {
             known.push(name.trim().to_string());
         }
     }
     let side = |part: &str| part.trim().starts_with(CUT);
-    let mut two_people: Vec<(String, bool)> = Vec::new();
+    let is_listed = |whole: &String| {
+        let mut all = listed.all();
+        !listed.others.is_empty() && all.any(|n| name_key(n) == name_key(whole))
+    };
+    let next_to = |names: &[String], whole: &String| {
+        let key = name_key(whole);
+        names.iter().any(|n| name_key(n) == key)
+    };
+    let mut two_people: HashMap<(String, bool), usize> = HashMap::new();
     for names in sightings.iter().map(|s| &s.names) {
-        for part in names.iter().filter(|n| n.contains(CUT)) {
-            if let Some(whole) = whole_name(part, &known)
-                && names.iter().any(|n| name_key(n) == name_key(whole))
-            {
-                two_people.push((whole.clone(), side(part)));
-            }
+        let parts = names.iter().filter(|n| n.contains(CUT));
+        let mut both: Vec<(String, bool)> = parts
+            .filter_map(|part| Some((whole_name(part, &known)?.clone(), side(part))))
+            .filter(|(whole, _)| next_to(names, whole))
+            .collect();
+        both.sort();
+        both.dedup();
+        // Several such pairs at once are a list of everybody.
+        if let [pair] = &both[..] {
+            *two_people.entry(pair.clone()).or_insert(0) += 1;
         }
     }
     for s in sightings {
         let part = s.speaker.contains(CUT);
+        let names = s.names.clone();
         for name in s.names.iter_mut().chain(std::iter::once(&mut s.speaker)) {
             if name.contains(CUT)
                 && let Some(whole) = whole_name(name, &known)
-                && !two_people.contains(&(whole.clone(), side(name)))
+                && (is_listed(whole)
+                    || !next_to(&names, whole)
+                        && two_people.get(&(whole.clone(), side(name))) < Some(&TWICE))
             {
                 *name = whole.clone();
             }
         }
         if s.speaker.contains(CUT) {
             s.speaker.clear();
+            s.cut = true;
         } else if part && !s.names.contains(&s.speaker) {
             s.names.push(s.speaker.clone());
         }
@@ -801,7 +901,7 @@ fn letters_apart(a: &[char], b: &[char]) -> usize {
 /// known otherwise (`listed`), else the one most frames show. Small letters
 /// on small tiles lose some, and one person would come out as two. Names that
 /// some frame shows next to each other stay: those are two people.
-fn one_spelling(sightings: &mut [Sighting], listed: &[String]) {
+fn one_spelling(sightings: &mut [Sighting], listed: &Listed) {
     struct Name {
         key: String,
         /// As spelled, and how often.
@@ -810,7 +910,7 @@ fn one_spelling(sightings: &mut [Sighting], listed: &[String]) {
         listed: bool,
     }
     let mut names: Vec<Name> = Vec::new();
-    for name in listed {
+    for name in listed.all() {
         names.push(Name {
             key: name_key(name),
             spelled: vec![(name.trim().to_string(), usize::MAX)],
@@ -893,9 +993,8 @@ fn answers(value: serde_json::Value, frames: usize) -> Result<Vec<Sighting>, Nam
 }
 
 /// What the frames show together: misread names get one spelling, those that
-/// something covers are completed, and guesses dropped. `listed` are the names
-/// known otherwise.
-fn together(mut seen: Vec<Sighting>, listed: &[String]) -> Vec<Sighting> {
+/// something covers are completed, and guesses dropped.
+fn together(mut seen: Vec<Sighting>, listed: &Listed) -> Vec<Sighting> {
     one_spelling(&mut seen, listed);
     complete_names(&mut seen, listed);
     for seen in &mut seen {
@@ -1121,11 +1220,7 @@ async fn run(
     let video = video_path(dir, meeting).ok_or(NamingError::NoVideo)?;
     let transcript = Transcript::load(dir).map_err(|_| NamingError::NoTranscript)?;
     let call_page = attribution::read_participants(dir);
-    let others = call_page.iter().map(|p| p.name.as_str());
-    let listed: Vec<String> = others
-        .chain(user_names(meeting))
-        .map(String::from)
-        .collect();
+    let listed = Listed::new(&call_page, meeting);
     let skip = |id: &str| {
         (id == REMOTE && named_by_call_page(&call_page))
             || meeting
@@ -1133,13 +1228,7 @@ async fn run(
                 .get(id)
                 .is_some_and(|s| s.is_me || typed_by_user(s, &meeting.participants))
     };
-    let mut moments = pick_moments(&transcript.segments, &skip);
-    if moments.iter().any(|m| m.speaker == REMOTE) {
-        // Whose of the names in the frames is the user's shows while they
-        // talk themselves.
-        moments.extend(pick_moments(&transcript.segments, &|id| id != ME));
-        moments.sort_by_key(|m| m.at_ms);
-    }
+    let moments = first_look(&transcript.segments, &skip);
     if moments.is_empty() {
         return Ok((Outcome::default(), None));
     }
@@ -1193,16 +1282,11 @@ async fn run(
 
     // One more look, at other moments, for the voices these frames leave
     // open. What the first frames showed counts whether or not it works.
-    let me = meeting
-        .speakers
-        .iter()
-        .find(|(_, s)| s.is_me)
-        .map(|(id, _)| id.as_str());
-    let known: Vec<String> = user_names(meeting).map(name_key).collect();
+    let known = listed.known(meeting);
     let first = frames.len();
     let more = {
         let (asked, sightings) = (moments_of(&frames), together(read.clone(), &listed));
-        let seen = Frames::new(&asked, &sightings, me, &known);
+        let seen = Frames::new(&asked, &sightings, &known);
         voices::second_look(&transcript.segments, &seen, &skip)
     };
     if !more.is_empty() {
@@ -1226,11 +1310,7 @@ async fn run(
     }
     let asked = moments_of(&frames);
     let sightings = together(read, &listed);
-    let found = voices::found(
-        &transcript,
-        &Frames::new(&asked, &sightings, me, &known),
-        &skip,
-    );
+    let found = voices::found(&transcript, &Frames::new(&asked, &sightings, &known), &skip);
 
     fsutil::write_json_atomic(
         &dir.join(RAW_FILE),
@@ -1492,123 +1572,136 @@ fn review_changes(
     Ok(out)
 }
 
-/// What the user chose in a review.
+/// What the user decided in a review, as it ends (the dialog works it out on
+/// the meeting as it is then, `lib/review.ts`): nobody is merged into a speaker
+/// who is merged too.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Choice {
-    /// Merges to make, by the speaker whose lines move. The review's other
-    /// merges are kept apart from now on: the user said they are two people.
+    /// Parts of voices to split off. The lines of the others stay where they
+    /// are.
     #[serde(default)]
-    pub merges: Vec<String>,
+    pub splits: Vec<String>,
+    /// Speakers who are somebody else in the list, each with who that is.
+    /// Merges the review suggests that are not among them are kept apart from
+    /// now on: the user said they are two people.
+    #[serde(default)]
+    pub merges: BTreeMap<String, String>,
     /// Names to give, as read or as the user typed them; one that differs
     /// from what was read counts as typed by the user.
     #[serde(default)]
     pub names: BTreeMap<String, String>,
-    /// The speaker the frames show as the user is the user.
+    /// The speaker who is the user.
     #[serde(default)]
-    pub me: bool,
-    /// Speakers the user recognized themselves, each with the one they are
-    /// the same person as.
-    #[serde(default)]
-    pub same: BTreeMap<String, String>,
+    pub me: Option<String>,
 }
 
 /// Applies what the user chose in the meeting's review and clears it.
 /// Returns how many speakers were named and merged, or `None` when there is
-/// no review (applied or dismissed meanwhile). Changes that no longer fit
-/// (a speaker merged or gone since) are left out, and so are parts of split
-/// voices that the user didn't name: their lines stay where they are.
+/// no review (applied or dismissed meanwhile). What no longer fits (a speaker
+/// merged or gone since) is left out.
 pub fn apply_review(
     meeting: &mut Meeting,
     transcript: &mut Transcript,
     choice: &Choice,
 ) -> Option<(usize, usize)> {
     let review = meeting.names_review.take()?;
-    for split in &review.splits {
-        let id = &split.id;
-        if choice.merges.contains(id)
-            || choice.names.contains_key(id)
-            || choice.same.contains_key(id)
-        {
-            speakers::split(meeting, transcript, split);
-        }
+    for split in review
+        .splits
+        .iter()
+        .filter(|s| choice.splits.contains(&s.id))
+    {
+        speakers::split(meeting, transcript, split);
     }
+    // What the review suggests, for whoever has the lines now: the user may
+    // have merged speakers while it waited.
+    let joins: Vec<(String, String)> = review
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            NameChange::Merge { from, into, .. } => Some((
+                speakers::holder(meeting, from),
+                speakers::holder(meeting, into),
+            )),
+            _ => None,
+        })
+        .collect();
+    let read_for = |id: &String| -> Vec<String> {
+        let joined = joins.iter().filter(|(from, _)| from == id).map(|j| &j.1);
+        let people: Vec<&String> = joined.chain([id]).collect();
+        let names = review.changes.iter().filter_map(|c| match c {
+            NameChange::Rename { speaker, name, .. } => Some((speaker, name)),
+            _ => None,
+        });
+        names
+            .filter(|(speaker, _)| people.contains(&&speakers::holder(meeting, speaker)))
+            .map(|(_, name)| name_key(name))
+            .collect()
+    };
+    let read: BTreeMap<&String, Vec<String>> =
+        choice.names.keys().map(|id| (id, read_for(id))).collect();
+
     let present = transcript.speaker_ids();
-    let here = |id: &String| present.contains(id);
     let mut merged = 0;
-    for change in &review.changes {
-        let NameChange::Merge { from, into, .. } = change else {
+    for (from, into) in &choice.merges {
+        if from == into || !present.contains(from) || !present.contains(into) {
             continue;
+        }
+        let ends = |id: &String| choice.merges.get(id).unwrap_or(id) == into;
+        let suggested = joins.iter().any(|(a, b)| a == from && ends(b));
+        let by = if suggested {
+            ChosenBy::Video
+        } else {
+            ChosenBy::User
         };
-        if !here(from) || !here(into) {
-            continue;
-        }
-        if choice.merges.contains(from) {
-            if speakers::merge(meeting, transcript, Some(from), into, ChosenBy::Video) > 0 {
-                merged += 1;
-            }
-        } else if !meeting
-            .kept_apart
-            .iter()
-            .any(|pair| speakers::is_pair(pair, from, into))
-        {
-            meeting.kept_apart.push([from.clone(), into.clone()]);
-        }
-    }
-    for (from, into) in &choice.same {
-        // Whoever has the lines of `into` by now.
-        let into = speakers::holder(meeting, into);
-        if here(&into)
-            && into != *from
-            && speakers::merge(meeting, transcript, Some(from), &into, ChosenBy::User) > 0
-        {
+        if speakers::merge(meeting, transcript, Some(from), into, by) > 0 {
             merged += 1;
         }
     }
-    let present = transcript.speaker_ids();
-    let here = |id: &String| present.contains(id);
-    let mut named = 0;
-    for change in &review.changes {
-        let NameChange::Me { speaker, name, .. } = change else {
-            continue;
-        };
-        if !choice.me || !here(speaker) || meeting.speakers.values().any(|s| s.is_me) {
-            continue;
+    for (from, into) in &joins {
+        let apart = present.contains(from)
+            && present.contains(into)
+            && speakers::holder(meeting, from) != speakers::holder(meeting, into);
+        let known = |pair: &[String; 2]| speakers::is_pair(pair, from, into);
+        if apart && !meeting.kept_apart.iter().any(known) {
+            meeting.kept_apart.push([from.clone(), into.clone()]);
         }
-        let self_name = meeting
-            .participants
-            .iter()
-            .find(|p| p.is_self)
-            .map(|p| p.name.clone());
-        let read = self_name.is_none() && name.is_some();
-        let s = meeting
-            .speakers
-            .entry(speaker.clone())
-            .or_insert_with(|| Speaker::new("Me", true));
-        s.is_me = true;
-        s.name = self_name
-            .or_else(|| name.clone())
-            .unwrap_or_else(|| "Me".into());
-        s.named_by = read.then_some(ChosenBy::Video);
-        named += 1;
     }
-    for (speaker, chosen) in &choice.names {
-        let chosen = chosen.trim();
-        if chosen.is_empty() || !here(speaker) {
-            continue;
-        }
-        let read = review.changes.iter().any(|c| {
-            matches!(c, NameChange::Rename { speaker: s, name, .. }
-                if s == speaker && name_key(name) == name_key(chosen))
+
+    let present = transcript.speaker_ids();
+    let mut named = 0;
+    if let Some(id) = &choice.me
+        && present.contains(id)
+        && !meeting.speakers.values().any(|s| s.is_me)
+    {
+        let own = meeting.participants.iter().find(|p| p.is_self);
+        let own = own.map(|p| p.name.clone());
+        let read = review.changes.iter().find_map(|c| match c {
+            NameChange::Me { name, .. } => name.clone(),
+            _ => None,
         });
         let s = meeting
             .speakers
-            .entry(speaker.clone())
-            .or_insert_with(|| Speaker::new(speaker.clone(), false));
+            .entry(id.clone())
+            .or_insert_with(|| Speaker::new("Me", true));
+        s.is_me = true;
+        s.named_by = (own.is_none() && read.is_some()).then_some(ChosenBy::Video);
+        s.name = own.or(read).unwrap_or_else(|| "Me".into());
+        named += 1;
+    }
+    for (id, chosen) in &choice.names {
+        let chosen = chosen.trim();
+        if chosen.is_empty() || !present.contains(id) {
+            continue;
+        }
+        let s = meeting
+            .speakers
+            .entry(id.clone())
+            .or_insert_with(|| Speaker::new(id.clone(), false));
         if s.name == chosen {
             continue;
         }
         s.name = chosen.to_string();
-        s.named_by = Some(if read {
+        s.named_by = Some(if read[id].contains(&name_key(chosen)) {
             ChosenBy::Video
         } else {
             ChosenBy::User
@@ -1675,6 +1768,10 @@ mod tests {
         }
     }
 
+    fn pick(segments: &[Segment], skip: &dyn Fn(&str) -> bool) -> Vec<Moment> {
+        pick_moments(segments, skip, MAX_FRAMES)
+    }
+
     fn at(moments: &[Moment], speaker: &str) -> Vec<u64> {
         moments
             .iter()
@@ -1698,7 +1795,7 @@ mod tests {
             seg(8.0, 9.0, "s3"),
             seg(20.0, 26.0, "s1"),
         ];
-        let m = pick_moments(&segments, &|_| false);
+        let m = pick(&segments, &|_| false);
         // s2 is alone from 3 s (1 s after s1) to 7 s (1 s before s3), and
         // from 10 s to 12 s (too short).
         assert_eq!(at(&m, "s2"), [5_000]);
@@ -1731,7 +1828,7 @@ mod tests {
         ];
         // Middle is 12 s, in a pause; "two" (11.4 s) is before the lead-in
         // ends (11.5 s), so "three" it is.
-        assert_eq!(at(&pick_moments(&[s], &|_| false), "s1"), [13_600]);
+        assert_eq!(at(&pick(&[s], &|_| false), "s1"), [13_600]);
     }
 
     #[test]
@@ -1740,7 +1837,7 @@ mod tests {
         let segments: Vec<Segment> = (0..20)
             .map(|i| seg(i as f64 * 30.0, i as f64 * 30.0 + 6.0, "s1"))
             .collect();
-        let m = at(&pick_moments(&segments, &|_| false), "s1");
+        let m = at(&pick(&segments, &|_| false), "s1");
         assert_eq!(m.len(), PER_SPEAKER);
         // All over the call: two people glued into one voice often talk in
         // different parts of it.
@@ -1750,10 +1847,10 @@ mod tests {
         let segments: Vec<Segment> = (0..40)
             .map(|i| seg(i as f64 * 10.0, i as f64 * 10.0 + 5.0, &format!("s{i}")))
             .collect();
-        let m = pick_moments(&segments, &|_| false);
+        let m = pick(&segments, &|_| false);
         assert_eq!(m.len(), MAX_FRAMES);
 
-        let skipped = pick_moments(&[seg(0.0, 10.0, "me")], &|id| id == "me");
+        let skipped = pick(&[seg(0.0, 10.0, "me")], &|id| id == "me");
         assert!(skipped.is_empty());
     }
 
@@ -1766,12 +1863,12 @@ mod tests {
             seg(40.0, 50.0, "s1"),
             seg(51.0, 53.0, "s2"), // s1 just stopped: alone from 51.0 on
         ];
-        let m = pick_moments(&segments, &|_| false);
+        let m = pick(&segments, &|_| false);
         assert_eq!(at(&m, "s2"), [21_800, 53_000]);
         // One long line is better than any of those.
         let mut segments = segments;
         segments.push(seg(60.0, 64.0, "s2"));
-        assert_eq!(at(&pick_moments(&segments, &|_| false), "s2"), [62_000]);
+        assert_eq!(at(&pick(&segments, &|_| false), "s2"), [62_000]);
     }
 
     #[test]
@@ -1837,7 +1934,7 @@ mod tests {
                 segments.push(seg(start, start + 12.0, REMOTE));
             }
         }
-        let m = at(&pick_moments(&segments, &|_| false), REMOTE);
+        let m = at(&pick(&segments, &|_| false), REMOTE);
         assert_eq!(m.len(), 2 * LONE_PARTS);
         assert!(m.windows(2).all(|w| w[1] > w[0]));
         assert!(m[0] < 400_000 && *m.last().unwrap() > 2_000_000, "{m:?}");
@@ -1849,7 +1946,7 @@ mod tests {
         assert!(caught >= 3, "{caught}");
 
         // A few lines: a frame for each.
-        let few = at(&pick_moments(&segments[..2], &|_| false), REMOTE);
+        let few = at(&pick(&segments[..2], &|_| false), REMOTE);
         assert_eq!(few.len(), 2);
     }
 
@@ -1940,6 +2037,21 @@ mod tests {
         let p = plan(&m, &t, &verdicts);
         assert!(p.merges.is_empty());
         assert_eq!(p.names, [("s1".to_string(), "Anna".to_string())]);
+
+        // So do whoever one of them was merged into since.
+        let mut m = meeting(&[
+            ("s1", "Speaker 1"),
+            ("s3", "Speaker 3"),
+            ("s4", "Speaker 4"),
+        ]);
+        m.kept_apart = vec![["s3".into(), "s4".into()]];
+        let mut t = transcript(vec![
+            seg(0.0, 30.0, "s1"),
+            seg(40.0, 50.0, "s4"),
+            seg(400.0, 410.0, "s3"),
+        ]);
+        speakers::merge(&mut m, &mut t, Some("s4"), "s1", ChosenBy::User);
+        assert!(plan(&m, &t, &verdicts).merges.is_empty());
     }
 
     #[test]
@@ -1957,13 +2069,18 @@ mod tests {
         assert_eq!(m.speakers["s1"].named_by, None);
     }
 
-    /// What one model read, and what it comes to.
+    /// What one model read, and what it comes to. `listed` is the call page's
+    /// list.
     fn sightings_from(
         value: serde_json::Value,
         frames: usize,
         listed: &[String],
     ) -> Result<Vec<Sighting>, NamingError> {
-        Ok(together(answers(value, frames)?, listed))
+        let listed = Listed {
+            others: listed.to_vec(),
+            ..Listed::default()
+        };
+        Ok(together(answers(value, frames)?, &listed))
     }
 
     fn review(changes: Vec<NameChange>) -> NamesReview {
@@ -2018,9 +2135,9 @@ mod tests {
             },
         ]));
         let choice = Choice {
-            merges: vec!["s2".into()],
-            names: [("s1".to_string(), "Anna".to_string())].into(),
-            me: true,
+            merges: pairs(&[("s2", "s1")]),
+            names: pairs(&[("s1", "Anna")]),
+            me: Some("s3".into()),
             ..Choice::default()
         };
         assert_eq!(apply_review(&mut m, &mut t, &choice), Some((2, 1)));
@@ -2038,6 +2155,18 @@ mod tests {
     /// is marked ("*" in front: on the user's own tile) and those in sight.
     /// The speakers are `me`, if there is one, and the ones with frames.
     fn names_after(frames: &[(&str, &str, &[&str])], me: Option<&str>) -> Vec<String> {
+        let (m, t) = after(frames, me, &[]);
+        let ids = t.speaker_ids();
+        ids.iter().map(|id| m.speakers[id].name.clone()).collect()
+    }
+
+    /// The same, with the call page's list of the others, as the meeting and
+    /// the transcript it comes to.
+    fn after(
+        frames: &[(&str, &str, &[&str])],
+        me: Option<&str>,
+        call_page: &[&str],
+    ) -> (Meeting, Transcript) {
         let value = frames.iter().enumerate().map(|(i, (_, marked, names))| {
             let name = marked.trim_start_matches('*');
             json!({"frame": i + 1, "speaker": name, "is_self": *marked != name, "names": names})
@@ -2058,8 +2187,13 @@ mod tests {
             };
             m.speakers.insert(id.clone(), speaker);
         }
-        let known: Vec<String> = user_names(&m).map(String::from).collect();
-        let sightings = sightings_from(value, frames.len(), &known).unwrap();
+        let page = call_page.iter().map(|name| Participant {
+            name: name.to_string(),
+            id: None,
+            is_self: false,
+        });
+        let listed = Listed::new(&page.collect::<Vec<_>>(), &m);
+        let sightings = together(answers(value, frames.len()).unwrap(), &listed);
         let asked: Vec<Moment> = (0..)
             .zip(frames)
             .map(|(i, f)| Moment {
@@ -2067,16 +2201,98 @@ mod tests {
                 at_ms: i * 10_000 + 4_000,
             })
             .collect();
-        let keys: Vec<String> = known.iter().map(|n| name_key(n)).collect();
-        let seen = Frames::new(&asked, &sightings, me.map(|_| ME), &keys);
+        let before = m.clone();
+        let seen = Frames::new(&asked, &sightings, &listed.known(&before));
         let found = voices::found(&t, &seen, &|id| id == ME);
         for split in &found.splits {
             speakers::split(&mut m, &mut t, split);
         }
         let p = plan(&m, &t, &found.verdicts);
         apply(&mut m, &mut t, &p);
-        let ids = t.speaker_ids();
-        ids.iter().map(|id| m.speakers[id].name.clone()).collect()
+        (m, t)
+    }
+
+    /// How many lines each name has.
+    fn lines_by_name((m, t): (Meeting, Transcript)) -> BTreeMap<String, usize> {
+        let mut out = BTreeMap::new();
+        for s in &t.segments {
+            let name = &m.speakers[s.speaker.as_deref().unwrap()].name;
+            *out.entry(name.clone()).or_insert(0) += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn nobody_else_is_taken_for_the_user() {
+        let sight: &[&str] = &["Anna", "Boris", "Clara"];
+        let say = |who: &'static str, n: usize| vec![(REMOTE, who, sight); n];
+        let call = |clara: Vec<(&'static str, &'static str, &'static [&'static str])>| {
+            [say("Anna", 11), clara, say("Boris", 11)].concat()
+        };
+        // The user answers Clara, and the main tile keeps showing her.
+        let answer = vec![(ME, "Clara", sight); 3];
+        let frames = call([say("Clara", 2), answer, say("Clara", 2)].concat());
+        let page = ["Anna", "Boris", "Clara"];
+        let listed = lines_by_name(after(&frames, Some("Georgy"), &page));
+        assert_eq!(listed["Clara"], 4, "{listed:?}");
+        // Without the list she may be the user, but nobody else gets her lines.
+        let alone = lines_by_name(after(&frames, Some("Me"), &[]));
+        assert_eq!((alone["Anna"], alone["Boris"]), (11, 11), "{alone:?}");
+        assert_eq!(alone["Others"], 4);
+        // One frame in which her tile was misread for the user's.
+        let frames = call([say("Clara", 3), say("*Clara", 1)].concat());
+        let misread = lines_by_name(after(&frames, Some("Me"), &[]));
+        assert!(misread["Clara"] >= 3, "{misread:?}");
+        assert_eq!((misread["Anna"], misread["Boris"]), (11, 11));
+    }
+
+    #[test]
+    fn lines_of_somebody_whose_name_is_always_cut_are_not_given_to_others() {
+        let sight: &[&str] = &["Anna", "Vincent Moreau", "Vincent…"];
+        let say = |who: &'static str| vec![(REMOTE, who, sight); 10];
+        let frames = [say("Anna"), say("Vincent…"), say("Vincent Moreau")].concat();
+        let names = lines_by_name(after(&frames, Some("Georgy"), &[]));
+        assert_eq!(names["Others"], 10, "{names:?}");
+        assert_eq!((names["Anna"], names["Vincent Moreau"]), (10, 10));
+    }
+
+    #[test]
+    fn the_first_look_never_takes_more_than_its_frames() {
+        // An OpenAI transcript that was split before: "remote", which says
+        // little now, and seven parts of it.
+        let segments: Vec<Segment> = (0..200)
+            .map(|i| {
+                let (id, len) = match i % 9 {
+                    0 => (REMOTE.to_string(), 3.0),
+                    1 => (ME.to_string(), 6.0),
+                    n => (format!("{REMOTE}-{n}"), 8.0),
+                };
+                seg(i as f64 * 10.0, i as f64 * 10.0 + len, &id)
+            })
+            .collect();
+        let moments = first_look(&segments, &|id| id == ME);
+        assert!(moments.len() <= MAX_FRAMES, "{}", moments.len());
+        assert!(moments.iter().any(|m| m.speaker == ME));
+        // Nobody to tell the user from: no frames of them.
+        let diarized = [seg(0.0, 10.0, ME), seg(20.0, 30.0, "s2")];
+        let moments = first_look(&diarized, &|id| id == ME);
+        assert_eq!(moments.len(), 1);
+    }
+
+    #[test]
+    fn a_second_person_with_short_lines_is_noticed() {
+        // Anna's lines are long, and Boris's under the same voice are short.
+        let segments: Vec<Segment> = (0..40)
+            .map(|i| {
+                let start = i as f64 * 20.0;
+                seg(start, start + if i % 4 == 3 { 4.0 } else { 15.0 }, "s2")
+            })
+            .collect();
+        let moments = pick(&segments, &|_| false);
+        // Eight minutes of talk: a frame for each.
+        assert_eq!(moments.len(), PER_TALKER);
+        let boris = |at: u64| (at / 20_000) % 4 == 3;
+        assert_eq!(moments.iter().filter(|m| boris(m.at_ms)).count(), 1);
     }
 
     #[test]
@@ -2195,10 +2411,10 @@ mod tests {
     fn a_review_splits_a_voice_that_is_two_people() {
         let (mut m, mut t) = split_review();
         let choice = Choice {
-            merges: vec!["s2".into()],
+            splits: vec!["s2-2".into()],
+            // s3 said too little for a frame, but the user knows the voice.
+            merges: pairs(&[("s2", "s1"), ("s3", "s2-2")]),
             names: pairs(&[("s1", "Anna"), ("s2-2", "Boris")]),
-            // Said too little for a frame, but the user knows the voice.
-            same: pairs(&[("s3", "s2-2")]),
             ..Choice::default()
         };
         assert_eq!(apply_review(&mut m, &mut t, &choice), Some((2, 2)));
@@ -2214,13 +2430,62 @@ mod tests {
     }
 
     #[test]
+    fn a_review_follows_merges_made_while_it_waited() {
+        // Speaker 1 is the same person as Speaker 3, the user says, and the
+        // dialog sends what comes of that.
+        let (mut m, mut t) = split_review();
+        speakers::merge(&mut m, &mut t, Some("s1"), "s3", ChosenBy::User);
+        let choice = Choice {
+            splits: vec!["s2-2".into()],
+            merges: pairs(&[("s2", "s3")]),
+            names: pairs(&[("s3", "Anna"), ("s2-2", "Boris")]),
+            ..Choice::default()
+        };
+        assert_eq!(apply_review(&mut m, &mut t, &choice), Some((2, 1)));
+        assert_eq!(who(&t), ["s3", "s3", "s3", "s2-2", "s3"]);
+        // Still what the video says: s2 is Speaker 1, who is s3 now.
+        assert_eq!(m.merges[1].by, ChosenBy::Video);
+        assert_eq!(m.speakers["s3"].named_by, Some(ChosenBy::Video));
+    }
+
+    #[test]
+    fn a_name_read_for_the_speaker_it_was_to_join_is_not_typed() {
+        // The user leaves s2-2 with its voice, and s1, whom the video matched
+        // with it, gets its name.
+        let (mut m, mut t) = split_review();
+        m.names_review.as_mut().unwrap().changes[0] = NameChange::Merge {
+            from: "s1".into(),
+            into: "s2-2".into(),
+            frames: vec![],
+        };
+        let choice = Choice {
+            names: pairs(&[("s1", "Boris"), ("s3", "Boris")]),
+            ..Choice::default()
+        };
+        assert_eq!(apply_review(&mut m, &mut t, &choice), Some((2, 0)));
+        assert_eq!(m.speakers["s1"].named_by, Some(ChosenBy::Video));
+        assert_eq!(m.speakers["s3"].named_by, Some(ChosenBy::User));
+    }
+
+    #[test]
+    fn a_suggestion_turned_down_keeps_the_two_apart() {
+        let (mut m, mut t) = split_review();
+        let choice = Choice {
+            merges: pairs(&[("s2", "s3")]),
+            ..Choice::default()
+        };
+        assert_eq!(apply_review(&mut m, &mut t, &choice), Some((0, 1)));
+        // The user's own match, and not the suggested one.
+        assert_eq!(m.merges[0].by, ChosenBy::User);
+        assert_eq!(m.kept_apart, [["s2".to_string(), "s1".to_string()]]);
+    }
+
+    #[test]
     fn a_split_the_user_turns_down_leaves_the_lines_where_they_are() {
         let (mut m, mut t) = split_review();
         let choice = Choice {
-            merges: vec!["s2".into()],
+            merges: pairs(&[("s2", "s1"), ("s3", "s1")]),
             names: pairs(&[("s1", "Anna")]),
-            // A chain: s3 is whoever has s2's lines by now.
-            same: pairs(&[("s3", "s2")]),
             ..Choice::default()
         };
         assert_eq!(apply_review(&mut m, &mut t, &choice), Some((1, 2)));
@@ -2293,8 +2558,8 @@ mod tests {
             },
         ]));
         let choice = Choice {
-            merges: vec!["s2".into()],
-            names: [("s9".to_string(), "Anna".to_string())].into(),
+            merges: pairs(&[("s2", "s1")]),
+            names: pairs(&[("s9", "Anna")]),
             ..Choice::default()
         };
         assert_eq!(apply_review(&mut m, &mut t, &choice), Some((0, 0)));
@@ -2607,19 +2872,49 @@ mod tests {
     #[test]
     fn a_part_next_to_the_whole_name_is_somebody_else() {
         let frame = |n: i64, speaker: &str, names: &[&str]| json!({"frame": n, "speaker": speaker, "is_self": false, "names": names});
+        let read = |frames: Vec<serde_json::Value>, listed: &[String]| -> Vec<String> {
+            let n = frames.len();
+            let s = sightings_from(json!({"frames": frames}), n, listed).unwrap();
+            s.into_iter().map(|s| s.speaker).collect()
+        };
         // Two Vincents, one of whose names never fits its tile, and Elena
-        // Ivanova under something that always covers the beginning of hers.
+        // Sidorova under something that always covers the beginning of hers.
+        let all = ["Vincent Moreau", "Vincent…", "Anna Petrova", "…rova"];
+        let frames = vec![
+            frame(1, "Vincent Moreau", &all[..2]),
+            frame(2, "Vincent…", &all[..2]),
+            frame(3, "Anna Petrova", &all[2..]),
+            frame(4, "…rova", &all[2..]),
+            // Next to nobody, but it has been somebody else twice.
+            frame(5, "…rova", &["…rova"]),
+            // The other side of her name: the app has room for a part of it.
+            frame(6, "Anna Pet…", &["Anna Pet…"]),
+        ];
+        assert_eq!(
+            read(frames.clone(), &[]),
+            ["Vincent Moreau", "", "Anna Petrova", "", "", "Anna Petrova"]
+        );
+        // The call page knows of one Vincent only: he is shown twice.
+        let listed = ["Vincent Moreau", "Boris"].map(String::from);
+        assert_eq!(read(frames, &listed)[1], "Vincent Moreau");
+    }
+
+    #[test]
+    fn somebody_shown_twice_now_and_then_is_one_person() {
+        let frame = |n: i64, speaker: &str, names: &[&str]| json!({"frame": n, "speaker": speaker, "is_self": false, "names": names});
         let value = json!({"frames": [
-            frame(1, "Vincent Moreau", &["Vincent Moreau", "Vincent…", "Anna Petrova"]),
-            frame(2, "Vincent…", &["Vincent…", "Anna Petrova", "…rova"]),
-            frame(3, "…rova", &["…rova"]),
-            // The same name shortened: the app has room for a part of it.
-            frame(4, "Anna Pet…", &["Anna Pet…"]),
+            // A presenter: their own tile, and the main one.
+            frame(1, "Vincent…", &["Vincent…", "Vincent Moreau", "Boris"]),
+            frame(2, "Vincent…", &["Vincent…", "Boris"]),
+            // The list of participants is open: every name is there twice.
+            frame(3, "Vincent…", &["Vincent…", "Marg…", "Vincent Moreau", "Margaret Thornfield"]),
+            frame(4, "Marg…", &["Vincent…", "Marg…", "Vincent Moreau", "Margaret Thornfield"]),
+            frame(5, "Marg…", &["Vincent…", "Marg…"]),
         ]});
-        let s = sightings_from(value, 4, &[]).unwrap();
+        let s = sightings_from(value, 5, &[]).unwrap();
         let read: Vec<&str> = s.iter().map(|s| s.speaker.as_str()).collect();
-        assert_eq!(read, ["Vincent Moreau", "", "", "Anna Petrova"]);
-        assert_eq!(s[2].names, ["…rova"], "somebody is there");
+        // Next to the whole name it may be anybody, in the other frames not.
+        assert_eq!(read, ["", "Vincent Moreau", "", "", "Margaret Thornfield"]);
     }
 
     #[test]

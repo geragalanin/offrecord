@@ -109,6 +109,7 @@ impl Transcript {
         for s in &mut self.segments {
             if s.speaker.as_deref() == Some(from) && starts.contains(&s.start_ms) {
                 s.speaker = Some(id.to_string());
+                s.original_speaker = None;
                 moved += 1;
             }
         }

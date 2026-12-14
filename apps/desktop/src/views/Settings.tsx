@@ -600,7 +600,7 @@ function Transcription({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch)
         <Notice className="mt-4">
           {first.name} writes down what is said but doesn't tell voices apart.{" "}
           {byVideo
-            ? "Offrecord finds your own lines by the microphone and the others' by who is marked as talking in the video. Without video, several people on the call are all “Others”, and imported files get times but no speakers. For separate speakers there, "
+            ? "Offrecord finds your own lines by the microphone and names others where the video clearly shows who talks. The rest of them are “Others”, and imported files get times but no speakers. For separate speakers, "
             : "Offrecord finds your own lines by the microphone. Several people on the call are all “Others”, and imported files get times but no speakers. For separate speakers, "}
           {ready.length
             ? `choose ${either(ready.map((p) => p.name))} above`

@@ -6,9 +6,13 @@
 //! tell voices apart puts everyone but the user under [`REMOTE`]). Those get
 //! one second look at other moments, never a third, so the cost has a ceiling.
 //!
-//! A voice that is several people is split: each line goes to whoever is
-//! marked in the frame nearest to it. People talk in runs, a question and the
-//! answers to it, so a frame speaks for the lines around it.
+//! A voice that is several people is split, but only where the frames tell
+//! whose a line is. A frame taken in it does. For the lines between two frames
+//! it depends on the call: in an interview people talk in long runs, and a
+//! frame speaks for the minutes around it; in a lively meeting it says nothing
+//! about the next line. How often neighboring frames show the same person tells
+//! which it is ([`reach`]). What stays in doubt stays with the voice: a wrong
+//! name on somebody's words is worse than none.
 //!
 //! Pure functions: [`crate::naming`] reads the frames and applies the result.
 
@@ -25,10 +29,10 @@ use crate::transcript::{Segment, Transcript};
 const FOR_A_NAME: usize = 6;
 const FOR_A_SPLIT: usize = 16;
 const SECOND_LOOK: usize = 36;
-/// With fewer frames a voice whose frames show different people is neither
-/// split nor given the name most of them show, unless every stretch of its
-/// talk has one.
-const FEW_FOR_A_SPLIT: usize = 8;
+/// With fewer frames a diarized voice whose frames show different people
+/// doesn't get the name most of them show, unless every stretch of its talk
+/// has one.
+const FEW: usize = 8;
 /// Moments this close show the same.
 const NEW_FRAME_MS: u64 = 5_000;
 /// Somebody is one of the people in a diarized voice with this many of its
@@ -42,8 +46,29 @@ const LONE_FRAMES: usize = 3;
 const SURE_FRAMES: usize = 24;
 /// How many of the user's frames must agree on the name on their tile.
 const OWN_AGREEING: usize = 3;
+/// Frames this far apart, and closer, must show the same person this often
+/// (percent) to speak for the lines between them, over this many pairs at
+/// least. Chosen on simulated calls of people who take turns of 10 to 60 s,
+/// where it leaves 3% of a group's talk with a wrong name at most (the nearest
+/// frame alone, up to 50%), and on a real call.
+const AGREEING: usize = 80;
+const PAIRS: usize = 5;
+/// Doubtful lines that are this share (percent) of a voice's talk or less go
+/// to the nearest frame's person after all: a speaker with a few lines that are
+/// nobody's is more trouble than help.
+const LEFTOVER: u64 = 15;
 
-/// The frames read so far, and what is known about the user.
+/// What is known about the people on the call; names as compared.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Known<'a> {
+    /// The user's voice, and their names.
+    pub me: Option<&'a str>,
+    pub user: Vec<String>,
+    /// Everybody else the call page listed.
+    pub others: Vec<String>,
+}
+
+/// The frames read so far.
 pub(crate) struct Frames<'a> {
     asked: &'a [Moment],
     sightings: &'a [Sighting],
@@ -51,6 +76,19 @@ pub(crate) struct Frames<'a> {
     me: Option<&'a str>,
     /// The user's names, as compared.
     user: Vec<String>,
+    /// Whether the user's names are sure: known, and on a tile.
+    sure: bool,
+    /// Somebody marked while the user talks who may be the user.
+    maybe: Option<String>,
+}
+
+/// Whom a frame shows talking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// One of the people in the voice.
+    Person(usize),
+    /// Somebody who is none of them, or nobody can tell.
+    Unknown,
 }
 
 /// Somebody marked in a voice's frames.
@@ -73,28 +111,40 @@ pub(crate) struct Found {
 }
 
 impl<'a> Frames<'a> {
-    /// `known` are the user's names from elsewhere; the ones the frames show
-    /// for them are added.
-    pub fn new(
-        asked: &'a [Moment],
-        sightings: &'a [Sighting],
-        me: Option<&'a str>,
-        known: &[String],
-    ) -> Self {
+    pub fn new(asked: &'a [Moment], sightings: &'a [Sighting], known: &Known<'a>) -> Self {
+        let on_a_tile = |name: &String| {
+            let mut names = sightings.iter().flat_map(|s| &s.names);
+            names.any(|n| name_key(n) == *name)
+        };
         let mut frames = Self {
             asked,
             sightings,
-            me,
-            user: known.to_vec(),
+            me: known.me,
+            user: known.user.clone(),
+            sure: known.user.iter().any(on_a_tile),
+            maybe: None,
         };
-        // A tile labeled "You" may show the name as well.
-        let labeled = sightings.iter().filter(|s| s.is_self);
+        if frames.sure {
+            return frames;
+        }
+        // The user's tile shows a name Offrecord doesn't know, or none: the
+        // one marked while they talk, or on a tile labeled "You" (in two
+        // frames: one may be misread).
+        let mut labeled: BTreeMap<String, usize> = BTreeMap::new();
+        for s in sightings.iter().filter(|s| s.is_self) {
+            *labeled.entry(name_key(&s.speaker)).or_insert(0) += 1;
+        }
+        labeled.remove("");
+        let labeled = labeled.into_iter().filter(|(_, n)| *n > 1);
+        let may_be = |key: &String| !known.others.contains(key) && frames.is_rare(key);
         let shown: Vec<String> = labeled
-            .map(|s| name_key(&s.speaker))
-            .filter(|key| !key.is_empty())
+            .map(|(key, _)| key)
             .chain(frames.own_tile())
-            .filter(|key| frames.is_rare(key))
+            .filter(may_be)
             .collect();
+        let maybe = frames.own_marks();
+        let maybe = maybe.filter(|(_, times, others)| *times > (*others).max(1));
+        frames.maybe = maybe.map(|(key, _, _)| key).filter(may_be);
         frames.user.extend(shown);
         frames
     }
@@ -191,18 +241,10 @@ impl<'a> Frames<'a> {
         if voice != REMOTE {
             return person.frames >= PART_FRAMES && person.frames * 100 >= named * PART_SHARE;
         }
-        // Any line may be anybody's here, except for somebody who looks like
-        // the user: a mark of theirs was still there.
-        if let Some((key, times, others)) = self.own_marks()
-            && key == person.key
-            && times > others.max(1)
-            && self.is_rare(&key)
-        {
-            return false;
-        }
-        // A name that no other frame shows was misread.
+        // Any line may be anybody's here, but a name that no other frame shows
+        // was misread.
         let reads = |s: &&Sighting| s.names.iter().any(|n| name_key(n) == person.key);
-        self.sightings.iter().filter(reads).count() > 1
+        self.maybe.as_ref() != Some(&person.key) && self.sightings.iter().filter(reads).count() > 1
     }
 
     /// The one person behind [`REMOTE`], if it is one. A wrong name on a whole
@@ -215,7 +257,31 @@ impl<'a> Frames<'a> {
         };
         let alone = people.len() == 1 && self.of(REMOTE).flat_map(|s| &s.names).all(known);
         let enough = if alone { LONE_FRAMES } else { SURE_FRAMES };
-        (first.frames >= enough).then(|| first.name.clone())
+        // Somebody on the phone has no tile to mark.
+        let marked = first.frames * 4 >= self.of(REMOTE).count() * 3;
+        (first.frames >= enough && marked).then(|| first.name.clone())
+    }
+
+    /// Whom each frame of a voice shows, in time order. A mark of the user is
+    /// left out when it is surely theirs: they asked something, and it was
+    /// still there. So is a frame of a diarized voice that marks nobody: it
+    /// says nothing, where under [`REMOTE`] it may be somebody on the phone.
+    fn marks(&self, voice: &str, people: &[&Person]) -> Vec<(u64, Mark)> {
+        let pairs = self.asked.iter().zip(self.sightings);
+        let mut out: Vec<(u64, Mark)> = pairs
+            .filter(|(m, _)| m.speaker == voice)
+            .filter_map(|(m, s)| {
+                let key = name_key(&s.speaker);
+                let nobody = key.is_empty() && !s.cut && !s.is_self;
+                if self.sure && self.user.contains(&key) || nobody && voice != REMOTE {
+                    return None;
+                }
+                let person = people.iter().position(|p| !s.is_self && p.key == key);
+                Some((m.at_ms, person.map_or(Mark::Unknown, Mark::Person)))
+            })
+            .collect();
+        out.sort_by_key(|(at, _)| *at);
+        out
     }
 
     /// How many more frames a voice needs: none when the ones there are agree
@@ -333,17 +399,12 @@ pub(crate) fn found(
         let named = people.iter().map(|p| p.frames).sum();
         let is_part = |p: &&Person| frames.is_part(&id, p, named);
         let parts: Vec<&Person> = people.iter().filter(is_part).collect();
-        let few = if id == REMOTE {
-            SURE_FRAMES
-        } else {
-            FEW_FOR_A_SPLIT
-        };
-        let all = stretches.get(id.as_str()).map_or(&[][..], |s| s);
-        let enough = frames.of(&id).count() >= few || frames.unseen(&id, all).is_empty();
-        if enough && !user && parts.len() > 1 {
-            split(&id, &parts, transcript, frames, &mut taken, &mut out);
+        if !user && parts.len() > 1 && split(&id, &parts, transcript, frames, &mut taken, &mut out)
+        {
             continue;
         }
+        let all = stretches.get(id.as_str()).map_or(&[][..], |s| s);
+        let enough = frames.of(&id).count() >= FEW || frames.unseen(&id, all).is_empty();
         let verdict = if id == REMOTE {
             frames.lone(&people).map(|name| Verdict {
                 name: Some(name),
@@ -370,9 +431,57 @@ pub(crate) fn found(
     out
 }
 
-/// Gives each line of a voice to the person marked in the frame nearest to
-/// it. Whoever then talks most keeps the voice's id, the others get ids of
-/// their own.
+/// How far apart two neighboring frames may be and still speak for the lines
+/// between them when they show the same person: as far as most neighbors do
+/// (see [`AGREEING`]), or 0.
+fn reach(marks: &[(u64, Mark)]) -> u64 {
+    let mut pairs: Vec<(u64, bool)> = marks
+        .windows(2)
+        .filter(|w| w.iter().all(|(_, mark)| *mark != Mark::Unknown))
+        .map(|w| (w[1].0 - w[0].0, w[0].1 == w[1].1))
+        .collect();
+    pairs.sort();
+    let (mut agree, mut reach) = (0, 0);
+    for (i, (gap, same)) in pairs.iter().enumerate() {
+        agree += usize::from(*same);
+        if i + 1 >= PAIRS && agree * 100 >= (i + 1) * AGREEING {
+            reach = *gap;
+        }
+    }
+    reach
+}
+
+/// Who says a line, if the frames tell: whoever is marked in it, else in the
+/// frames before and after it, or in one close by (see [`reach`]).
+fn whose(line: &Segment, marks: &[(u64, Mark)], reach: u64) -> Option<usize> {
+    let person = |mark: Mark| match mark {
+        Mark::Person(who) => Some(who),
+        Mark::Unknown => None,
+    };
+    let first = marks.partition_point(|(at, _)| *at < line.start_ms);
+    let after = marks.partition_point(|(at, _)| *at <= line.end_ms);
+    if let [(_, mark), rest @ ..] = &marks[first..after] {
+        let same = rest.iter().all(|(_, other)| other == mark);
+        return person(*mark).filter(|_| same);
+    }
+    let before = first.checked_sub(1).map(|i| marks[i]);
+    let next = marks.get(after).copied();
+    if let (Some((a, x)), Some((b, y))) = (before, next)
+        && x == y
+        && b - a <= reach
+    {
+        return person(x);
+    }
+    let before = before.map(|(at, mark)| (line.start_ms - at, mark));
+    let next = next.map(|(at, mark)| (at - line.end_ms, mark));
+    let (distance, mark) = before.into_iter().chain(next).min_by_key(|(d, _)| *d)?;
+    person(mark).filter(|_| distance * 4 <= reach)
+}
+
+/// Gives the lines of a voice to the people in it, as far as the frames tell
+/// whose they are; the others stay with the voice. If none is left over,
+/// whoever talks most keeps the voice's id. Everybody else gets one of their
+/// own. Returns false when the frames tell nothing.
 fn split(
     voice: &str,
     people: &[&Person],
@@ -380,26 +489,43 @@ fn split(
     frames: &Frames<'_>,
     taken: &mut BTreeSet<String>,
     out: &mut Found,
-) {
-    let pairs = frames.asked.iter().zip(frames.sightings);
-    let marked: Vec<(u64, usize)> = pairs
-        .filter(|(m, s)| m.speaker == voice && !s.is_self)
-        .filter_map(|(m, s)| {
-            let key = name_key(&s.speaker);
-            let who = people.iter().position(|p| p.key == key)?;
-            Some((m.at_ms, who))
-        })
+) -> bool {
+    let marks = frames.marks(voice, people);
+    let reach = reach(&marks);
+    let lines: Vec<&Segment> = transcript
+        .segments
+        .iter()
+        .filter(|s| s.speaker.as_deref() == Some(voice))
         .collect();
+    let talk = |s: &Segment| s.end_ms.saturating_sub(s.start_ms);
+    let mut whose: Vec<Option<usize>> = lines.iter().map(|s| whose(s, &marks, reach)).collect();
+    let all: u64 = lines.iter().map(|s| talk(s)).sum();
+    let doubt = lines.iter().zip(&whose).filter(|(_, who)| who.is_none());
+    let doubt: u64 = doubt.map(|(s, _)| talk(s)).sum();
+    // One odd frame means nothing, two are somebody whose name can't be read.
+    let strangers = marks.iter().filter(|(_, mark)| *mark == Mark::Unknown);
+    if doubt * 100 <= all * LEFTOVER && strangers.count() < PART_FRAMES {
+        for (line, who) in lines
+            .iter()
+            .zip(&mut whose)
+            .filter(|(_, who)| who.is_none())
+        {
+            let named = marks.iter().filter_map(|(at, mark)| match mark {
+                Mark::Person(p) => Some((*at, *p)),
+                Mark::Unknown => None,
+            });
+            let distance =
+                |at: u64| line.start_ms.saturating_sub(at) + at.saturating_sub(line.end_ms);
+            *who = named.min_by_key(|(at, _)| distance(*at)).map(|(_, p)| p);
+        }
+    }
+
     // Talk and lines of each person.
     let mut shares: Vec<(u64, Vec<u64>)> = vec![(0, Vec::new()); people.len()];
-    for s in &transcript.segments {
-        if s.speaker.as_deref() != Some(voice) {
-            continue;
-        }
-        let distance = |at: u64| s.start_ms.saturating_sub(at) + at.saturating_sub(s.end_ms);
-        if let Some((_, who)) = marked.iter().min_by_key(|(at, _)| distance(*at)) {
-            shares[*who].0 += s.end_ms.saturating_sub(s.start_ms);
-            shares[*who].1.push(s.start_ms);
+    for (line, who) in lines.iter().zip(&whose) {
+        if let Some(who) = who {
+            shares[*who].0 += talk(line);
+            shares[*who].1.push(line.start_ms);
         }
     }
     let mut parts: Vec<(&Person, u64, Vec<u64>)> = people
@@ -408,9 +534,20 @@ fn split(
         .filter(|(_, (_, lines))| !lines.is_empty())
         .map(|(person, (talk, lines))| (*person, talk, lines))
         .collect();
+    if parts.is_empty() {
+        return false;
+    }
     parts.sort_by_key(|(_, talk, _)| Reverse(*talk));
+    let left_over = whose.iter().any(Option::is_none);
+    if left_over {
+        out.unclear.push(Unclear {
+            speaker: voice.to_string(),
+            why: Why::Unsure,
+            frames: Vec::new(),
+        });
+    }
     for (n, (person, _, lines)) in parts.into_iter().enumerate() {
-        let id = if n == 0 {
+        let id = if n == 0 && !left_over {
             voice.to_string()
         } else {
             let id = (2..)
@@ -430,6 +567,7 @@ fn split(
         };
         out.verdicts.insert(id, verdict);
     }
+    true
 }
 
 #[cfg(test)]
@@ -462,8 +600,8 @@ mod tests {
     fn sighting(speaker: &str, names: &[&str]) -> Sighting {
         Sighting {
             speaker: speaker.into(),
-            is_self: false,
             names: names.iter().map(|n| n.to_string()).collect(),
+            ..Sighting::default()
         }
     }
 
@@ -484,9 +622,12 @@ mod tests {
         let t = transcript(lines.collect());
         let asked = moments(&t.segments);
         let sightings: Vec<Sighting> = voices.iter().map(|v| sighting(v.1, v.2)).collect();
-        let user: Vec<String> = user.iter().map(|n| name_key(n)).collect();
-        let frames = Frames::new(&asked, &sightings, Some(ME), &user);
-        found(&t, &frames, &|id| id == ME)
+        let known = Known {
+            me: Some(ME),
+            user: user.iter().map(|n| name_key(n)).collect(),
+            ..Known::default()
+        };
+        found(&t, &Frames::new(&asked, &sightings, &known), &|id| id == ME)
     }
 
     fn name_of(found: &Found, id: &str) -> Option<String> {
@@ -590,20 +731,89 @@ mod tests {
         ]
         .concat();
         let found = read(&frames, &[]);
-        assert_eq!(name_of(&found, REMOTE).as_deref(), Some("Anna"));
-        assert_eq!(name_of(&found, "remote-2").as_deref(), Some("Boris"));
-        assert_eq!(name_of(&found, "remote-3").as_deref(), Some("Clara"));
-        assert_eq!(found.verdicts.len(), 3);
-        // A line whose frame shows nobody goes with the one next to it.
+        assert_eq!(name_of(&found, "remote-2").as_deref(), Some("Anna"));
+        assert_eq!(name_of(&found, "remote-3").as_deref(), Some("Boris"));
+        assert_eq!(name_of(&found, "remote-4").as_deref(), Some("Clara"));
         let lines: Vec<&[u64]> = found.splits.iter().map(|s| &s.lines[..]).collect();
+        let anna = [20_000, 30_000, 40_000, 100_000, 110_000, 140_000];
         assert_eq!(
             lines,
-            [
-                &[50_000, 60_000, 70_000, 80_000, 90_000][..],
-                &[120_000, 130_000][..]
-            ]
+            [&anna[..], &[50_000, 60_000, 90_000][..], &[120_000][..]]
         );
-        assert!(found.unclear.is_empty());
+        // Lines whose frames show nobody, or somebody who can't be, are nobody's.
+        assert_eq!(name_of(&found, REMOTE), None);
+        assert_eq!(found.unclear[0].speaker, REMOTE);
+        assert_eq!(found.unclear[0].why, Why::Unsure);
+    }
+
+    /// Who gets the lines of one voice, as a letter per line ("." for nobody):
+    /// `who` talks in each line of 8 s, every ten seconds, and the lines
+    /// marked in `framed` have a frame.
+    fn lines_of(who: &str, framed: impl Fn(usize) -> bool) -> String {
+        let name = |c: char| match c {
+            'A' => "Anna",
+            'B' => "Boris",
+            'C' => "Clara",
+            _ => "",
+        };
+        let t = transcript(
+            (0..who.len() as u64)
+                .map(|i| line("s2", i * 10, 8))
+                .collect(),
+        );
+        let framed: Vec<usize> = (0..who.len()).filter(|i| framed(*i)).collect();
+        let all = moments(&t.segments);
+        let asked: Vec<Moment> = framed.iter().map(|i| all[*i].clone()).collect();
+        let marked = framed.iter().map(|i| name(who.as_bytes()[*i] as char));
+        let sight = &["Anna", "Boris", "Clara"];
+        let seen: Vec<Sighting> = marked
+            .map(|n| Sighting {
+                cut: n.is_empty(),
+                ..sighting(n, sight)
+            })
+            .collect();
+        let found = found(&t, &Frames::new(&asked, &seen, &Known::default()), &|_| {
+            false
+        });
+        let lines = t.segments.iter().map(|s| {
+            let part = found.splits.iter().find(|p| p.lines.contains(&s.start_ms));
+            let name = name_of(&found, part.map_or("s2", |p| &p.id));
+            name.map_or('.', |n| n.chars().next().unwrap())
+        });
+        lines.collect()
+    }
+
+    #[test]
+    fn in_an_interview_a_frame_speaks_for_the_lines_around_it() {
+        //                          frames: |   |   |   |   |   |   |   |   |   |
+        let who = "AAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBAAAAAAAAAAAAAAAAAAAA";
+        let got = lines_of(who, |i| i % 4 == 0);
+        let wrong = who.chars().zip(got.chars()).filter(|(a, b)| a != b);
+        // Where one hands over to the other, between two frames.
+        assert!(wrong.count() <= 3, "{got}");
+        assert!(!got.contains('.'), "{got}");
+    }
+
+    #[test]
+    fn in_a_lively_meeting_only_lines_with_a_frame_get_a_name() {
+        let who = "ABCBACBABCACBABCBACBCABACBABCACBACBABCBACBACBABCACBABCABCBACB";
+        let got = lines_of(who, |i| i % 4 == 0);
+        for (i, (right, got)) in who.chars().zip(got.chars()).enumerate() {
+            assert_eq!(got, if i % 4 == 0 { right } else { '.' }, "line {i}");
+        }
+    }
+
+    #[test]
+    fn somebody_whose_name_cant_be_read_keeps_their_lines_to_themselves() {
+        // "?": a name that is always cut.
+        let who = "AAAAAAAAAAAAAAAA??????AAAAABBBBBBBBBBB";
+        let got = lines_of(who, |i| i % 2 == 0);
+        assert_eq!(&got[16..22], "......", "{got}");
+        let mut lines = who.chars().zip(got.chars());
+        assert!(lines.all(|(a, b)| a == b || b == '.'), "{got}");
+        // One odd frame is nobody.
+        let got = lines_of("AAAAAAAAAAAAAAAA?AAAAAAAAABBBBBBBBBBBB", |i| i % 2 == 0);
+        assert!(!got.contains('.'), "{got}");
     }
 
     /// Anna talks for 20 lines, Boris for 10 and Anna again for 10, and the
@@ -621,14 +831,19 @@ mod tests {
         let (segments, who) = glued();
         let none = |_: &str| false;
         let sight: &[&str] = &["Anna", "Boris"];
-        let mut asked = naming::pick_moments(&segments, &none);
+        let mut asked = naming::pick_moments(&segments, &none, 24);
         let read = |asked: &[Moment]| -> Vec<Sighting> {
             let all = asked.iter().map(|m| sighting(who(m.at_ms), sight));
             all.collect()
         };
         let mut seen = read(&asked);
-        assert_eq!(asked.len(), 3);
-        let more = second_look(&segments, &Frames::new(&asked, &seen, None, &[]), &none);
+        // Five minutes of talk.
+        assert_eq!(asked.len(), 5);
+        let more = second_look(
+            &segments,
+            &Frames::new(&asked, &seen, &Known::default()),
+            &none,
+        );
         // Other moments, all over the voice's talk.
         assert_eq!(more.len(), FOR_A_SPLIT);
         assert!(more.iter().all(|m| !asked.contains(m)));
@@ -638,40 +853,19 @@ mod tests {
         // Without them the frames are too few to say whose each line is, and
         // one name for all of it would be wrong.
         let t = transcript(segments);
-        let few = found(&t, &Frames::new(&asked, &seen, None, &[]), &none);
+        let few = found(&t, &Frames::new(&asked, &seen, &Known::default()), &none);
         assert!(few.splits.is_empty() && few.verdicts.is_empty());
         assert_eq!(few.unclear[0].why, Why::Unread);
 
         seen.extend(read(&more));
         asked.extend(more);
-        let all = found(&t, &Frames::new(&asked, &seen, None, &[]), &none);
+        let all = found(&t, &Frames::new(&asked, &seen, &Known::default()), &none);
         assert_eq!(name_of(&all, "s2").as_deref(), Some("Anna"));
         assert_eq!(name_of(&all, "s2-2").as_deref(), Some("Boris"));
         let lines = &all.splits[0].lines;
         assert!(lines.len().abs_diff(10) <= 2, "{lines:?}");
         let right = lines.iter().filter(|at| who(**at) == "Boris").count();
         assert!(right >= 9, "{lines:?}");
-    }
-
-    #[test]
-    fn a_whole_side_is_not_split_on_a_few_frames() {
-        // Three people in turns, and the second look failed.
-        let who = ["Anna", "Boris", "Clara"];
-        let t = transcript((0..60).map(|i| line(REMOTE, i * 10, 8)).collect());
-        let asked = moments(&t.segments);
-        let marked = |of: &[Moment]| -> Vec<Sighting> {
-            let at = |m: &Moment| who[(m.at_ms / 50_000) as usize % 3];
-            of.iter().map(|m| sighting(at(m), &who)).collect()
-        };
-        let frames = |n: usize| {
-            let of: Vec<Moment> = asked.iter().step_by(60 / n).cloned().collect();
-            let seen = marked(&of);
-            found(&t, &Frames::new(&of, &seen, None, &[]), &|_| false)
-        };
-        let few = frames(12);
-        assert!(few.splits.is_empty() && few.verdicts.is_empty());
-        assert_eq!(few.unclear[0].why, Why::Unread);
-        assert_eq!(frames(30).splits.len(), 2);
     }
 
     #[test]
@@ -695,14 +889,18 @@ mod tests {
             .map(|i| line(ids[i as usize % 8], i * 10, 8))
             .collect();
         let none = |_: &str| false;
-        let asked = naming::pick_moments(&segments, &none);
+        let asked = naming::pick_moments(&segments, &none, 24);
         let look = |who: &dyn Fn(&str, usize) -> &'static str| {
             let seen: Vec<Sighting> = asked
                 .iter()
                 .enumerate()
                 .map(|(i, m)| sighting(who(&m.speaker, i), &["Anna", "Boris"]))
                 .collect();
-            second_look(&segments, &Frames::new(&asked, &seen, None, &[]), &none)
+            second_look(
+                &segments,
+                &Frames::new(&asked, &seen, &Known::default()),
+                &none,
+            )
         };
         assert!(look(&|_, _| "Anna").is_empty(), "nothing is open");
         let blind = look(&|id, _| if id == "s3" { "" } else { "Anna" });
@@ -728,10 +926,14 @@ mod tests {
         let (mut segments, who) = glued();
         segments.extend((50..60).map(|i| line("s1", i * 10, 8)));
         let skip = |id: &str| id == "s1";
-        let asked = naming::pick_moments(&segments, &skip);
+        let asked = naming::pick_moments(&segments, &skip, 24);
         let read = |m: &Moment| sighting(who(m.at_ms), &[]);
         let seen: Vec<Sighting> = asked.iter().map(read).collect();
-        let frames = Frames::new(&asked, &seen, Some("s1"), &[]);
+        let known = Known {
+            me: Some("s1"),
+            ..Known::default()
+        };
+        let frames = Frames::new(&asked, &seen, &known);
         let more = second_look(&segments, &frames, &skip);
         let own = more.iter().filter(|m| m.speaker == "s1").count();
         assert_eq!(own, naming::OWN_FRAMES);
@@ -753,10 +955,14 @@ mod tests {
             .iter()
             .map(|who| sighting(who, sight))
             .collect();
-        let user = [name_key("Georgy G.")];
+        let known = Known {
+            me: Some("s1"),
+            user: vec![name_key("Georgy G.")],
+            ..Known::default()
+        };
         let skip = |id: &str| id == "s1";
         let why = |seen: &[Sighting]| -> Vec<(String, Why)> {
-            let frames = Frames::new(&asked, seen, Some("s1"), &user);
+            let frames = Frames::new(&asked, seen, &known);
             let found = found(&t, &frames, &skip);
             assert_eq!(name_of(&found, "s2").as_deref(), Some("Anna"));
             let stay = found.unclear.into_iter();

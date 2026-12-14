@@ -89,11 +89,10 @@ both:
 
 OpenAI's transcription returns only text, so Offrecord finds who talks from
 the recording: your lines are yours, and in a call with one other person the
-rest are theirs (named when the call page or the video shows the name). Several
-people are told apart by who is marked as talking in the video; without video
-they are all "Others", and imported files get times but no speakers. For
-separate speakers there, and surer ones in group calls, add an xAI or
-OpenRouter key.
+rest are theirs (named when the call page or the video shows the name). With
+several people on the call the video names those it clearly shows talking, and
+the rest is "Others"; without video it is all "Others", and imported files get
+times but no speakers. For separate speakers add an xAI or OpenRouter key.
 
 With several keys, **Auto** uses the best provider for each step and falls
 back to the next one if a provider fails (for example, out of balance). For
@@ -158,7 +157,8 @@ can be recorded from the icon.
   video doesn't settle, choose **Same person as…** or type a name if you know
   who it is. Nothing changes before you apply.
 - When the video shows two people talking as one speaker, Offrecord splits
-  them: each gets the lines closest to the moments where they are marked.
+  them: each gets the lines where they are marked as talking. Lines it can't
+  tell stay with the old speaker, and you can give them to somebody.
 - Long recordings are transcribed in parts, and one person can show up as
   two speakers. Use **Merge** next to their name on the meeting page; when
   the video shows it is the same person, Offrecord merges them itself. Click

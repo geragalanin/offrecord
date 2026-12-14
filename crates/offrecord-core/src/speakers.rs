@@ -54,13 +54,23 @@ pub fn merge(
 
 /// Gives the lines of a voice that are another person's a speaker of their
 /// own, called like the voice until somebody names it. Returns how many lines
-/// moved. Merging the two undoes it.
+/// moved. Merging the two undoes it. Lines that a merge had brought to the voice
+/// forget where they came from: separating that speaker, or this one, would
+/// otherwise take them back from the person they are now known to be.
 pub fn split(meeting: &mut Meeting, transcript: &mut Transcript, split: &VoiceSplit) -> usize {
     let moved = transcript.split_speaker(&split.from, &split.lines, &split.id);
     if moved > 0
         && let Some(voice) = meeting.speakers.get(&split.from).cloned()
     {
-        meeting.speakers.entry(split.id.clone()).or_insert(voice);
+        // Its other lines may have gone elsewhere since the frames were read.
+        if !voice.is_me && !transcript.speaker_ids().contains(&split.from) {
+            meeting.speakers.remove(&split.from);
+        }
+        let part = Speaker {
+            is_me: false,
+            ..voice
+        };
+        meeting.speakers.entry(split.id.clone()).or_insert(part);
     }
     moved
 }
@@ -263,6 +273,39 @@ mod tests {
                 .insert(id.to_string(), Speaker::new(*name, false));
         }
         m
+    }
+
+    #[test]
+    fn a_split_voice_and_its_parts_can_be_separated() {
+        let lines = |t: &Transcript| {
+            t.segments
+                .iter()
+                .map(|s| s.speaker.clone().unwrap())
+                .collect::<Vec<_>>()
+        };
+        // s3 was merged into s2, the user's, before the video split it: s3's
+        // line and one of its own are somebody else's.
+        let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+        for id in ["s1", "s2", "s3", "s4"] {
+            m.speakers.insert(id.into(), Speaker::new(id, id == "s3"));
+        }
+        let mut t = transcript(&["s1", "s2", "s2", "s3", "s4"]);
+        merge(&mut m, &mut t, Some("s3"), "s2", ChosenBy::User);
+        let part = VoiceSplit {
+            from: "s2".into(),
+            id: "s2-2".into(),
+            lines: vec![2000, 3000],
+        };
+        assert_eq!(split(&mut m, &mut t, &part), 2);
+        // Only one of them is the user.
+        assert!(m.speakers["s2"].is_me && !m.speakers["s2-2"].is_me);
+        merge(&mut m, &mut t, Some("s2"), "s1", ChosenBy::Video);
+        merge(&mut m, &mut t, Some("s2-2"), "s4", ChosenBy::Video);
+        assert_eq!(lines(&t), ["s1", "s1", "s4", "s4", "s4"]);
+        assert!(separate(&mut m, &mut t, "s2-2"));
+        assert_eq!(lines(&t), ["s1", "s1", "s2-2", "s2-2", "s4"]);
+        assert!(separate(&mut m, &mut t, "s2"));
+        assert_eq!(lines(&t), ["s1", "s2", "s2-2", "s2-2", "s4"]);
     }
 
     #[test]

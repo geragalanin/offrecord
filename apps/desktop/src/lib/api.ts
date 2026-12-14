@@ -296,8 +296,11 @@ export interface VoiceSplit {
 /** A speaker the video did not settle. */
 export interface UnclearVoice {
   speaker: string;
-  /** Too little talk for a frame, nobody to read in the frames, or somebody in the user's room. */
-  why: "short" | "unread" | "room";
+  /**
+   * Too little talk for a frame, nobody to read in the frames, somebody in the
+   * user's room, or lines left of several people that may be anybody's.
+   */
+  why: "short" | "unread" | "room" | "unsure";
   frames: ReviewFrame[];
 }
 
@@ -310,15 +313,16 @@ export interface NamesReview {
   participants?: { name: string; id?: string; is_self?: boolean }[];
 }
 
-/** What the user keeps from a review. */
+/** What the user decided in a review, as it ends: nobody is merged into a speaker who is merged too. */
 export interface NamesChoice {
-  /** Merges to make, by the speaker whose lines move; the rest stay apart. */
-  merges: string[];
+  /** Parts of voices to split off. */
+  splits: string[];
+  /** Speakers who are somebody else in the list, each with who that is. */
+  merges: Record<string, string>;
   /** Names to give, as read or typed. */
   names: Record<string, string>;
-  me: boolean;
-  /** Speakers the user recognized, each with the one they are the same person as. */
-  same: Record<string, string>;
+  /** The speaker who is the user. */
+  me?: string;
 }
 
 export interface Segment {

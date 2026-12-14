@@ -442,10 +442,11 @@ async fn a_voice_that_is_two_people_gets_one_more_look_and_is_split() {
     // The user knows whose "Bye" it was.
     let mut t = before;
     let choice = Choice {
+        splits: vec!["s2-2".into()],
         names: [("s1", "Anna"), ("s2", "Clara"), ("s2-2", "Boris")]
             .map(|(id, name)| (id.to_string(), name.to_string()))
             .into(),
-        same: [("s3".to_string(), "s2-2".to_string())].into(),
+        merges: [("s3".to_string(), "s2-2".to_string())].into(),
         ..Choice::default()
     };
     assert_eq!(apply_review(&mut m, &mut t, &choice), Some((3, 1)));
@@ -634,7 +635,6 @@ async fn an_existing_meeting_gets_a_review_and_only_what_the_user_picks_changes(
     // is someone else.
     let (mut m, mut t) = (m, before);
     let choice = Choice {
-        merges: vec![],
         names: [
             ("s1".to_string(), "Anna Petrova".to_string()),
             ("s2".to_string(), "Boris I.".to_string()),

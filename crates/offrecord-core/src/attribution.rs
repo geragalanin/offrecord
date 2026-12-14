@@ -8,11 +8,14 @@
 //! speakers are named from the meeting's participant list when that is
 //! unambiguous, otherwise "Speaker 1..n".
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+
+use serde::Deserialize;
 
 use crate::audio::mean_between;
 use crate::meeting::{Participant, Speaker};
+use crate::naming::name_key;
 use crate::staging::HINTS_FILE;
 use crate::transcript::Segment;
 
@@ -26,42 +29,105 @@ pub(crate) const ME_THRESHOLD: f32 = 0.65;
 /// Mic level below which a segment says nothing about who spoke.
 const SILENCE: f32 = 0.003;
 
-/// Participants seen during the call, merged across all hint events.
-pub fn read_participants(meeting_dir: &Path) -> Vec<Participant> {
-    let Ok(text) = std::fs::read_to_string(meeting_dir.join(HINTS_FILE)) else {
-        return Vec::new();
-    };
-    let mut by_id: BTreeMap<String, Participant> = BTreeMap::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if v.get("kind").and_then(|k| k.as_str()) != Some("participants") {
-            continue;
-        }
-        for p in v
-            .get("participants")
-            .and_then(|p| p.as_array())
-            .into_iter()
-            .flatten()
+/// Who the call page showed during the call, from all its hints.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallPage {
+    /// Everyone it named, each name once.
+    pub participants: Vec<Participant>,
+    /// The other person's name, when this was a call of two from start to end.
+    pub only_other: Option<String>,
+}
+
+/// A line of the hints file with the people on the call page.
+#[derive(Deserialize)]
+struct ParticipantsHint {
+    kind: String,
+    #[serde(default)]
+    participants: Vec<Participant>,
+    /// People in the call besides the user, by the page's own count. Missing
+    /// when the page doesn't say: somebody may be there whom it doesn't show.
+    others: Option<usize>,
+}
+
+/// Reads who the call page showed.
+pub fn read_call_page(meeting_dir: &Path) -> CallPage {
+    let text = std::fs::read_to_string(meeting_dir.join(HINTS_FILE)).unwrap_or_default();
+    let hints: Vec<ParticipantsHint> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(|hint: &ParticipantsHint| hint.kind == "participants")
+        .collect();
+    CallPage {
+        participants: people(&hints),
+        only_other: only_other(&hints),
+    }
+}
+
+/// Everyone the hints name. An id is a device that joined, not a person:
+/// someone who drops out and comes back has a new one, and Meet lists a shared
+/// screen under the name of whoever shares it. So a name is listed once.
+fn people(hints: &[ParticipantsHint]) -> Vec<Participant> {
+    let mut people: Vec<Participant> = Vec::new();
+    let named = hints.iter().flat_map(|hint| &hint.participants);
+    for p in named.filter(|p| !p.name.is_empty()) {
+        let same_device = |known: &Participant| known.id.is_some() && known.id == p.id;
+        match people
+            .iter_mut()
+            .find(|known| same_device(known) || name_key(&known.name) == name_key(&p.name))
         {
-            let (Some(id), Some(name)) = (
-                p.get("id").and_then(|x| x.as_str()),
-                p.get("name").and_then(|x| x.as_str()),
-            ) else {
-                continue;
-            };
-            by_id.insert(
-                id.to_string(),
-                Participant {
-                    name: name.to_string(),
-                    id: Some(id.to_string()),
-                    is_self: p.get("is_self").and_then(|x| x.as_bool()).unwrap_or(false),
-                },
-            );
+            Some(known) => {
+                known.is_self |= p.is_self;
+                if same_device(known) {
+                    known.name = p.name.clone();
+                }
+            }
+            None => people.push(p.clone()),
         }
     }
-    by_id.into_values().collect()
+    people
+}
+
+/// The other person in a call of two. Their name goes on everything the others
+/// say, so any sign of somebody else, or of somebody the page never names,
+/// means nobody.
+fn only_other(hints: &[ParticipantsHint]) -> Option<String> {
+    let all: Vec<&Participant> = hints.iter().flat_map(|hint| &hint.participants).collect();
+    let user: Vec<&Participant> = all.iter().copied().filter(|p| p.is_self).collect();
+    let own: BTreeSet<&str> = user.iter().filter_map(|p| p.id.as_deref()).collect();
+    if own.is_empty() {
+        // The one it names may be the user.
+        return None;
+    }
+    let is_own = |p: &Participant| p.id.as_deref().is_some_and(|id| own.contains(id));
+    let others: Vec<&Participant> = all.into_iter().filter(|p| !is_own(p)).collect();
+
+    let name = &others.iter().find(|p| !p.name.is_empty())?.name;
+    let is_theirs = |p: &&Participant| name_key(&p.name) == name_key(name);
+    let theirs: BTreeSet<Option<&str>> = others
+        .iter()
+        .filter(|p| is_theirs(p))
+        .map(|p| p.id.as_deref())
+        .collect();
+    // Another name, or a device that never gets one, is somebody else.
+    let nobody_else = others
+        .iter()
+        .all(|p| is_theirs(p) || p.name.is_empty() && theirs.contains(&p.id.as_deref()));
+    // A device of the user's that nothing marks, or somebody of the same name.
+    let is_users = user.iter().any(is_theirs);
+
+    // They may be on several devices, or out of sight on one.
+    let listed = |hint: &ParticipantsHint| hint.participants.iter().filter(|p| !is_own(p)).count();
+    let one_at_most =
+        |hint: &ParticipantsHint| hint.others.is_some_and(|n| n <= listed(hint).max(1));
+    // Whoever comes after the user was alone may be somebody else, so they
+    // have to be seen again.
+    let mut stays = hints
+        .split(|hint| hint.others == Some(0))
+        .filter(|stay| !stay.is_empty());
+    let seen = |stay: &[ParticipantsHint]| stay.iter().any(|hint| listed(hint) > 0);
+
+    let call_of_two = nobody_else && !is_users && hints.iter().all(one_at_most) && stays.all(seen);
+    call_of_two.then(|| name.clone())
 }
 
 /// Loudness envelopes of the two recorded tracks.
@@ -100,14 +166,14 @@ pub(crate) fn mic_shares(segments: &[Segment], t: &Tracks<'_>) -> Vec<(String, f
 pub fn attribute(
     segments: &[Segment],
     tracks: Option<Tracks<'_>>,
-    participants: &[Participant],
+    call_page: &CallPage,
 ) -> BTreeMap<String, Speaker> {
-    let self_name = participants
+    let self_name = call_page
+        .participants
         .iter()
         .find(|p| p.is_self)
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "Me".to_string());
-    let others: Vec<&Participant> = participants.iter().filter(|p| !p.is_self).collect();
 
     // Speaker ids in order of appearance, with total speaking time.
     let mut order: Vec<String> = Vec::new();
@@ -150,8 +216,8 @@ pub fn attribute(
     }
 
     let remote_ids: Vec<&String> = order.iter().filter(|id| !me_ids.contains(id)).collect();
-    // With exactly one other participant, every remote voice is that person.
-    let single_name = (others.len() == 1).then(|| others[0].name.clone());
+    // In a call of two every remote voice is the other person.
+    let single_name = call_page.only_other.clone();
     for (n, id) in remote_ids.iter().enumerate() {
         let name = match &single_name {
             Some(name) => name.clone(),
@@ -193,15 +259,28 @@ mod tests {
             .collect()
     }
 
-    fn participants(list: &[(&str, bool)]) -> Vec<Participant> {
-        list.iter()
-            .enumerate()
-            .map(|(i, (n, me))| Participant {
-                name: n.to_string(),
-                id: Some(i.to_string()),
-                is_self: *me,
-            })
-            .collect()
+    /// A call page that showed these people all the time.
+    fn page(list: &[(&str, bool)]) -> CallPage {
+        let participants: Vec<String> = list
+            .iter()
+            .map(|(name, me)| format!(r#"{{"id":"{name}","name":"{name}","is_self":{me}}}"#))
+            .collect();
+        let others = list.iter().filter(|(_, me)| !me).count();
+        read(&[&hint(&participants.join(","), &others.to_string())])
+    }
+
+    /// A line of hints: who the page named and how many others it counted.
+    fn hint(participants: &str, others: &str) -> String {
+        format!(
+            r#"{{"kind":"participants","t":1,"participants":[{participants}],"others":{others}}}"#
+        )
+    }
+
+    /// The call page of a recording with these lines of hints.
+    fn read(lines: &[&str]) -> CallPage {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(HINTS_FILE), lines.join("\n")).unwrap();
+        read_call_page(dir.path())
     }
 
     #[test]
@@ -224,7 +303,7 @@ mod tests {
                 mic: &mic_echo,
                 remote: &remote,
             }),
-            &participants(&[("Georgy", true), ("Anna", false)]),
+            &page(&[("Georgy", true), ("Anna", false)]),
         );
         assert_eq!(names["s1"].name, "Georgy");
         assert!(names["s1"].is_me);
@@ -247,7 +326,7 @@ mod tests {
                 mic: &mic,
                 remote: &remote,
             }),
-            &[],
+            &CallPage::default(),
         );
         assert_eq!(names["s1"].name, "Me");
         assert_eq!(names["s2"].name, "Room 2");
@@ -257,7 +336,7 @@ mod tests {
     #[test]
     fn without_tracks_speakers_are_numbered() {
         let segments = [seg(0, 1000, "s1"), seg(1000, 2000, "s2")];
-        let names = attribute(&segments, None, &[]);
+        let names = attribute(&segments, None, &CallPage::default());
         assert_eq!(names["s1"].name, "Speaker 1");
         assert_eq!(names["s2"].name, "Speaker 2");
     }
@@ -265,26 +344,163 @@ mod tests {
     #[test]
     fn split_tracks_use_fixed_ids() {
         let segments = [seg(0, 1000, ME), seg(1000, 2000, REMOTE)];
-        let names = attribute(&segments, None, &participants(&[("Bob", false)]));
+        let names = attribute(&segments, None, &page(&[("Georgy", true), ("Bob", false)]));
         assert!(names[ME].is_me);
         assert_eq!(names[REMOTE].name, "Bob");
     }
 
+    const GEORGY: &str = r#"{"id":"d/1","name":"Georgy","is_self":true}"#;
+    const ANNA: &str = r#"{"id":"d/2","name":"Anna","is_self":false}"#;
+    const UNNAMED: &str = r#"{"id":"d/7","name":"","is_self":false}"#;
+
+    fn people(list: &[&str]) -> String {
+        list.join(",")
+    }
+
     #[test]
     fn reads_participants_from_hints() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(HINTS_FILE),
-            concat!(
-                r#"{"kind":"participants","t":1,"participants":[{"id":"a","name":"Anna","is_self":false}]}"#,
-                "\n",
-                r#"{"kind":"participants","t":2,"participants":[{"id":"b","name":"Georgy","is_self":true}]}"#,
-                "\nnot json\n"
+        let page = read(&[
+            r#"{"kind":"participants","t":1,"participants":[{"id":"a","name":"Anna","is_self":false}]}"#,
+            r#"{"kind":"speaking","t":1,"id":"c","name":"Clara","speaking":true}"#,
+            r#"{"kind":"participants","t":2,"participants":[{"id":"b","name":"Georgy","is_self":true}]}"#,
+            &hint(UNNAMED, "1"),
+            "not json",
+        ]);
+        let names: Vec<&str> = page.participants.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Anna", "Georgy"]);
+        assert!(page.participants[1].is_self);
+        assert_eq!(read_call_page(Path::new("/nowhere")), CallPage::default());
+    }
+
+    #[test]
+    fn one_person_on_several_devices_is_one_participant() {
+        // Anna's connection broke and she came back; then she shared her
+        // screen, which Meet's panel lists under her name.
+        let again = r#"{"id":"d/3","name":"Anna","is_self":false}"#;
+        let screen = r#"{"id":"d/4","name":"anna ","is_self":false}"#;
+        // A moment when nothing told the user's own tile apart.
+        let unmarked = r#"{"id":"d/1","name":"Georgy","is_self":false}"#;
+        let page = read(&[
+            &hint(&people(&[GEORGY, ANNA]), "1"),
+            &hint(&people(&[GEORGY]), "0"),
+            &hint(&people(&[GEORGY, again]), "1"),
+            &hint(&people(&[GEORGY, again, screen]), "2"),
+            &hint(unmarked, "1"),
+        ]);
+        let names: Vec<(&str, bool)> = page
+            .participants
+            .iter()
+            .map(|p| (p.name.as_str(), p.is_self))
+            .collect();
+        assert_eq!(names, [("Georgy", true), ("Anna", false)]);
+        assert_eq!(page.only_other.as_deref(), Some("Anna"));
+    }
+
+    #[test]
+    fn only_a_call_of_two_names_the_other_person() {
+        let only = |lines: &[String]| {
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            read(&lines).only_other
+        };
+        let both = hint(&people(&[GEORGY, ANNA]), "1");
+        let alone = hint(GEORGY, "0");
+        for (why, lines) in [
+            ("all the time", vec![both.clone()]),
+            (
+                "a shared screen in front hides her for a while",
+                vec![alone.clone(), both.clone(), hint(GEORGY, "1")],
             ),
-        )
-        .unwrap();
-        let p = read_participants(dir.path());
-        assert_eq!(p.len(), 2);
-        assert!(p.iter().any(|x| x.name == "Georgy" && x.is_self));
+            (
+                "a window too small for names",
+                vec![
+                    both.clone(),
+                    hint(
+                        &people(&[
+                            r#"{"id":"d/1","name":"","is_self":false}"#,
+                            r#"{"id":"d/2","name":"","is_self":false}"#,
+                        ]),
+                        "1",
+                    ),
+                ],
+            ),
+            (
+                "the user's own name can't be used",
+                vec![hint(
+                    &people(&[r#"{"id":"d/1","name":"","is_self":true}"#, ANNA]),
+                    "1",
+                )],
+            ),
+        ] {
+            assert_eq!(only(&lines).as_deref(), Some("Anna"), "{why}");
+        }
+        let boris = r#"{"id":"d/5","name":"Boris","is_self":false}"#;
+        for (why, lines) in [
+            ("nobody else came", vec![alone.clone()]),
+            (
+                "a third person the page never showed",
+                vec![both.clone(), hint(&people(&[GEORGY, ANNA]), "2")],
+            ),
+            (
+                "the page doesn't say how many there are",
+                vec![both.clone(), both.replace(r#","others":1"#, "")],
+            ),
+            (
+                "two people, one after the other",
+                vec![
+                    both.clone(),
+                    alone.clone(),
+                    hint(&people(&[GEORGY, boris]), "1"),
+                ],
+            ),
+            (
+                "somebody without a usable name after Anna",
+                vec![both.clone(), alone.clone(), hint(GEORGY, "1")],
+            ),
+            (
+                "somebody without a usable name right after Anna",
+                vec![both.clone(), hint(&people(&[GEORGY, UNNAMED]), "1")],
+            ),
+            (
+                "somebody without a usable name before Anna",
+                vec![hint(GEORGY, "1"), alone.clone(), both.clone()],
+            ),
+            (
+                "another Georgy, and Anna",
+                vec![hint(
+                    &people(&[
+                        GEORGY,
+                        r#"{"id":"d/6","name":"Georgy","is_self":false}"#,
+                        ANNA,
+                    ]),
+                    "2",
+                )],
+            ),
+            (
+                "the one it names may be the user",
+                vec![hint(r#"{"id":"d/1","name":"Georgy","is_self":false}"#, "1")],
+            ),
+            (
+                "the one it names is the user on a device nothing marks",
+                vec![hint(
+                    &people(&[
+                        r#"{"id":"minimized","name":"Georgy","is_self":true}"#,
+                        r#"{"id":"d/1","name":"Georgy","is_self":false}"#,
+                    ]),
+                    "1",
+                )],
+            ),
+        ] {
+            assert_eq!(only(&lines), None, "{why}");
+        }
+    }
+
+    #[test]
+    fn remote_voices_stay_others_when_somebody_may_be_hidden() {
+        // Anna was in front the whole call, the third person never shown.
+        let page = read(&[&hint(&people(&[GEORGY, ANNA]), "2")]);
+        let segments = [seg(0, 1000, ME), seg(1000, 2000, REMOTE)];
+        let names = attribute(&segments, None, &page);
+        assert_eq!(names[ME].name, "Georgy");
+        assert_eq!(names[REMOTE].name, "Others");
     }
 }

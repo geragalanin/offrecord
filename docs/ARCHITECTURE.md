@@ -97,8 +97,9 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
       timeline.jsonl        start (mode, MIME type, microphone), mute changes, a
                             clock sample every 10 s, recorder restarts, stop;
                             desktop calls also log microphone changes
-      speaker-hints.jsonl   participant lists from the Meet or Teams page (none
-                            for desktop calls or other tabs)
+      speaker-hints.jsonl   participants from the Meet or Teams page, and how
+                            many people Meet counted (no file for desktop
+                            calls or other tabs)
       raw/stt-<provider>.json
       raw/names-video.json  the frames' moments and what the model read in each
       transcript.json       canonical transcript (segments, speakers, words)
@@ -256,6 +257,55 @@ Recording stops on **Stop**, when a Meet or Teams page shows that the call
 ended, when the tab closes or the capture ends, or on a fatal error from the
 host. The extension doesn't start without a library folder or with less than
 1 GB free, and the host stops a recording when less than 500 MB is left.
+
+### Who is in the call
+
+While a call is recorded, the content script looks every five seconds at who
+the page shows and sends a hint (a line of `speaker-hints.jsonl`) when that
+changes: the participants, and how many people besides the user the page counts
+(`others`). Meet updates its tiles and its count a moment apart, so a hint
+needs the same count in two looks in a row and lists whoever was there in
+both. Somebody whose name can't be used, like a phone number, is sent without
+one. The first hint waits until the user is in the call and the recorder runs,
+since it drops what comes earlier, and every recording of a tab gets its own.
+
+The count is there because the list can be incomplete: with one person in
+front, or in a small window, Meet leaves the others out of the page. A name
+taken from the list goes on everything the others say, so the core uses it
+only for a call of two (`attribution::only_other`): the page never counted
+more than one person besides the user, it gave one name for them, and showed
+them again after the user was alone, since somebody else may have come. It
+names nobody when somebody has no name, when nothing tells who the user is, or
+when the page gave no count at some point. A second device with the user's own
+name counts as somebody else, because it may be a namesake.
+
+What Meet's page says (checked in a live call in December 2026):
+
+- Each tile, and each row of the People panel once it was opened, has a
+  `data-participant-id`. The name is the text on the tile that page
+  translation must leave alone (`notranslate`), or the row's label.
+- The user's own tile is the one with controls for framing and effects, whose
+  icons have the same names in every language. In the panel "(You)" stands
+  next to the name. Minimized, the tile is a bar with the name and no id.
+- The id is a device, not a person: someone who comes back after a lost
+  connection has a new one. A shared screen has one too, and its row carries
+  the name of whoever shares it. The reader leaves the screen's tile out, and
+  the core lists a name once.
+- The number next to the People button counts the user and shared screens too.
+  The reader takes off the user and the screens it finds on the page. A screen
+  that the layout hides stays in the number as a person, which at worst costs
+  the other person's name.
+- While the user shares their screen, the tiles move to a picture-in-picture
+  window, so that window is read too.
+
+Meet stops updating the tiles of a hidden page, but Chrome keeps a tab
+rendering while it is recorded, also audio only, so the list follows the call
+when the user is in another tab.
+
+On Teams the name comes from the tile's `data-tid`, and the user's tile is
+known only by a "(You)". How many people are in the call is not read there, so
+a Teams list names nobody by itself. It still helps to read names from the
+video.
 
 ## Recording flow (desktop call apps)
 
@@ -434,11 +484,11 @@ heard can be wrong, and providers write it in ways others may not accept
 Attribution compares microphone and remote loudness per segment to find the
 user (named as on the call page, else "Me"; further voices heard mostly on the
 microphone are "Room 2", "Room 3"…). Remote voices take the other
-participant's name when the call page listed exactly one, otherwise they are
-"Speaker 1..n" ("Others" for an undiarized remote track) until the video
-names them. Raw provider
-responses are kept in `raw/stt-<provider>.json`; nothing re-runs attribution
-from them yet.
+participant's name when the call page shows that it was
+[a call of two](#who-is-in-the-call), otherwise they are "Speaker 1..n"
+("Others" for an undiarized remote track) until the video names them. Raw
+provider responses are kept in `raw/stt-<provider>.json`; nothing re-runs
+attribution from them yet.
 
 ### Models without times or speakers (OpenAI)
 
@@ -513,7 +563,7 @@ speech, Russian and English: Opus in Ogg is accepted, a line is answered in
 about a second, a clip of 0.15 s too, and noise comes back as empty text.
 
 **Several people on the other side can't be told apart this way**: they are
-one speaker, "Others", unless the call page listed only one other person or
+one speaker, "Others", unless it was [a call of two](#who-is-in-the-call) or
 [the video shows who talks](#several-people-in-one-voice). Imports and
 recordings without the microphone have times but no speakers. The meeting page
 and Settings → Transcription say so and name the providers that label
@@ -788,7 +838,8 @@ tiles in sight must mark that person: somebody on the phone has no tile to
 mark (and a shared screen may hide them all, which says nothing). With fewer,
 the person gets only the lines whose frames show them, and the rest stays
 "Others": a wrong name on a whole side of a call is worse. No frames are read
-when the call page listed one other person, who is named already.
+when the call page shows that it was [a call of two](#who-is-in-the-call): the
+other person is named already.
 
 **Review for meetings that already had speakers.** Right after
 transcription the changes go in at once (`naming::Mode::Apply`): every name

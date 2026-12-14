@@ -1,5 +1,4 @@
 import "./style.css";
-import type { Participant } from "@offrecord/protocol";
 import { h } from "@/lib/dom";
 import { formatDuration, LANGUAGES } from "@/lib/media";
 import {
@@ -13,10 +12,10 @@ import {
   type StartResult,
   type StateReply,
 } from "@/lib/messages";
+import { ParticipantHints } from "@/lib/participants";
 import { CALL_PAGE_MATCHES, platformForUrl } from "@/lib/platforms";
 
 const POLL_MS = 1000;
-const PARTICIPANTS_EVERY_MS = 5000;
 
 function send<T>(msg: BackgroundRequest): Promise<T> {
   return browser.runtime.sendMessage(msg) as Promise<T>;
@@ -41,7 +40,7 @@ export default defineContentScript({
     let popoverOpen = false;
     let notice: string | null = null;
     let busy = false;
-    let lastParticipants = "";
+    const participantHints = new ParticipantHints();
 
     const stored = await browser.storage.local.get("options");
     options = { ...DEFAULT_OPTIONS, ...(stored.options as Partial<RecordOptions> | undefined) };
@@ -230,7 +229,6 @@ export default defineContentScript({
     });
 
     let lastCall = "";
-    let lastParticipantsAt = 0;
     const tick = () => {
       call = platform.readState();
       if (call.inCall && !defaultAsked) {
@@ -242,15 +240,11 @@ export default defineContentScript({
         lastCall = serialized;
         void send({ type: "call-state", state: call });
       }
-      const now = Date.now();
-      if (myTabRecording && now - lastParticipantsAt >= PARTICIPANTS_EVERY_MS) {
-        lastParticipantsAt = now;
-        const participants: Participant[] = platform.readParticipants();
-        const key = JSON.stringify(participants);
-        if (participants.length && key !== lastParticipants) {
-          lastParticipants = key;
-          void send({ type: "hint", event: { kind: "participants", t: now, participants } });
-        }
+      if (myTabRecording) {
+        const event = participantHints.next(recorder, call, Date.now(), () =>
+          platform.readParticipants(),
+        );
+        if (event) void send({ type: "hint", event });
       }
       render();
     };

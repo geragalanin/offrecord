@@ -27,6 +27,15 @@
   --record: #e5484d;
 }
 
+@media (max-width: 1199px) {
+  .root {
+    /* The bar has no room left of the controls: better over a name than over
+       the microphone button. */
+    left: 16px;
+    bottom: 96px;
+  }
+}
+
 .root[data-platform="microsoft-teams"] {
   /* Clear the Teams app bar on the left and the call stage controls. */
   left: 84px;

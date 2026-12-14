@@ -647,7 +647,8 @@ for review (below).
    frame or the call page shows whole fits it. Apps shorten long names, and
    the extension's own recording pill used to lie over the name on Meet's
    bottom left tile, which left three of five voices unnamed in a real call.
-   New recordings have the pill in Meet's bottom bar.
+   New recordings have the pill in Meet's bottom bar, where the window is
+   wide enough (1200 px) to keep it off the call controls.
 4. **Tally**, in code: a speaker's name needs a majority of the frames that
    named anyone, and two agreeing frames when two or more were taken, so
    one misread frame doesn't name anyone. Telling the model which frames

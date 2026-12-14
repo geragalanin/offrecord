@@ -646,7 +646,7 @@ pub fn name_speakers(app: AppHandle, id: String) -> CmdResult<()> {
         Job::NameSpeakers {
             id: id.clone(),
             dir,
-            run: NamingRun::Review,
+            run: NamingRun::Review { notes: false },
         },
     ) {
         return Err("This meeting is already being processed.".into());
@@ -782,7 +782,7 @@ pub fn name_speakers_in_library(app: AppHandle) -> CmdResult<usize> {
         if !Meeting::load(&dir).is_ok_and(|m| naming::wants_names(&dir, &m)) {
             continue;
         }
-        let run = NamingRun::Review;
+        let run = NamingRun::Review { notes: false };
         if jobs::enqueue(&state, Job::NameSpeakers { id: r.id, dir, run }) {
             queued += 1;
         }

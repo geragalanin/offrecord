@@ -521,7 +521,13 @@ queues them all, one at a time).
   the meeting's own files; the webview gets them as data URLs
   (`names_review_frames`), since it may read only the library folder.
   Applying the review, a new transcript or deleting the meeting removes
-  them; a lost cache costs only the pictures.
+  them, and at launch frames whose review is gone (a meeting deleted or a
+  library left outside the app) are removed too; a lost cache costs only
+  the pictures.
+- **After a crash** mid-run the job is queued again as a review: whether
+  it was a fresh transcript or the user's request is not recorded, and a
+  review changes nothing without the user (a fresh transcript still gets
+  its first notes).
 
 Names typed in older meetings carry no `named_by` mark, so a name without
 one counts as typed unless it is an automatic one ("Speaker 2", "Room 2",

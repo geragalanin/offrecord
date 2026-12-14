@@ -48,8 +48,9 @@ pub enum NamingRun {
     AfterTranscript { notes: bool },
     /// A meeting that already had speakers: the changes wait for the user's
     /// review (`Meeting::names_review`), which writes the notes again if
-    /// they ask.
-    Review,
+    /// they ask. `notes`: first notes follow anyway (a run resumed after a
+    /// crash, see `resume_interrupted`).
+    Review { notes: bool },
 }
 
 /// Payload of the `library-changed` event.
@@ -193,7 +194,7 @@ async fn run(app: &AppHandle, job: Job) {
             let config = state.config();
             let mode = match run {
                 NamingRun::AfterTranscript { .. } => naming::Mode::Apply,
-                NamingRun::Review => naming::Mode::Review {
+                NamingRun::Review { .. } => naming::Mode::Review {
                     frames_dir: naming::review_frames_dir(&id),
                 },
             };
@@ -222,7 +223,10 @@ async fn run(app: &AppHandle, job: Job) {
             notify(app, Some(id.clone()));
             // First notes follow either way: without names from the video
             // they use the automatic ones.
-            if run == (NamingRun::AfterTranscript { notes: true }) {
+            if matches!(
+                run,
+                NamingRun::AfterTranscript { notes: true } | NamingRun::Review { notes: true }
+            ) {
                 enqueue(
                     &state,
                     Job::Summarize {
@@ -345,6 +349,35 @@ pub fn spawn_library_watcher(app: AppHandle) {
     });
 }
 
+/// Removes the frames of reviews that are gone: applied in another copy of
+/// the library, or a meeting deleted or a library left outside the app. They
+/// show faces and screens, and stay only while their review waits.
+pub fn prune_review_frames(state: &AppState) {
+    let root = naming::review_frames_dir("");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let waiting: Vec<String> = state
+        .library()
+        .map(|library| {
+            index::scan_library(&library)
+                .into_iter()
+                .filter_map(|dir| Meeting::load(&dir).ok())
+                .filter(|m| m.names_review.is_some())
+                .map(|m| m.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    // A queued run writes its frames before its review is saved.
+    let busy = state.busy.lock().expect("lock").clone();
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !waiting.contains(&id) && !busy.contains(&id) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// After a crash, stages left "running" are queued again.
 pub fn resume_interrupted(state: &AppState) {
     let Some(library) = state.library() else {
@@ -363,14 +396,12 @@ pub fn resume_interrupted(state: &AppState) {
                 },
             );
         } else if m.stages.speakers.status == StageStatus::Running {
-            // Without notes yet it was a fresh transcript; otherwise the user
-            // asked, and gets a review.
-            let run = if m.stages.summarize.status == StageStatus::Pending {
-                NamingRun::AfterTranscript {
-                    notes: state.config().auto_summarize,
-                }
-            } else {
-                NamingRun::Review
+            // Whether it was a fresh transcript or the user asked is not
+            // recorded: a review is the safe guess (nothing changes without
+            // the user), and a fresh one still gets its first notes.
+            let run = NamingRun::Review {
+                notes: m.stages.summarize.status == StageStatus::Pending
+                    && state.config().auto_summarize,
             };
             enqueue(
                 state,

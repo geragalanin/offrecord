@@ -298,7 +298,7 @@ function NameOlderMeetings({ info }: { info: AppInfo }) {
       const queued = await api.nameSpeakersInLibrary();
       setResult(
         queued
-          ? `Reading names in ${meetings(queued)}, one at a time. Each one waits for your review under Names to review in the sidebar.`
+          ? `Reading names in ${meetings(queued)}, one at a time. Those with new names wait for your review under Names to review in the sidebar.`
           : "Nothing to read: these meetings are being processed.",
       );
       setConfirm(false);

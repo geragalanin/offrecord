@@ -170,6 +170,7 @@ pub fn run() {
             storage::spawn_auto(app.handle().clone());
             jobs::spawn_worker(app.handle().clone(), rx);
             jobs::resume_interrupted(&app.state::<AppState>());
+            jobs::prune_review_frames(&app.state::<AppState>());
             jobs::spawn_staging_watcher(app.handle().clone());
             jobs::spawn_library_watcher(app.handle().clone());
             calls::setup(app.handle());

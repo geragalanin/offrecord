@@ -202,7 +202,10 @@ function TagPicker({
   );
 }
 
-/** A meeting's tags with a way to add and remove them. */
+/**
+ * A meeting's tags with a way to add and remove them. The parent lays them out,
+ * so they follow what is before them and wrap one by one.
+ */
 export function MeetingTags({
   meetingId,
   tags,
@@ -224,7 +227,7 @@ export function MeetingTags({
   };
   const shown = uniqueTags(tags);
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <>
       {shown.map((t) => (
         <TagChip key={t} tag={t} onOpen={() => onOpenTag(t)} onRemove={() => void remove(t)} />
       ))}
@@ -235,7 +238,7 @@ export function MeetingTags({
         onRemove={remove}
         compact={shown.length > 0}
       />
-    </div>
+    </>
   );
 }
 

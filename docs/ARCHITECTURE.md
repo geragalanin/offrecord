@@ -196,12 +196,12 @@ arrive with a synced folder.
   the two. Typed names are cleaned up (spaces folded, a leading `#` dropped,
   at most 40 characters).
 - **Where.** A meeting's tags show under its title, in the line with the date,
-  with a picker to find, create, add and remove them. A row of their own would
-  take room from the player and the notes; next to the title they would move
-  with its length. Cards show the first three. The sidebar lists every tag
-  with its count; a tag's page is the library filtered to it, with
-  **Rename tag** and **Delete tag**, and its search looks only in those
-  meetings.
+  with a picker to find, create, add and remove them; those that don't fit go
+  on to the next line. A row of their own would take room from the player and
+  the notes; next to the title they would move with its length. Cards show the
+  first three. The sidebar lists every tag with its count; a tag's page is the
+  library filtered to it, with **Rename tag** and **Delete tag**, and its
+  search looks only in those meetings.
 - **Index.** `meeting_tags` (meeting, tag, key) is filled from `meeting.json`
   when a meeting is indexed and filters `list_meetings`, `search` and the MCP
   tools by key. Renaming or deleting a tag rewrites the `meeting.json` of each

@@ -1109,28 +1109,30 @@ export function MeetingView({
                 <Pencil className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-50" />
               </button>
             )}
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-muted">
-              <span>{formatDateTime(meeting.started_at)}</span>
-              {meeting.duration_ms ? <span>{formatDuration(meeting.duration_ms)}</span> : null}
-              {participants.length ? (
-                <span className="inline-flex items-center gap-1" title={participants.join(", ")}>
-                  <Users className="h-3.5 w-3.5" />
-                  {participants.length}
-                </span>
-              ) : null}
-              <Badge>{sourceLabel(meeting.source, meeting.platform ?? null)}</Badge>
-              {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
-              {meeting.video_removed ? (
-                <Badge>
-                  <span title={`Video removed ${formatDate(meeting.video_removed.at)}`}>
-                    Audio only
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <div className="mr-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-muted">
+                <span>{formatDateTime(meeting.started_at)}</span>
+                {meeting.duration_ms ? <span>{formatDuration(meeting.duration_ms)}</span> : null}
+                {participants.length ? (
+                  <span className="inline-flex items-center gap-1" title={participants.join(", ")}>
+                    <Users className="h-3.5 w-3.5" />
+                    {participants.length}
                   </span>
-                </Badge>
-              ) : null}
-              <CostBadge usage={meeting.usage} />
-              {meeting.recording && meeting.recording.mic_captured === false ? (
-                <Badge>Without your microphone</Badge>
-              ) : null}
+                ) : null}
+                <Badge>{sourceLabel(meeting.source, meeting.platform ?? null)}</Badge>
+                {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
+                {meeting.video_removed ? (
+                  <Badge>
+                    <span title={`Video removed ${formatDate(meeting.video_removed.at)}`}>
+                      Audio only
+                    </span>
+                  </Badge>
+                ) : null}
+                <CostBadge usage={meeting.usage} />
+                {meeting.recording && meeting.recording.mic_captured === false ? (
+                  <Badge>Without your microphone</Badge>
+                ) : null}
+              </div>
               <MeetingTags
                 meetingId={meeting.id}
                 tags={meeting.tags ?? []}

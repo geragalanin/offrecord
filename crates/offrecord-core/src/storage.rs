@@ -199,17 +199,48 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
 
 /// Total size of the files under `path`.
 pub fn dir_size(path: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(path) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => dir_size(&e.path()),
-            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
-            _ => 0,
-        })
-        .sum()
+    entries(path).map(|e| entry_size(&e)).sum()
+}
+
+fn entries(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(dir).into_iter().flatten().flatten()
+}
+
+fn entry_size(e: &fs::DirEntry) -> u64 {
+    match e.file_type() {
+        Ok(t) if t.is_dir() => dir_size(&e.path()),
+        Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// How much space one meeting takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MeetingSize {
+    /// The files in the meeting's folder.
+    pub total_bytes: u64,
+    /// The video's part of it, 0 without a video.
+    pub video_bytes: u64,
+}
+
+/// Space used by the meeting in `dir`.
+pub fn meeting_size(dir: &Path, meeting: &Meeting) -> MeetingSize {
+    let video_bytes = meeting
+        .media
+        .as_ref()
+        .filter(|m| m.kind == MediaKind::Video)
+        .and_then(|m| fs::metadata(dir.join(&m.file)).ok())
+        .map_or(0, |f| f.len());
+    // A dot starts the names of temporary files: sound prepared for
+    // transcription (`.work`), a file being written. They go away by themselves.
+    let total_bytes = entries(dir)
+        .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+        .map(|e| entry_size(&e))
+        .sum();
+    MeetingSize {
+        total_bytes,
+        video_bytes,
+    }
 }
 
 /// A meeting whose video could be removed.
@@ -265,6 +296,7 @@ pub fn library_usage(library: &Path) -> LibraryUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::meeting::Source;
 
     #[test]
     fn audio_names_do_not_clobber() {
@@ -286,5 +318,40 @@ mod tests {
         fs::write(dir.path().join("a/b/two"), [0u8; 5]).unwrap();
         assert_eq!(dir_size(dir.path()), 15);
         assert_eq!(dir_size(&dir.path().join("missing")), 0);
+    }
+
+    #[test]
+    fn a_meeting_takes_its_whole_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("tracks")).unwrap();
+        fs::write(dir.path().join("video.mp4"), [0u8; 100]).unwrap();
+        fs::write(dir.path().join("tracks/mic.opus"), [0u8; 20]).unwrap();
+        // Left out: what a running job keeps there.
+        fs::create_dir_all(dir.path().join(".work")).unwrap();
+        fs::write(dir.path().join(".work/upload.opus"), [0u8; 50]).unwrap();
+        fs::write(dir.path().join(".audio.m4a.part"), [0u8; 7]).unwrap();
+        let mut m = Meeting::new("M", Source::Recorded, Utc::now());
+        let media = |kind, file: &str| {
+            Some(Media {
+                kind,
+                file: file.into(),
+                width: None,
+                height: None,
+            })
+        };
+        let size = |m: &Meeting| {
+            let s = meeting_size(dir.path(), m);
+            (s.total_bytes, s.video_bytes)
+        };
+
+        m.media = media(MediaKind::Video, "video.mp4");
+        assert_eq!(size(&m), (120, 100));
+        // Audio is not a video, and neither is a video that is gone.
+        m.media = media(MediaKind::Audio, "tracks/mic.opus");
+        assert_eq!(size(&m), (120, 0));
+        m.media = media(MediaKind::Video, "missing.mp4");
+        assert_eq!(size(&m), (120, 0));
+        m.media = None;
+        assert_eq!(size(&m), (120, 0));
     }
 }

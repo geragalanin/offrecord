@@ -278,11 +278,28 @@ const lines: [string, number, string][] = [
   ["s2", 71_000, "Agreed. I'll write the release notes and share them on Thursday."],
 ];
 
+/** `?speakers=8`: more people talk in the sample meeting (up to 10), for a long list. */
+const speakerCount = Math.min(10, Number(new URLSearchParams(location.search).get("speakers")));
+const moreSpeakers = Object.fromEntries(
+  Array.from({ length: Math.max(0, speakerCount - 3) }, (_, i) => [
+    `s${4 + i}`,
+    { name: `Speaker ${4 + i}` },
+  ]),
+);
+
 // The conversation repeated across the first minutes of the meeting, so the
-// transcript is long enough to scroll and to follow playback.
+// transcript is long enough to scroll and to follow playback. Each extra
+// speaker takes Sergey's lines in one of the repeats.
 const ROUND_MS = 80_000;
 const segments = Array.from({ length: 8 }, (_, round) =>
-  lines.map(([speaker, start, text]) => [speaker, start + round * ROUND_MS, text] as const),
+  lines.map(
+    ([speaker, start, text]) =>
+      [
+        speaker === "s3" && 3 + round <= speakerCount ? `s${3 + round}` : speaker,
+        start + round * ROUND_MS,
+        text,
+      ] as const,
+  ),
 )
   .flat()
   .map(([speaker, start, text], i, all) => ({
@@ -308,6 +325,7 @@ const detail: MeetingDetail = {
       { name: "Sergey Ivanov" },
     ],
     speakers: {
+      ...moreSpeakers,
       s1: { name: "Georgy", is_me: true },
       s2: { name: "Anna Petrova" },
       s3: { name: "Sergey Ivanov" },
@@ -346,6 +364,7 @@ const detail: MeetingDetail = {
     },
   },
   dir: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync",
+  size: { total_bytes: 1_468_000_000, video_bytes: 1_420_000_000 },
   media_path: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync/video.mp4",
   transcript: {
     language: "en",
@@ -695,6 +714,8 @@ export function install() {
             summary: undefined,
             tags: card.tags,
           },
+          size:
+            card.media_kind === "audio" ? { total_bytes: 21_400_000, video_bytes: 0 } : detail.size,
           media_path:
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
           transcript: card.transcribe === "done" ? detail.transcript : null,

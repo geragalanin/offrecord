@@ -12,6 +12,7 @@ use offrecord_core::notes::{NOTES_JSON, Notes};
 use offrecord_core::pipeline::{self, Strategy};
 use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
+use offrecord_core::storage::{MeetingSize, meeting_size};
 use offrecord_core::templates::{self, Template};
 use offrecord_core::transcript::Transcript;
 use offrecord_core::{fsutil, paths, secrets, tags};
@@ -500,6 +501,7 @@ pub fn list_meetings(
 pub struct MeetingDetail {
     meeting: Meeting,
     dir: String,
+    size: MeetingSize,
     media_path: Option<String>,
     transcript: Option<Transcript>,
     notes: Option<Notes>,
@@ -541,6 +543,7 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         },
         stt_provider: stt.map(|s| s.provider.name.to_string()),
         media_path,
+        size: meeting_size(&dir, &meeting),
         dir: dir.display().to_string(),
         meeting,
     })

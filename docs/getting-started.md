@@ -229,8 +229,9 @@ pause automatic processing once it is reached.
 
 ## 11. Save disk space
 
-Video takes most of the space. **Keep audio only** (in a meeting's **⋯**
-menu) keeps the audio, transcript and notes and moves the video to the Trash.
+A meeting's page shows how much space it takes, next to its length. Video takes
+most of it. **Keep audio only** (in a meeting's **⋯** menu) keeps the audio,
+transcript and notes and moves the video to the Trash.
 **Settings → Storage** shows how much space the library uses and does the same
 for every recording older than a chosen age, once or automatically.
 

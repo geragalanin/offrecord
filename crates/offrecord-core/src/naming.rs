@@ -1245,12 +1245,13 @@ pub fn typed_by_user(speaker: &Speaker, participants: &[Participant]) -> bool {
     }
 }
 
+/// Frames on their way to the model, in the meeting's folder.
+const WORK_DIR: &str = ".work-names";
+
 /// Names a transcribed meeting's speakers from its video, or (in
 /// [`Mode::Review`]) suggests the names for the user to review. Returns the
 /// outcome with every paid request, for the caller's usage log;
 /// `meeting.json` gets them too.
-const WORK_DIR: &str = ".work-names";
-
 pub async fn name_speakers(
     dir: &Path,
     cfg: &Config,

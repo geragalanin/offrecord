@@ -385,18 +385,21 @@ pub fn spawn_library_watcher(app: AppHandle) {
                 last = None;
                 continue;
             };
-            // The library's disk was not there at launch.
-            if !app
-                .state::<AppState>()
-                .unfinished
-                .lock()
-                .expect("lock")
-                .left()
-                .0
-                .is_empty()
-            {
-                resume_interrupted(&app.state::<AppState>());
-            }
+            // The library's disk was not there at launch, or a meeting could
+            // not be read then.
+            let is_new = last.is_none();
+            let app2 = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let state = app2.state::<AppState>();
+                if state.unfinished.lock().expect("lock").left().0.is_empty() {
+                    return;
+                }
+                if is_new {
+                    state.rebuild_index();
+                }
+                resume_interrupted(&state);
+            })
+            .await;
             let scan = library.clone();
             let Ok(now) =
                 tauri::async_runtime::spawn_blocking(move || index::LibrarySnapshot::take(&scan))
@@ -474,14 +477,13 @@ pub fn resume_interrupted(state: &AppState) {
     };
     let forget = |id: &str| state.unfinished.lock().expect("lock").remove(id);
     // A stage that was running each time the app ended without quitting may be
-    // what ended it.
+    // what ended it. `None`: the meeting can't be read just now.
     let may_go_on = |dir: &Path, stage: fn(&mut Meeting) -> &mut Stage| {
-        let resumed = Meeting::update(dir, |m| stage(m).resume());
-        let go_on = resumed.is_ok_and(|(_, go_on)| go_on);
+        let (_, go_on) = Meeting::update(dir, |m| stage(m).resume()).ok()?;
         if !go_on {
             state.reindex(dir);
         }
-        go_on
+        Some(go_on)
     };
     let mut had_job = BTreeSet::new();
     for job in left {
@@ -489,10 +491,19 @@ pub fn resume_interrupted(state: &AppState) {
             continue;
         };
         let row = index::get_meeting(&state.index.lock().expect("index lock"), &id);
-        let Ok(Some(row)) = row else {
+        let row = match row {
+            Ok(Some(row)) => row,
             // Deleted, or in another library.
-            forget(&id);
-            continue;
+            Ok(None) => {
+                forget(&id);
+                continue;
+            }
+            // Asked again in a moment (`spawn_library_watcher`).
+            Err(e) => {
+                tracing::warn!(meeting = %id, "a waiting job stays: {e}");
+                had_job.insert(id);
+                continue;
+            }
         };
         let dir = PathBuf::from(row.dir);
         // Waiting for a transcription resets the stage. If it says otherwise,
@@ -507,10 +518,17 @@ pub fn resume_interrupted(state: &AppState) {
             Job::NameSpeakers { .. } => |m| &mut m.stages.speakers,
             _ => |m| &mut m.stages.summarize,
         };
-        if !is_over && (quit || may_go_on(&dir, stage)) {
-            enqueue(state, job.at(dir));
-        } else {
-            forget(&id);
+        let go_on = match (is_over, quit) {
+            (true, _) => Some(false),
+            (false, true) => Some(true),
+            (false, false) => may_go_on(&dir, stage),
+        };
+        match go_on {
+            Some(true) => {
+                enqueue(state, job.at(dir));
+            }
+            Some(false) => forget(&id),
+            None => {}
         }
         had_job.insert(id);
     }
@@ -528,7 +546,7 @@ pub fn resume_interrupted(state: &AppState) {
                 && (!is_known || since.is_none_or(|age| age > ABANDONED_AFTER))
         };
         if running(&m.stages.transcribe) {
-            if may_go_on(&dir, |m| &mut m.stages.transcribe) {
+            if may_go_on(&dir, |m| &mut m.stages.transcribe) == Some(true) {
                 enqueue(state, Job::Transcribe { id, dir });
             }
         } else if running(&m.stages.speakers) {
@@ -541,10 +559,12 @@ pub fn resume_interrupted(state: &AppState) {
                     && config.auto_summarize
                     && within_budget(&config),
             };
-            if may_go_on(&dir, |m| &mut m.stages.speakers) {
+            if may_go_on(&dir, |m| &mut m.stages.speakers) == Some(true) {
                 enqueue(state, Job::NameSpeakers { id, dir, run });
             }
-        } else if running(&m.stages.summarize) && may_go_on(&dir, |m| &mut m.stages.summarize) {
+        } else if running(&m.stages.summarize)
+            && may_go_on(&dir, |m| &mut m.stages.summarize) == Some(true)
+        {
             let template = None;
             enqueue(state, Job::Summarize { id, dir, template });
         }

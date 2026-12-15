@@ -177,6 +177,10 @@ pub fn has_api_key(provider: &str) -> bool {
     if cached(provider).is_some() {
         return true;
     }
+    // Installing the store is what tells whether it can be searched. Without
+    // it, work that goes on right after a launch read the key to see if there
+    // is one, and macOS asked for the password.
+    let _ = init();
     if !PRESENCE_BY_SEARCH.load(Ordering::Relaxed) {
         return get_api_key(provider).ok().flatten().is_some();
     }

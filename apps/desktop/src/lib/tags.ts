@@ -68,8 +68,7 @@ export function tagCounts(meetings: { tags?: string[] }[]): TagCount[] {
 
 /** A line in the list under the tag field. */
 export type PickerRow =
-  | { kind: "tag"; name: string; count: number; on: boolean }
-  | { kind: "new"; name: string };
+  { kind: "tag"; name: string; count: number; on: boolean } | { kind: "new"; name: string };
 
 /**
  * The tags of the library that have the typed text, and a line that creates a

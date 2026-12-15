@@ -37,7 +37,7 @@ tauri-plugin-updater = "2.14.1"
 indexmap = { version = "2", features = ["serde"] }
 toml_edit = "0.25"
 dirs = "7.0.0"
-base64 = "0.22"
+base64 = "0.23"
 # Packs the Claude extension (claude_extension.rs); stored, not compressed.
 zip = { version = "9.9", default-features = false }
 # Reads the file paths the web view asks for (media.rs).

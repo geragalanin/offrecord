@@ -8,6 +8,7 @@ import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks"
 import type {
   AgentClient,
   AppInfo,
+  ConfigPatch,
   MeetingCard,
   MeetingDetail,
   NamesChoice,
@@ -1004,6 +1005,24 @@ function hideMediaErrors() {
   window.addEventListener("error", hide, true);
 }
 
+/** Keeps changed settings until a reload; a new provider starts with its default
+ * model, as in the backend. */
+function updateConfig(patch: ConfigPatch) {
+  const { config } = info;
+  for (const [key, value] of Object.entries(patch)) {
+    const [, group, field] = key.match(/^(transcription|summary)_(.+)$/) ?? [];
+    if (!group || !field) {
+      Object.assign(config, { [key]: value });
+      continue;
+    }
+    const part = group === "summary" ? config.summary : config.transcription;
+    if (field === "provider") Object.assign(part, { model: null });
+    if (key === "summary_provider") Object.assign(part, { base_url: null });
+    Object.assign(part, { [field]: value });
+  }
+  return structuredClone(config);
+}
+
 export function install() {
   mockWindows("main");
   mockConvertFileSrc("macos");
@@ -1012,7 +1031,9 @@ export function install() {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
       case "app_info":
-        return info;
+        return structuredClone(info);
+      case "update_config":
+        return updateConfig(a.patch as ConfigPatch);
       case "list_meetings":
         // A copy, as the backend sends: the UI must see the changes.
         return structuredClone(cards);

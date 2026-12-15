@@ -82,6 +82,9 @@ review** in the sidebar opens it, with drawn frames, and **Apply** works):
 two names, a merge, a speaker who is two people, and two the video doesn't
 settle.
 Settings → General lists seven older video meetings to name.
+What is chosen in Settings → Transcription and AI notes stays until a reload:
+with Ollama, AI notes shows its server address, and **Other model…** a field
+for the model. "Order:" keeps the order of Auto.
 `?stt=openai` is an app with only an OpenAI key, whose model doesn't tell
 voices apart: today's Microsoft Teams call has "Others", the imported Customer
 call no speakers. `?stt=openai-first` has another key too.

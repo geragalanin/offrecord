@@ -1538,3 +1538,8 @@ the last start, because nothing tells that Offrecord was removed there.
   tag picker's search line) has neither, and text edited where it stands has
   none. The keyboard ring lives in Tailwind's base layer so that these
   components' own focus styles win over it.
+- Text people rename where it is shown (a meeting's title) becomes the field
+  in place: the same type at the same position, selected, so nothing around
+  it moves. A text cursor on hover says it can be edited; no pencil. Enter or
+  a click elsewhere saves, Escape keeps the old text, and switching to another
+  app leaves the field open.

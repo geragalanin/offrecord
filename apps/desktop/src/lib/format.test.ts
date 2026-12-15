@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { either, formatAgo } from "./format";
+import { either, formatAgo, oneLine } from "./format";
 
 const now = Date.UTC(2026, 11, 10, 18, 0);
 const ago = (minutes: number) => formatAgo(now - minutes * 60_000, now);
@@ -30,5 +30,17 @@ describe("either", () => {
     expect(either(["xAI"])).toBe("xAI");
     expect(either(["xAI", "OpenRouter"])).toBe("xAI or OpenRouter");
     expect(either(["xAI", "OpenRouter", "Deepgram"])).toBe("xAI, OpenRouter or Deepgram");
+  });
+});
+
+describe("oneLine", () => {
+  it("turns pasted line breaks into spaces", () => {
+    expect(oneLine("Weekly sync\nwith Acme")).toBe("Weekly sync with Acme");
+    expect(oneLine("Weekly sync \r\n\r\n  with Acme")).toBe("Weekly sync with Acme");
+    expect(oneLine("Weekly sync\n")).toBe("Weekly sync ");
+  });
+
+  it("keeps the spaces someone types", () => {
+    expect(oneLine("Weekly  sync ")).toBe("Weekly  sync ");
   });
 });

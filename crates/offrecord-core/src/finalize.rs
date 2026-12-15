@@ -9,8 +9,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, TimeZone, Utc};
-
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::library::{incoming_dir, meeting_folder_path};
 use crate::meeting::{Media, MediaKind, Meeting, RecordingInfo, Source, Stage, Tracks};
@@ -18,6 +16,7 @@ use crate::protocol::RecordingMode;
 use crate::staging::{
     FINALIZE_ERROR_FILE, HINTS_FILE, SessionState, StagedSession, TIMELINE_FILE, mark_finalized,
 };
+use crate::time::{self, Timestamp};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FinalizeError {
@@ -106,10 +105,8 @@ pub fn title_from_page(platform: &str, title: Option<&str>, meeting_code: Option
     }
 }
 
-fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms)
-        .single()
-        .unwrap_or_else(Utc::now)
+fn ms_to_datetime(ms: i64) -> Timestamp {
+    Timestamp::from_millisecond(ms).unwrap_or_else(|_| Timestamp::now())
 }
 
 /// Finalizes one staged session into `library`. On success the staging
@@ -396,10 +393,7 @@ fn build(
             .stop
             .as_ref()
             .map(|s| ms_to_datetime(s.ended_at_ms))
-            .unwrap_or_else(|| {
-                started_at
-                    + chrono::Duration::milliseconds(final_probe.duration_ms.unwrap_or(0) as i64)
-            }),
+            .unwrap_or_else(|| time::plus_ms(started_at, final_probe.duration_ms.unwrap_or(0))),
     );
     meeting.media = Some(Media {
         kind: media_kind,

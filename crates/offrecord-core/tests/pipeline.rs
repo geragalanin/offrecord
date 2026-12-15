@@ -4,13 +4,13 @@
 use std::path::Path;
 use std::process::Command;
 
-use chrono::Utc;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::index;
 use offrecord_core::meeting::{Media, MediaKind, Meeting, Source, StageStatus, Tracks};
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::secrets;
+use offrecord_core::time::Timestamp;
 use offrecord_core::transcript::Transcript;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -86,7 +86,7 @@ async fn transcribes_and_attributes_a_recorded_meeting() {
     )
     .unwrap();
 
-    let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+    let mut m = Meeting::new("Sync", Source::Recorded, Timestamp::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
         file: "audio.m4a".into(),
@@ -149,7 +149,7 @@ async fn failed_transcription_is_recorded_in_meeting_json() {
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
     tone(&ff, &dir.join("a.m4a"), true);
-    let mut m = Meeting::new("X", Source::Imported, Utc::now());
+    let mut m = Meeting::new("X", Source::Imported, Timestamp::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
         file: "a.m4a".into(),

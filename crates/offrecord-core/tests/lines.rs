@@ -5,13 +5,13 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chrono::Utc;
 use offrecord_core::audio;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{Media, MediaKind, Meeting, Source, StageStatus, Tracks};
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::secrets;
+use offrecord_core::time::Timestamp;
 use offrecord_core::transcript::Transcript;
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -80,7 +80,7 @@ impl Respond for Echo {
 }
 
 fn meeting(dir: &Path, source: Source, tracks: bool) {
-    let mut m = Meeting::new("Sync", source, Utc::now());
+    let mut m = Meeting::new("Sync", source, Timestamp::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
         file: "audio.m4a".into(),
@@ -554,7 +554,7 @@ async fn late_video(ff: &Ffmpeg, sound: &str, picture: &str, talk: (f64, f64)) -
         .unwrap()
         .success();
     assert!(ok);
-    let mut m = Meeting::new("Import", Source::Imported, Utc::now());
+    let mut m = Meeting::new("Import", Source::Imported, Timestamp::now());
     m.media = Some(Media {
         kind: MediaKind::Video,
         file: "video.mp4".into(),

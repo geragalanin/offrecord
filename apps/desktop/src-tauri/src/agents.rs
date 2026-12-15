@@ -17,7 +17,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use indexmap::IndexMap;
 use offrecord_core::{fsutil, mcp_clients};
 use serde::{Deserialize, Serialize};
@@ -191,7 +190,7 @@ const OTHERS_FOR_MS: i64 = 30 * 24 * 3_600_000;
 /// Apps without a row that started the server at `command`, the latest first.
 pub fn others(command: &str) -> Vec<OtherAgent> {
     let seen = mcp_clients::list(&mcp_clients::dir());
-    others_among(seen, command, Utc::now().timestamp_millis())
+    others_among(seen, command, offrecord_core::time::now_ms())
 }
 
 fn others_among(

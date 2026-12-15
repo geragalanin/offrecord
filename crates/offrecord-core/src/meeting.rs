@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
+use crate::time::{self, Timestamp};
 
 /// File name of the metadata file inside a meeting folder.
 pub const MEETING_FILE: &str = "meeting.json";
@@ -72,8 +72,12 @@ pub struct Stage {
     pub status: StageStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::time::rfc3339::option"
+    )]
+    pub updated_at: Option<Timestamp>,
 }
 
 impl Stage {
@@ -81,14 +85,14 @@ impl Stage {
         Self {
             status: StageStatus::Done,
             error: None,
-            updated_at: Some(Utc::now()),
+            updated_at: Some(Timestamp::now()),
         }
     }
 
     pub fn set(&mut self, status: StageStatus, error: Option<String>) {
         self.status = status;
         self.error = error;
-        self.updated_at = Some(Utc::now());
+        self.updated_at = Some(Timestamp::now());
     }
 }
 
@@ -121,7 +125,8 @@ pub struct Media {
 /// The video was removed to save space and only its audio was kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoRemoved {
-    pub at: DateTime<Utc>,
+    #[serde(with = "crate::time::rfc3339")]
+    pub at: Timestamp,
     /// File name the video had in the meeting folder.
     pub file: String,
     /// Size of the removed video.
@@ -192,7 +197,8 @@ pub struct SpeakerMerge {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<Speaker>,
     pub by: ChosenBy,
-    pub at: DateTime<Utc>,
+    #[serde(with = "crate::time::rfc3339")]
+    pub at: Timestamp,
 }
 
 /// Names read from the video of a meeting that already had speakers,
@@ -329,7 +335,8 @@ pub struct RecordingInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportInfo {
     pub original_path: String,
-    pub imported_at: DateTime<Utc>,
+    #[serde(with = "crate::time::rfc3339")]
+    pub imported_at: Timestamp,
     /// `copy` or `move`.
     pub mode: String,
 }
@@ -347,7 +354,8 @@ pub struct FailedAttempt {
 pub struct ProviderInfo {
     pub provider: String,
     pub model: String,
-    pub at: DateTime<Utc>,
+    #[serde(with = "crate::time::rfc3339")]
+    pub at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
     /// Providers that failed first (fallback happened).
@@ -380,14 +388,19 @@ pub struct Meeting {
     pub platform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting_url: Option<String>,
-    pub started_at: DateTime<Utc>,
+    #[serde(with = "crate::time::rfc3339")]
+    pub started_at: Timestamp,
     /// The start was set by a person. Until then an imported file is dated
     /// by when it was last written to, which for a download is the day it
     /// was downloaded (see [`Meeting::set_started_at`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub started_at_is_custom: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ended_at: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::time::rfc3339::option"
+    )]
+    pub ended_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -441,7 +454,7 @@ pub struct Meeting {
 
 impl Meeting {
     /// A new meeting with a fresh ULID.
-    pub fn new(title: impl Into<String>, source: Source, started_at: DateTime<Utc>) -> Self {
+    pub fn new(title: impl Into<String>, source: Source, started_at: Timestamp) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             id: new_id(),
@@ -479,14 +492,17 @@ impl Meeting {
     /// moves along, so the length stays. A recording made by Offrecord keeps
     /// the time its recorder took. The folder keeps its name (a folder is
     /// named once), and the date the file was added stays in `import`.
-    pub fn set_started_at(&mut self, at: DateTime<Utc>) -> Result<(), DateError> {
+    pub fn set_started_at(&mut self, at: Timestamp) -> Result<(), DateError> {
         if self.source != Source::Imported {
             return Err(DateError::Recorded);
         }
         if at > self.latest_start() {
             return Err(DateError::TooLate);
         }
-        self.ended_at = self.ended_at.map(|end| end + (at - self.started_at));
+        let moved = at - self.started_at;
+        self.ended_at = self
+            .ended_at
+            .map(|end| end.saturating_add(moved).unwrap_or(end));
         self.started_at = at;
         self.started_at_is_custom = true;
         Ok(())
@@ -494,12 +510,12 @@ impl Meeting {
 
     /// The latest start an import can have: the recording had ended when
     /// its file was added (or, without a record of that, by now).
-    pub fn latest_start(&self) -> DateTime<Utc> {
+    pub fn latest_start(&self) -> Timestamp {
         let added = self
             .import
             .as_ref()
-            .map_or_else(Utc::now, |i| i.imported_at);
-        added - chrono::Duration::milliseconds(self.duration_ms.unwrap_or(0) as i64)
+            .map_or_else(Timestamp::now, |i| i.imported_at);
+        time::minus_ms(added, self.duration_ms.unwrap_or(0))
     }
 
     /// Loads `meeting.json` from a meeting folder.
@@ -622,12 +638,14 @@ pub fn new_id() -> String {
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     #[test]
     fn round_trip_and_minimal_json() {
         let dir = tempfile::tempdir().unwrap();
-        let mut m = Meeting::new("Weekly sync", Source::Recorded, Utc::now());
+        let mut m = Meeting::new("Weekly sync", Source::Recorded, Timestamp::now());
         m.platform = Some("google-meet".into());
         m.speakers.insert("me".into(), Speaker::new("Me", true));
         m.stages.finalize = Stage::done();
@@ -640,9 +658,98 @@ mod tests {
         assert!(!raw.contains("\"import\""), "empty optionals are omitted");
     }
 
+    /// A `meeting.json` with every time in it, as chrono wrote them before
+    /// Offrecord moved to jiff: a fraction of 0, 3, 6 or 9 digits.
+    const WRITTEN_BY_CHRONO: &str = r#"{
+  "schema_version": 1,
+  "id": "01kc0000000000000000000000",
+  "title": "Weekly sync",
+  "source": "imported",
+  "started_at": "2026-12-08T09:04:52.123456Z",
+  "ended_at": "2026-12-08T10:04:52.123456Z",
+  "duration_ms": 3600000,
+  "video_removed": { "at": "2026-12-09T08:00:00Z", "file": "video.mp4", "bytes": 10 },
+  "speakers": { "s1": { "name": "Ann", "named_by": "video" } },
+  "merges": [
+    { "from": "s2", "into": "s1", "by": "user", "at": "2026-12-08T11:00:00.500Z" }
+  ],
+  "stages": {
+    "finalize": { "status": "done", "updated_at": "2026-12-08T10:05:00.123456789Z" },
+    "transcribe": { "status": "done", "updated_at": "2026-12-08T10:06:00.120Z" },
+    "speakers": { "status": "done", "updated_at": "2026-12-08T10:07:00.000001Z" },
+    "summarize": { "status": "failed", "error": "No key", "updated_at": "2026-12-08T10:08:00Z" }
+  },
+  "import": {
+    "original_path": "/tmp/call.mp4",
+    "imported_at": "2026-12-08T10:04:53.000000001Z",
+    "mode": "copy"
+  },
+  "transcription": { "provider": "openai", "model": "m", "at": "2026-12-08T10:06:00.123Z" },
+  "summary": { "provider": "anthropic", "model": "m", "at": "2026-12-08T10:08:00.123400Z" },
+  "naming": { "provider": "anthropic", "model": "m", "at": "2026-12-08T10:07:00.999999999Z" },
+  "names_review": {
+    "info": { "provider": "anthropic", "model": "m", "at": "2026-12-08T10:07:00.250Z" },
+    "frames_read": 3,
+    "changes": []
+  },
+  "usage": [
+    {
+      "at": "2026-12-08T10:06:00.120Z",
+      "kind": "transcription",
+      "provider": "openai",
+      "model": "m",
+      "audio_ms": 3600000,
+      "cost_usd": 0.36
+    }
+  ]
+}"#;
+
+    #[test]
+    fn a_meeting_written_by_chrono_loads_and_saves_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MEETING_FILE);
+        std::fs::write(&path, WRITTEN_BY_CHRONO).unwrap();
+        let m = Meeting::load(dir.path()).unwrap();
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        assert_eq!(m.started_at, at("2026-12-08T09:04:52.123456Z"));
+        assert_eq!(m.ended_at, Some(at("2026-12-08T10:04:52.123456Z")));
+        assert_eq!(
+            m.stages.finalize.updated_at,
+            Some(at("2026-12-08T10:05:00.123456789Z"))
+        );
+        assert_eq!(m.usage[0].at, at("2026-12-08T10:06:00.120Z"));
+
+        // Every time is written back as it was.
+        m.save(dir.path()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let old: serde_json::Value = serde_json::from_str(WRITTEN_BY_CHRONO).unwrap();
+        assert_eq!(saved, old);
+
+        // So is every time but the one a change sets.
+        std::fs::write(&path, WRITTEN_BY_CHRONO).unwrap();
+        Meeting::update(dir.path(), |m| m.title = "Renamed".into()).unwrap();
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["title"], "Renamed");
+        saved["title"] = old["title"].clone();
+        assert_eq!(saved, old);
+    }
+
+    #[test]
+    fn a_time_with_an_offset_is_read_in_utc() {
+        let raw = WRITTEN_BY_CHRONO.replace(
+            r#""started_at": "2026-12-08T09:04:52.123456Z""#,
+            r#""started_at": "2026-12-08T11:04:52.123456+02:00""#,
+        );
+        let m: Meeting = serde_json::from_str(&raw).unwrap();
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(json["started_at"], "2026-12-08T09:04:52.123456Z");
+    }
+
     fn saved_meeting() -> (tempfile::TempDir, Meeting) {
         let dir = tempfile::tempdir().unwrap();
-        let m = Meeting::new("M", Source::Recorded, Utc::now());
+        let m = Meeting::new("M", Source::Recorded, Timestamp::now());
         m.save(dir.path()).unwrap();
         (dir, m)
     }
@@ -792,15 +899,14 @@ mod tests {
 
     #[test]
     fn an_imported_meeting_takes_the_date_it_was_recorded() {
-        let added = Utc::now();
-        let mut m = Meeting::new("Call", Source::Imported, added - chrono::Duration::hours(1));
+        let added = Timestamp::now();
+        let hour = SignedDuration::from_hours(1);
+        let mut m = Meeting::new("Call", Source::Imported, added - hour);
         m.ended_at = Some(added);
-        let at = DateTime::parse_from_rfc3339("2025-03-04T10:00:00Z")
-            .unwrap()
-            .to_utc();
+        let at: Timestamp = "2025-03-04T10:00:00Z".parse().unwrap();
         m.set_started_at(at).unwrap();
         assert_eq!(m.started_at, at);
-        assert_eq!(m.ended_at, Some(at + chrono::Duration::hours(1)));
+        assert_eq!(m.ended_at, Some(at + hour));
         assert!(m.started_at_is_custom);
 
         let raw = serde_json::to_string(&m).unwrap();
@@ -812,13 +918,13 @@ mod tests {
 
     #[test]
     fn a_date_is_refused_for_recordings_and_after_the_import() {
-        let mut recorded = Meeting::new("Call", Source::Recorded, Utc::now());
-        let at = recorded.started_at - chrono::Duration::days(3);
+        let mut recorded = Meeting::new("Call", Source::Recorded, Timestamp::now());
+        let at = recorded.started_at - SignedDuration::from_hours(3 * 24);
         assert_eq!(recorded.set_started_at(at), Err(DateError::Recorded));
 
         // An hour long, added a week ago: it ended by then.
-        let hour = chrono::Duration::hours(1);
-        let added = Utc::now() - chrono::Duration::days(7);
+        let hour = SignedDuration::from_hours(1);
+        let added = Timestamp::now() - SignedDuration::from_hours(7 * 24);
         let mut imported = Meeting::new("Call", Source::Imported, added - hour);
         imported.duration_ms = Some(3_600_000);
         imported.import = Some(ImportInfo {
@@ -827,15 +933,15 @@ mod tests {
             mode: "copy".into(),
         });
         let before = imported.clone();
-        let late = added - hour + chrono::Duration::minutes(1);
+        let late = added - hour + SignedDuration::from_mins(1);
         assert_eq!(imported.set_started_at(late), Err(DateError::TooLate));
         assert_eq!(imported, before, "nothing changes");
         imported.set_started_at(added - hour).unwrap();
 
         // Without a record of the import, it ended by now.
-        let mut bare = Meeting::new("Call", Source::Imported, Utc::now() - hour);
+        let mut bare = Meeting::new("Call", Source::Imported, Timestamp::now() - hour);
         bare.duration_ms = Some(60_000);
-        let ahead = Utc::now() + chrono::Duration::minutes(5);
+        let ahead = Timestamp::now() + SignedDuration::from_mins(5);
         assert_eq!(bare.set_started_at(ahead), Err(DateError::TooLate));
     }
 

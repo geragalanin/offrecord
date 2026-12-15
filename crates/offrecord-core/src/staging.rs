@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
 use crate::protocol::{ClientMessage, ErrorCode, StartInfo, is_valid_session_id};
+use crate::time::Timestamp;
 
 pub const SESSION_FILE: &str = "session.json";
 pub const PROGRESS_FILE: &str = "progress.json";
@@ -61,7 +61,8 @@ pub struct Progress {
     pub completed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<StopInfo>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "crate::time::rfc3339")]
+    pub updated_at: Timestamp,
 }
 
 impl Default for Progress {
@@ -72,7 +73,7 @@ impl Default for Progress {
             segments: Vec::new(),
             completed: false,
             stop: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         }
     }
 }
@@ -81,7 +82,8 @@ impl Default for Progress {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionFile {
     pub session_id: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "crate::time::rfc3339")]
+    pub created_at: Timestamp,
     pub info: StartInfo,
 }
 
@@ -268,7 +270,7 @@ impl SessionWriter {
                 if self.session.is_none() {
                     let file = SessionFile {
                         session_id: self.id.clone(),
-                        created_at: Utc::now(),
+                        created_at: Timestamp::now(),
                         info: info.clone(),
                     };
                     fsutil::write_json_atomic(&self.dir.join(SESSION_FILE), &file)?;
@@ -339,7 +341,7 @@ impl SessionWriter {
 
     fn commit(&self) -> io::Result<()> {
         let mut p = self.progress.clone();
-        p.updated_at = Utc::now();
+        p.updated_at = Timestamp::now();
         fsutil::write_json_atomic(&self.dir.join(PROGRESS_FILE), &p)
     }
 }
@@ -382,10 +384,8 @@ impl StagedSession {
         } else if is_locked(dir)? {
             SessionState::Recording
         } else {
-            let silent_for = Utc::now()
-                .signed_duration_since(progress.updated_at)
-                .to_std()
-                .unwrap_or_default();
+            let silent_for =
+                Duration::try_from(Timestamp::now() - progress.updated_at).unwrap_or_default();
             if silent_for >= RESUME_GRACE {
                 SessionState::Interrupted
             } else {
@@ -715,6 +715,41 @@ mod tests {
     }
 
     #[test]
+    fn a_session_written_by_chrono_reads_and_resumes() {
+        // As an Offrecord that wrote times with chrono left a session it was
+        // recording when it was updated.
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir_all(&dir).unwrap();
+        let progress = r#"{"last_seq":1,"files":{},"segments":[],"completed":false,"updated_at":"2026-12-08T09:04:52.123456789Z"}"#;
+        fs::write(dir.join(PROGRESS_FILE), progress).unwrap();
+        let session = format!(
+            r#"{{"session_id":"{ID}","created_at":"2026-12-08T09:04:50.120Z","info":{{"platform":"google-meet","started_at_ms":1796720690120,"mode":"audio","mime_type":"audio/webm;codecs=opus"}}}}"#
+        );
+        fs::write(dir.join(SESSION_FILE), session).unwrap();
+
+        let s = StagedSession::read(&dir).unwrap();
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        assert_eq!(s.progress.updated_at, at("2026-12-08T09:04:52.123456789Z"));
+        let file = s.session.as_ref().expect("session.json is read");
+        assert_eq!(file.created_at, at("2026-12-08T09:04:50.120Z"));
+        // Silent for long: a session nobody records any more.
+        assert_eq!(s.state, SessionState::Interrupted);
+
+        // The recorder comes back and goes on where it was.
+        let (mut w, _) = SessionWriter::open(root.path(), ID).unwrap();
+        assert_eq!(w.apply(&chunk(2, 0, b"abc")).unwrap(), Applied::New);
+        let p: serde_json::Value = fsutil::read_json(&dir.join(PROGRESS_FILE)).unwrap();
+        assert_eq!(p["last_seq"], 2);
+        // In the form an older Offrecord reads and wrote itself.
+        let t = p["updated_at"].as_str().unwrap();
+        let digits = t
+            .split_once('.')
+            .map_or(0, |(_, f)| f.trim_end_matches('Z').len());
+        assert!(t.ends_with('Z') && [0, 3, 6, 9].contains(&digits), "{t}");
+    }
+
+    #[test]
     fn unlocked_stale_session_is_interrupted() {
         let root = tempfile::tempdir().unwrap();
         let dir;
@@ -724,7 +759,7 @@ mod tests {
             dir = w.dir().to_path_buf();
         }
         let mut p: Progress = fsutil::read_json(&dir.join(PROGRESS_FILE)).unwrap();
-        p.updated_at = Utc::now() - chrono::Duration::seconds(120);
+        p.updated_at = Timestamp::now() - jiff::SignedDuration::from_secs(120);
         fsutil::write_json_atomic(&dir.join(PROGRESS_FILE), &p).unwrap();
         let s = StagedSession::read(&dir).unwrap();
         assert_eq!(s.state, SessionState::Interrupted);

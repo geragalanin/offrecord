@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use chrono::Local;
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
 use crate::meeting::{Meeting, Speaker};
+use crate::time;
 
 pub const TRANSCRIPT_JSON: &str = "transcript.json";
 pub const TRANSCRIPT_MD: &str = "transcript.md";
@@ -247,8 +247,8 @@ pub fn speaker_name(speakers: &BTreeMap<String, Speaker>, id: Option<&str>) -> S
 pub fn render_markdown(meeting: &Meeting, transcript: &Transcript) -> String {
     let mut md = String::new();
     let _ = writeln!(md, "# {}", meeting.title);
-    let local = meeting.started_at.with_timezone(&Local);
-    let _ = write!(md, "\n{}", local.format("%Y-%m-%d %H:%M"));
+    let local = time::local(meeting.started_at);
+    let _ = write!(md, "\n{}", local.strftime("%Y-%m-%d %H:%M"));
     if let Some(d) = meeting.duration_ms {
         let _ = write!(md, " · {}", format_timestamp(d));
     }
@@ -323,7 +323,7 @@ mod tests {
         );
     }
     use crate::meeting::Source;
-    use chrono::Utc;
+    use crate::time::Timestamp;
 
     fn w(start: u64, end: u64, text: &str, speaker: &str) -> SpeakerWord {
         SpeakerWord {
@@ -368,13 +368,39 @@ mod tests {
             model: "gpt-transcribe".into(),
             segments: vec![line(1_000, "One."), line(65_000, "Two.")],
         };
-        let md = render_markdown(&Meeting::new("Import", Source::Imported, Utc::now()), &t);
+        let md = render_markdown(
+            &Meeting::new("Import", Source::Imported, Timestamp::now()),
+            &t,
+        );
         assert!(md.ends_with("\n[00:01] One.\n\n[01:05] Two.\n"), "{md}");
     }
 
     #[test]
+    fn the_heading_has_the_local_date() {
+        let at = jiff::civil::date(2026, 12, 8)
+            .at(14, 30, 59, 999_000_000)
+            .to_zoned_datetime(crate::time::TimeZone::system())
+            .unwrap()
+            .timestamp();
+        let mut m = Meeting::new("Sync", Source::Recorded, at);
+        m.duration_ms = Some(65_000);
+        let t = Transcript {
+            schema_version: SCHEMA_VERSION,
+            language: None,
+            provider: "openai".into(),
+            model: "m".into(),
+            segments: vec![],
+        };
+        let md = render_markdown(&m, &t);
+        assert!(
+            md.starts_with("# Sync\n\n2026-12-08 14:30 · 01:05\n"),
+            "{md}"
+        );
+    }
+
+    #[test]
     fn markdown_uses_speaker_names_and_merges_blocks() {
-        let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+        let mut m = Meeting::new("Sync", Source::Recorded, Timestamp::now());
         m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let t = Transcript {
             schema_version: SCHEMA_VERSION,

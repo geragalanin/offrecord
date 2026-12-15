@@ -275,7 +275,7 @@ pub fn spawn_staging_watcher(app: AppHandle) {
                     .iter()
                     .filter_map(|s| s.session.as_ref().map(|f| f.info.started_at_ms))
                     .min()
-                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                    .unwrap_or_else(offrecord_core::time::now_ms);
                 crate::tray::set_recording(&app, recording.then_some(since));
             }
             // The library shows staged sessions as cards until they are
@@ -445,9 +445,9 @@ pub fn within_budget(config: &Config) -> bool {
     if !config.pause_when_over_budget {
         return true;
     }
-    let now = chrono::Local::now();
+    let now = offrecord_core::time::now_local();
     let spent =
-        usage::summarize(&usage::read(), usage::Period::ThisMonth.start(now), now).this_month_usd;
+        usage::summarize(&usage::read(), usage::Period::ThisMonth.start(&now), &now).this_month_usd;
     let ok = spent < budget;
     if !ok {
         tracing::info!(

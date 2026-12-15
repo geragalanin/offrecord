@@ -102,12 +102,12 @@ pub fn render(format: Format, meeting: &Meeting, transcript: &Transcript) -> Str
 mod tests {
     use super::*;
     use crate::meeting::{Source, Speaker};
+    use crate::time::Timestamp;
     use crate::transcript::SCHEMA_VERSION;
-    use chrono::Utc;
 
     #[test]
     fn subtitles() {
-        let mut m = Meeting::new("T", Source::Imported, Utc::now());
+        let mut m = Meeting::new("T", Source::Imported, Timestamp::now());
         m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let mut t = Transcript {
             schema_version: SCHEMA_VERSION,

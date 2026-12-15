@@ -255,7 +255,7 @@ fn spawn_clock(app: AppHandle) {
             };
             match since {
                 Some(t) => {
-                    let time = clock(chrono::Utc::now().timestamp_millis() - t);
+                    let time = clock(offrecord_core::time::now_ms() - t);
                     let _ = tray.set_title(Some(&time));
                     let _ = items.status.set_text(format!("Recording · {time}"));
                     shown = true;

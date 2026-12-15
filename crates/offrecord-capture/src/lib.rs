@@ -243,7 +243,7 @@ impl CallRecording {
             meeting_url: None,
             meeting_code: None,
             title: None,
-            started_at_ms: chrono::Utc::now().timestamp_millis(),
+            started_at_ms: offrecord_core::time::now_ms(),
             mode: if has_video {
                 RecordingMode::Video
             } else {
@@ -271,7 +271,7 @@ impl CallRecording {
         if let Some(name) = &mic {
             recorder.timeline(serde_json::json!({
                 "kind": "mic_device",
-                "t": chrono::Utc::now().timestamp_millis(),
+                "t": offrecord_core::time::now_ms(),
                 "name": name,
             }));
         }

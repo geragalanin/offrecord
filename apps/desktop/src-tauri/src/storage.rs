@@ -8,7 +8,7 @@ use std::time::Duration;
 use offrecord_core::import;
 use offrecord_core::naming;
 use offrecord_core::storage::{self, Estimate, LibraryUsage, VideoMeeting};
-use offrecord_core::time::{SignedDuration, Timestamp};
+use offrecord_core::time::{self, Timestamp};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -95,7 +95,9 @@ pub async fn keep_audio_only(app: AppHandle, id: String) -> CmdResult<KeptAudio>
 }
 
 fn older_than(library: &Path, days: u32) -> Vec<VideoMeeting> {
-    let cutoff = Timestamp::now() - SignedDuration::from_hours(24 * i64::from(days));
+    // Saturates: `days` can come from config.json, and the years before
+    // -9999 are out of jiff's reach.
+    let cutoff = time::minus_ms(Timestamp::now(), u64::from(days) * 86_400_000);
     storage::video_meetings(library)
         .into_iter()
         .filter(|v| v.since < cutoff)
@@ -269,4 +271,16 @@ pub fn spawn_auto(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_number_of_days_from_the_config_is_safe() {
+        let library = tempfile::tempdir().unwrap();
+        assert!(older_than(library.path(), u32::MAX).is_empty());
+        assert!(older_than(library.path(), 0).is_empty());
+    }
 }

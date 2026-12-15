@@ -123,7 +123,9 @@ Rules:
   (`offrecord_core::time`, on jiff). That is how chrono wrote them before
   Offrecord moved to jiff, so an older version reads what a newer one writes
   and one file never mixes two forms. Any RFC 3339 time is read, `+00:00` and
-  other offsets too. Nothing compares these strings as text, where `…:52Z`
+  other offsets too; a year chrono could write and jiff can't hold (it keeps
+  -9999 to 9999) becomes the nearest time it can, so the meeting stays in the
+  library. Nothing compares these strings as text, where `…:52Z`
   would sort after `…:52.754Z`: `index.db` keeps starts in milliseconds, and
   the UI and the code compare parsed times.
 - Recorders (the host, the app's call recorder) write only `session.json`,
@@ -1285,7 +1287,8 @@ and meeting. An optional monthly budget pauses automatic transcription and
 notes once reached (a switch in the budget dialog, on by default); manual runs
 still work.
 
-Periods and the spend per day count calendar days of the system time zone:
+Periods and the spend per day count calendar days of the system time zone,
+read afresh each time (a laptop changes zones on arrival):
 "Last 7 days" starts at midnight six days before today, which after a change of
 the clocks is not 144 hours ago, and a day the clocks skip midnight on starts
 when they jump.

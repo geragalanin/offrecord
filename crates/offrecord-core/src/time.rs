@@ -5,13 +5,15 @@
 //! UTC with `Z`, and a fraction of 3, 6 or 9 digits when the time has one.
 //! [`to_rfc3339`] writes exactly that, not jiff's own shortest fraction, so an
 //! older Offrecord reads what this one writes, and anything that compares
-//! these strings meets one format, old values and new alike. Reading accepts
-//! any RFC 3339 time, `+00:00` and other offsets included.
+//! these strings meets one format, old values and new alike. [`parse`]
+//! reads any RFC 3339 time, `+00:00` and other offsets included, and what
+//! chrono wrote for years jiff can't hold.
 //!
 //! Local time is the system time zone ([`system_zone`]). Code that depends on
 //! it takes a [`ZonedDateTime`] or a [`TimeZone`], so tests can give it a
 //! zone with daylight saving time.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use jiff::fmt::temporal::DateTimePrinter;
@@ -24,13 +26,18 @@ pub fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()
 }
 
-/// The system time zone as it is now. jiff keeps the one it found for five
-/// minutes, but a laptop changes zones on arrival and chrono, used before,
-/// saw that within a second: a recording saved then is named by the new
-/// zone's clock.
+/// The system time zone as it is now, found as chrono found it before.
+/// jiff keeps the zone it found for five minutes, but a laptop changes zones
+/// on arrival and chrono saw that within a second: a recording saved then is
+/// named by the new zone's clock. And where jiff takes UTC, chrono ignored
+/// `TZ` on Windows and took the system's zone when `TZ` named none.
 pub fn system_zone() -> TimeZone {
     jiff::tz::reset_system_time_zone_cache();
-    TimeZone::system()
+    #[cfg(windows)]
+    let zone = TimeZone::try_system_with_tz_env(None);
+    #[cfg(not(windows))]
+    let zone = TimeZone::try_system().or_else(|_| TimeZone::try_system_with_tz_env(None));
+    zone.unwrap_or(TimeZone::UTC)
 }
 
 /// `t` in the system time zone.
@@ -63,6 +70,63 @@ pub fn to_rfc3339(t: Timestamp) -> String {
         .timestamp_to_string(&t)
 }
 
+/// Reads an RFC 3339 time, and also what chrono wrote beyond it: more than 9
+/// fractional digits (it read 9), and years jiff can't hold, written as
+/// `+12345-…` or `-0001-…` (chrono went to ±262,143; jiff from -9999 to
+/// 9999-12-30). Those become the nearest time jiff has. Only lengths from a
+/// broken file put a meeting there, and one time that can't be read would
+/// drop the whole meeting from the library.
+pub fn parse(s: &str) -> Result<Timestamp, jiff::Error> {
+    s.parse().or_else(|e| from_chrono(s).ok_or(e))
+}
+
+fn from_chrono(s: &str) -> Option<Timestamp> {
+    let s = without_extra_digits(s);
+    if let Ok(t) = s.parse() {
+        return Some(t);
+    }
+    // chrono's sign and at least four digits for a year outside 0..=9999;
+    // jiff wants six. A year jiff can hold then reads exactly.
+    let (negative, rest) = match s.as_bytes().first()? {
+        b'+' => (false, &s[1..]),
+        b'-' => (true, &s[1..]),
+        _ => (false, &s[..]),
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let year: u32 = rest[..digits].parse().ok()?;
+    let tail = &rest[digits..];
+    let sign = if negative { '-' } else { '+' };
+    if let Ok(t) = format!("{sign}{year:06}{tail}").parse() {
+        return Some(t);
+    }
+    // Past jiff's ends, if the rest is a date and a time: checked in a year
+    // that has a February 29 when this one does.
+    if year < 9999 {
+        return None;
+    }
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    format!("{}{tail}", if leap { 2000 } else { 2001 })
+        .parse::<Timestamp>()
+        .ok()?;
+    Some(if negative {
+        Timestamp::MIN
+    } else {
+        Timestamp::MAX
+    })
+}
+
+/// `s` with its fraction cut to 9 digits.
+fn without_extra_digits(s: &str) -> Cow<'_, str> {
+    let Some(dot) = s.find('.') else {
+        return Cow::Borrowed(s);
+    };
+    let digits = s[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+    if digits <= 9 {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(format!("{}{}", &s[..dot + 10], &s[dot + 1 + digits..]))
+}
+
 /// `t` plus a length in milliseconds. Saturates at the limits of
 /// [`Timestamp`] (the years -9999 and 9999) instead of panicking: lengths
 /// come from files and ffprobe, and a broken file can claim any.
@@ -80,13 +144,13 @@ pub fn minus_ms(t: Timestamp, ms: u64) -> Timestamp {
 
 /// Serde for a [`Timestamp`] field: `#[serde(with = "offrecord_core::time::rfc3339")]`,
 /// or `rfc3339::option` for an `Option<Timestamp>`. Writes [`to_rfc3339`];
-/// reads any RFC 3339 time.
+/// reads with [`parse`].
 pub mod rfc3339 {
     use std::borrow::Cow;
 
     use serde::{Deserialize, Deserializer, Serializer, de};
 
-    use super::{Rfc3339, Timestamp};
+    use super::{Rfc3339, Timestamp, parse};
 
     pub fn serialize<S: Serializer>(t: &Timestamp, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(&Rfc3339(*t))
@@ -94,7 +158,7 @@ pub mod rfc3339 {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Timestamp, D::Error> {
         let s = Cow::<str>::deserialize(d)?;
-        s.parse().map_err(de::Error::custom)
+        parse(&s).map_err(de::Error::custom)
     }
 
     pub mod option {
@@ -102,7 +166,7 @@ pub mod rfc3339 {
 
         use serde::{Deserialize, Deserializer, Serializer, de};
 
-        use super::super::{Rfc3339, Timestamp};
+        use super::super::{Rfc3339, Timestamp, parse};
 
         pub fn serialize<S: Serializer>(t: &Option<Timestamp>, s: S) -> Result<S::Ok, S::Error> {
             match t {
@@ -113,7 +177,7 @@ pub mod rfc3339 {
 
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Timestamp>, D::Error> {
             Option::<Cow<str>>::deserialize(d)?
-                .map(|s| s.parse().map_err(de::Error::custom))
+                .map(|s| parse(&s).map_err(de::Error::custom))
                 .transpose()
         }
     }
@@ -226,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_empty_time_is_none_and_a_wrong_one_an_error() {
+    fn a_missing_or_null_time_is_none_and_a_wrong_one_an_error() {
         let file: File = serde_json::from_str(r#"{"at":"2026-12-08T09:04:52Z"}"#).unwrap();
         assert_eq!(file.until, None);
         let file: File =
@@ -235,6 +299,48 @@ mod tests {
         assert!(serde_json::from_str::<File>(r#"{"at":"2026-12-08"}"#).is_err());
         assert!(serde_json::from_str::<File>(r#"{"at":"2026-12-08T09:04:52"}"#).is_err());
         assert!(serde_json::from_str::<File>(r#"{"at":1796720692}"#).is_err());
+        assert!(serde_json::from_str::<File>(r#"{"at":""}"#).is_err());
+        assert!(
+            serde_json::from_str::<File>(r#"{"at":"2026-12-08T09:04:52Z","until":""}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn reads_what_chrono_wrote_beyond_jiffs_years() {
+        // Written by chrono 0.4 for these years.
+        assert_eq!(
+            parse("-0001-06-01T12:00:00Z").unwrap(),
+            at("-000001-06-01T12:00:00Z")
+        );
+        assert_eq!(parse("+12345-01-01T12:00:00Z").unwrap(), Timestamp::MAX);
+        assert_eq!(parse("+10000-01-01T12:00:00.5Z").unwrap(), Timestamp::MAX);
+        assert_eq!(parse("-20000-01-01T12:00:00Z").unwrap(), Timestamp::MIN);
+        assert_eq!(parse("9999-12-31T12:00:00Z").unwrap(), Timestamp::MAX);
+        assert_eq!(parse("-9999-01-01T00:00:00Z").unwrap(), Timestamp::MIN);
+        assert_eq!(parse("+10000-02-29T00:00:00Z").unwrap(), Timestamp::MAX);
+        // chrono read 9 fractional digits and skipped the rest.
+        assert_eq!(
+            parse("2026-12-08T09:04:52.1234567891Z").unwrap(),
+            at("2026-12-08T09:04:52.123456789Z")
+        );
+        // Still not anything at all.
+        for wrong in [
+            "",
+            "+12345",
+            "+12345-13-45T00:00:00Z",
+            "+10001-02-29T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "9999-02-29T00:00:00Z",
+            "+12345-01-01",
+            "-0001-06-01T12:00:00",
+            "2026-12-08T09:04:52.1234567891",
+            "soon",
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
+        // A meeting with such a time stays in the library.
+        let file: File = serde_json::from_str(r#"{"at":"+30000-01-01T00:00:00Z"}"#).unwrap();
+        assert_eq!(file.at, Timestamp::MAX);
     }
 
     #[test]

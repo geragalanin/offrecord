@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::fmt::temporal::DateTimePrinter;
-use jiff::tz::TimeZone;
 use offrecord_core::config::Config;
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{Meeting, StageStatus};
@@ -322,18 +321,14 @@ fn limit(asked: Option<u32>, default: u32, max: u32) -> usize {
 }
 
 /// Midnight UTC of a `YYYY-MM-DD` date, or of the day after it for the end
-/// of a range.
+/// of a range. Counted in days, not as a [`Timestamp`], which ends on
+/// 9999-12-30: an agent may well ask up to 9999-12-31.
 fn date_ms(s: &str, end_of_day: bool) -> Result<i64, String> {
+    const DAY_MS: i64 = 86_400_000;
     let d = Date::strptime("%Y-%m-%d", s.trim())
         .map_err(|_| format!("`{s}` is not a YYYY-MM-DD date"))?;
-    let d = if end_of_day {
-        d.tomorrow().unwrap_or(d)
-    } else {
-        d
-    };
-    d.to_zoned_datetime(TimeZone::UTC)
-        .map(|t| t.timestamp().as_millisecond())
-        .map_err(|_| format!("`{s}` is out of range"))
+    let days = d.duration_since(Date::constant(1970, 1, 1)).as_secs() / 86_400;
+    Ok((days + i64::from(end_of_day)) * DAY_MS)
 }
 
 impl OffrecordServer {
@@ -1004,6 +999,10 @@ mod tests {
         let ms = |s: &str| utc(s).as_millisecond();
         assert_eq!(date_ms("2026-12-08", false), Ok(ms("2026-12-08T00:00Z")));
         assert_eq!(date_ms("2026-12-31", true), Ok(ms("2027-01-01T00:00Z")));
+        assert_eq!(date_ms("1969-12-31", false), Ok(-86_400_000));
+        // The last day there is, as chrono counted it: up to 10000-01-01.
+        assert_eq!(date_ms("9999-12-31", true), Ok(253_402_300_800_000));
+        assert_eq!(date_ms("9999-12-31", false), Ok(253_402_214_400_000));
         // What chrono took before: spaces around, one-digit month and day.
         assert_eq!(date_ms(" 2026-1-5 ", false), Ok(ms("2026-01-05T00:00Z")));
         for wrong in ["2026-13-01", "2026-02-30", "2026/12/08", "20261208", ""] {

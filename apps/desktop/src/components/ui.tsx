@@ -1,4 +1,4 @@
-import clsx from "clsx";
+import clsx, { type ClassValue } from "clsx";
 import { Check, ChevronDown, Loader2, X } from "lucide-react";
 import { Dialog as D, DropdownMenu as DM, Popover as P, Select as S, Switch as Sw } from "radix-ui";
 import {
@@ -10,8 +10,17 @@ import {
   useRef,
   useState,
 } from "react";
+import { twMerge } from "tailwind-merge";
 
 export { clsx };
+
+/**
+ * Joins a component's own classes with the caller's, which come last and win:
+ * `<Input className="h-7">` is 28px high. With clsx alone both `h-7` and the
+ * default `h-8` stay, and the order of Tailwind's stylesheet picks one, so
+ * every component here that takes a `className` joins it with this.
+ */
+const cn = (...classes: ClassValue[]) => twMerge(clsx(classes));
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 type Size = "sm" | "md" | "icon";
@@ -40,7 +49,7 @@ export const Button = forwardRef<
       ref={ref}
       type="button"
       disabled={disabled || loading}
-      className={clsx(
+      className={cn(
         "inline-flex shrink-0 items-center rounded-md font-medium transition-colors disabled:cursor-default disabled:opacity-50",
         variants[variant],
         sizes[size],
@@ -73,9 +82,7 @@ export const Input = forwardRef<
   HTMLInputElement,
   InputHTMLAttributes<HTMLInputElement> & { bare?: boolean }
 >(({ className, bare, ...rest }, ref) => (
-  // Sizes a caller passes win only where no default competes (clsx doesn't
-  // merge Tailwind classes), so a bare field takes its size from the caller.
-  <input ref={ref} className={clsx(field(bare), !bare && "h-8 px-2.5", className)} {...rest} />
+  <input ref={ref} className={cn(field(bare), "h-8 px-2.5", className)} {...rest} />
 ));
 Input.displayName = "Input";
 
@@ -83,17 +90,17 @@ export function Textarea(
   props: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { bare?: boolean },
 ) {
   const { className, bare, ...rest } = props;
-  return <textarea className={clsx(field(bare), !bare && "px-2.5 py-2", className)} {...rest} />;
+  return <textarea className={cn(field(bare), "px-2.5 py-2", className)} {...rest} />;
 }
 
 export function Spinner({ className }: { className?: string }) {
-  return <Loader2 className={clsx("h-3.5 w-3.5 animate-spin", className)} />;
+  return <Loader2 className={cn("h-3.5 w-3.5 animate-spin", className)} />;
 }
 
 export function Badge({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <span
-      className={clsx(
+      className={cn(
         "inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] font-medium text-fg-muted",
         className,
       )}
@@ -160,7 +167,7 @@ export function Select({
     >
       <S.Trigger
         aria-label={ariaLabel}
-        className={clsx(
+        className={cn(
           "inline-flex h-8 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg hover:bg-subtle",
           className,
         )}
@@ -375,7 +382,7 @@ export const Popover = {
           align={align}
           sideOffset={4}
           collisionPadding={8}
-          className={clsx("z-50 rounded-lg border border-border bg-bg outline-none", className)}
+          className={cn("z-50 rounded-lg border border-border bg-bg outline-none", className)}
         >
           {children}
         </P.Content>
@@ -415,7 +422,7 @@ export function Notice({
 }) {
   return (
     <div
-      className={clsx(
+      className={cn(
         "selectable rounded-lg border border-border bg-subtle px-3 py-2 text-[13px]",
         tone === "danger" ? "text-danger" : "text-fg-muted",
         className,

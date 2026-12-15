@@ -71,6 +71,10 @@
 - More speech-to-text providers with their own keys: ElevenLabs (Scribe
   already works through OpenRouter), Deepgram, AssemblyAI, Soniox, Gladia,
   Mistral.
+- Choose the notes model from the list the provider itself gives, with a
+  search. The lists are built in today: OpenRouter's has only its automatic
+  choice, Ollama's one model whether or not it is installed, and LM Studio's
+  none, so there the model id has to be typed in.
 - Tags, next: tag several recordings at once from the library, and suggest
   tags with the AI notes.
 - Transcript translation.

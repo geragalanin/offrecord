@@ -504,7 +504,9 @@ function ModelPicker({
           }
         }}
         options={options}
-        className="w-56"
+        // Beside the field, only as wide as "Other model…": both have to fit
+        // the smallest window, and ids like "anthropic/claude-sonnet-5.5" are long.
+        className={showCustom ? "w-40" : "w-56"}
       />
       {showCustom ? (
         <Input
@@ -513,7 +515,7 @@ function ModelPicker({
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => onChange(draft.trim() || null)}
           onKeyDown={(e) => e.key === "Enter" && onChange(draft.trim() || null)}
-          className="w-44"
+          className="w-60"
         />
       ) : null}
     </div>

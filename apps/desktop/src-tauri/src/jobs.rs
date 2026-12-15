@@ -552,7 +552,9 @@ pub fn resume_interrupted(state: &AppState) {
             }
         };
         let is_indexed = known.is_some();
-        let (dir, meeting) = match find_left(known, job.dir(), &id) {
+        // Not in a library that the user has left since.
+        let had = job.dir().filter(|dir| dir.starts_with(&library));
+        let (dir, meeting) = match find_left(known, had, &id) {
             Left::There(dir, meeting) => (dir, meeting),
             // Tried again when the library changes (`spawn_library_watcher`).
             Left::Unreadable => {

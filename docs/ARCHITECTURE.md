@@ -1240,12 +1240,14 @@ A transcription provider that is busy or down for a moment (HTTP 429 or 5xx, a
 connection that broke off) is asked twice more, after the time it names in
 `Retry-After`, since one failed part discards a long recording's other parts.
 A spent quota comes as a 429 too and is not asked again. Running out of time
-means a long part has to be shorter, so it is halved instead; a single line of
-speech is asked again then, three times in all (`Transcriber::transcribe_line`).
+means a long part has to be shorter, so it is halved instead; what can't be
+halved (a short recording, a part halved twice) is asked again then, and so is
+a single line of speech, three times in all (`Transcriber::transcribe_line`).
 Any error left after that stops the remaining requests and hands over to the
-next candidate, "bad request" included: what one provider turns down (a language, an option, a size)
-another may take. For notes, a key, balance, quota, outage, refusal or
-malformed-answer error hands over. OpenRouter can also put an error inside a
+next candidate, "bad request" included: what one provider turns down (a
+language, an option, a size) another may take. The same goes for notes: Claude,
+for one, answers with a 400 when the account's spending limit is reached. A
+refusal and a malformed answer hand over too. OpenRouter can also put an error inside a
 200 answer; it counts as a failure, not as a recording without speech. The
 provider that did the work and the failed attempts are recorded in
 `meeting.json`.
@@ -1262,12 +1264,14 @@ the user renamed the meeting; an empty answer is asked for once more.
 ## Usage and costs
 
 Each finished transcription (one record for all its parts, from the provider
-that finished), every answered notes request, empty or unusable answers
-included, and every answered request for speaker names from the video
-becomes a `UsageRecord` (`offrecord_core::usage`): provider, model,
+that finished), every answered notes request, empty, cut off, refused or
+unusable answers included, and every answered request for speaker names from
+the video becomes a `UsageRecord` (`offrecord_core::usage`): provider, model,
 audio length or token counts, and a cost. Estimates count the recording's
 length, not the overlap between parts (only the speech when it goes line by
-line); parts a failed provider already transcribed are not counted. Costs are estimated from a dated price table
+line); parts a failed provider already transcribed are not counted. A model
+that answers under a dated name costs what the one that was asked for does.
+Costs are estimated from a dated price table
 (`offrecord_core::pricing`); OpenRouter reports the real cost (`usage.cost` in
 every answer, for notes and for each transcription part, overlaps included),
 which is used instead. Records are stored in the meeting's `meeting.json` and

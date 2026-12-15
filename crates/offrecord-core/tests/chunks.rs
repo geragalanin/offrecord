@@ -204,3 +204,46 @@ async fn parts_are_sent_at_the_same_time() {
     let gap = times[1].duration_since(times[0]);
     assert!(gap < ANSWER, "parts sent {gap:?} apart");
 }
+
+#[tokio::test]
+async fn a_short_recording_is_sent_again_after_a_timeout() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        eprintln!("ffmpeg not found; skipping");
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openrouter", "k").unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(504).insert_header("retry-after", "0"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "segments": [{"speaker": "A", "start": 1.0, "end": 3.0, "text": "Hello."}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    std::fs::create_dir_all(&dir).unwrap();
+    speechlike(&ff, &dir.join("a.m4a"), 10);
+    let mut m = Meeting::new("Short call", Source::Imported, Utc::now());
+    m.media = Some(Media {
+        kind: MediaKind::Audio,
+        file: "a.m4a".into(),
+        width: None,
+        height: None,
+    });
+    m.save(&dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.transcription.provider = Some("openrouter".into());
+    cfg.endpoints.insert("openrouter".into(), server.uri());
+    transcribe_meeting(&dir, &cfg, &ff).await.unwrap();
+}

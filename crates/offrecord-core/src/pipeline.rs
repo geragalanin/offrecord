@@ -247,14 +247,11 @@ async fn transcribe_part(
     stop: &AtomicBool,
 ) -> Result<Vec<(UploadPart, SttResult)>, PipelineError> {
     let part = job.encode(range).await?;
-    match stt.transcribe(&part.path, req, stop).await {
+    let can_halve =
+        halvings < MAX_HALVINGS && range.end_ms.saturating_sub(range.start_ms) >= 120_000;
+    match stt.transcribe(&part.path, req, stop, can_halve).await {
         Ok(r) => Ok(vec![(part, r)]),
-        Err(e)
-            if e.is_too_long()
-                && halvings < MAX_HALVINGS
-                && !stop.load(Ordering::Relaxed)
-                && range.end_ms.saturating_sub(range.start_ms) >= 120_000 =>
-        {
+        Err(e) if e.is_too_long() && can_halve && !stop.load(Ordering::Relaxed) => {
             tracing::warn!("the provider turned down a part, halving it: {e}");
             let [a, b] = audio::halve(&job.envelope, range);
             let mut out = Box::pin(transcribe_part(stt, req, job, a, halvings + 1, stop)).await?;

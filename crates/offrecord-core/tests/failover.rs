@@ -393,29 +393,11 @@ async fn a_paid_transcription_counts_when_the_meeting_file_is_unreadable() {
     assert_eq!(m.usage, [record]);
 }
 
-#[tokio::test]
-async fn answers_that_are_not_notes_still_count() {
-    secrets::init_mock();
-    secrets::set_api_key("openai", "k").unwrap();
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "model": "gpt-6.2-sol",
-            "usage": {"prompt_tokens": 1000, "completion_tokens": 30},
-            "choices": [{"finish_reason": "stop", "message": {"content": json!({
-                "summary": "not the notes shape"
-            }).to_string()}}]
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("m");
-    std::fs::create_dir_all(&dir).unwrap();
+/// A meeting with one line of transcript.
+fn transcribed_meeting(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
     Meeting::new("Imported call", Source::Imported, Utc::now())
-        .save(&dir)
+        .save(dir)
         .unwrap();
     offrecord_core::transcript::Transcript {
         schema_version: offrecord_core::transcript::SCHEMA_VERSION,
@@ -431,16 +413,99 @@ async fn answers_that_are_not_notes_still_count() {
             words: vec![],
         }],
     }
-    .save(&dir)
+    .save(dir)
     .unwrap();
+}
 
+#[tokio::test]
+async fn answers_that_are_not_notes_still_count() {
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let cases = [
+        (
+            "stop",
+            json!({"content": "{\"summary\": 1}"}),
+            "expected shape",
+        ),
+        ("stop", json!({"content": "Sorry, no."}), "not JSON"),
+        ("stop", json!({"refusal": "No."}), "declined"),
+        (
+            "length",
+            json!({"content": "{\"title\": \"We sh"}),
+            "cut off",
+        ),
+    ];
+    for (finish_reason, message, error) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "gpt-6.2-sol",
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 30},
+                "choices": [{"finish_reason": finish_reason, "message": message}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("m");
+        transcribed_meeting(&dir);
+        let mut cfg = Config::default();
+        cfg.summary.provider = Some("openai".into());
+        cfg.summary.fallback = false;
+        cfg.endpoints.insert("openai".into(), server.uri());
+        let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
+        let e = notes.unwrap_err().to_string();
+        assert!(e.contains(error), "{e}");
+        assert_eq!(records.len(), 1, "{error}");
+        assert_eq!(records[0].input_tokens, Some(1000));
+        assert!(records[0].cost_usd.unwrap() > 0.0);
+        assert_eq!(Meeting::load(&dir).unwrap().usage.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn notes_go_to_the_next_provider_at_a_spending_limit_and_cost_what_they_cost() {
+    secrets::init_mock();
+    for p in ["openai", "anthropic"] {
+        secrets::set_api_key(p, "k").unwrap();
+    }
+    // Claude's answer when the limit set for the account is reached.
+    let anthropic = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": "You have reached your specified API usage limits."}
+        })))
+        .expect(1)
+        .mount(&anthropic)
+        .await;
+    let openai = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            // The model by its dated name, which has no price of its own.
+            "model": "gpt-6.2-sol-2026-11-03",
+            "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 0},
+            "choices": [{"finish_reason": "stop", "message": {"content": json!({
+                "title": "Release", "overview": "Friday.", "notes_markdown": "-", "action_items": []
+            }).to_string()}}]
+        })))
+        .expect(1)
+        .mount(&openai)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    transcribed_meeting(&dir);
     let mut cfg = Config::default();
-    cfg.summary.provider = Some("openai".into());
-    cfg.summary.fallback = false;
-    cfg.endpoints.insert("openai".into(), server.uri());
+    cfg.endpoints.insert("anthropic".into(), anthropic.uri());
+    cfg.endpoints.insert("openai".into(), openai.uri());
     let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
-    assert!(notes.unwrap_err().to_string().contains("expected shape"));
+    assert_eq!(notes.unwrap().title, "Release");
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].input_tokens, Some(1000));
-    assert_eq!(Meeting::load(&dir).unwrap().usage.len(), 1);
+    assert_eq!(records[0].model, "gpt-6.2-sol-2026-11-03");
+    assert_eq!(records[0].cost_usd, Some(2.0));
+    let summary = Meeting::load(&dir).unwrap().summary.unwrap();
+    assert!(summary.failed[0].error.contains("usage limits"));
 }

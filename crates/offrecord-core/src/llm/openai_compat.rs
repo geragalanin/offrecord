@@ -4,6 +4,8 @@
 
 use serde_json::{Value, json};
 
+use crate::pricing::TokenUsage;
+
 use super::{
     JsonRequest, JsonResponse, LlmError, MAX_RETRIES, error_message, is_retryable, parse_json_text,
     retry_delay,
@@ -105,7 +107,11 @@ impl Client {
         }
     }
 
-    pub async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse, LlmError> {
+    pub async fn complete_json(
+        &self,
+        req: &JsonRequest,
+        spent: &mut TokenUsage,
+    ) -> Result<JsonResponse, LlmError> {
         let (mut status, mut text) = self.send(&self.body(req, true)).await?;
         if status == 400 || status == 422 {
             // Some compatible servers don't support `response_format: json_schema`.
@@ -119,15 +125,26 @@ impl Client {
                 message: error_message(&text),
             });
         }
-        self.parse(&text)
+        self.parse(&text, spent)
     }
 
-    fn parse(&self, text: &str) -> Result<JsonResponse, LlmError> {
+    fn parse(&self, text: &str, spent: &mut TokenUsage) -> Result<JsonResponse, LlmError> {
         let parse_err = |message: String| LlmError::Parse {
             provider: self.provider.clone(),
             message,
         };
         let v: Value = serde_json::from_str(text).map_err(|e| parse_err(e.to_string()))?;
+        let n = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_u64()).unwrap_or(0);
+        let prompt = n("/usage/prompt_tokens");
+        let cached = n("/usage/prompt_tokens_details/cached_tokens").min(prompt);
+        *spent = spent.plus(&TokenUsage {
+            input: prompt - cached,
+            output: n("/usage/completion_tokens"),
+            cache_read: cached,
+            cache_write: 0,
+            // OpenRouter reports what the request actually cost.
+            reported_cost_usd: v.pointer("/usage/cost").and_then(|c| c.as_f64()),
+        });
         let choice = v
             .pointer("/choices/0")
             .ok_or_else(|| parse_err("no choices".into()))?;
@@ -152,22 +169,7 @@ impl Client {
             .and_then(|m| m.as_str())
             .unwrap_or(&self.model)
             .to_string();
-        let n = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_u64()).unwrap_or(0);
-        let prompt = n("/usage/prompt_tokens");
-        let cached = n("/usage/prompt_tokens_details/cached_tokens").min(prompt);
-        let usage = crate::pricing::TokenUsage {
-            input: prompt - cached,
-            output: n("/usage/completion_tokens"),
-            cache_read: cached,
-            cache_write: 0,
-            // OpenRouter reports what the request actually cost.
-            reported_cost_usd: v.pointer("/usage/cost").and_then(|c| c.as_f64()),
-        };
-        Ok(JsonResponse {
-            value,
-            model,
-            usage,
-        })
+        Ok(JsonResponse { value, model })
     }
 }
 
@@ -216,7 +218,8 @@ mod tests {
             Some("k".into()),
             "grok-4.7",
         );
-        let r = c.complete_json(&request()).await.unwrap();
+        let mut spent = TokenUsage::default();
+        let r = c.complete_json(&request(), &mut spent).await.unwrap();
         assert_eq!(r.value["title"], "T");
     }
 
@@ -264,7 +267,8 @@ mod tests {
             None,
             "llama3.3",
         );
-        let r = c.complete_json(&request()).await.unwrap();
+        let mut spent = TokenUsage::default();
+        let r = c.complete_json(&request(), &mut spent).await.unwrap();
         assert_eq!(r.value["title"], "Local");
     }
 }

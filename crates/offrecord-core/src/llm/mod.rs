@@ -10,6 +10,7 @@ mod openai_compat;
 
 use std::time::Duration;
 
+use crate::pricing::TokenUsage;
 use crate::providers::{LlmApi, Resolved};
 
 #[derive(Debug, thiserror::Error)]
@@ -28,16 +29,6 @@ pub enum LlmError {
     Truncated,
     #[error("unexpected response from {provider}: {message}")]
     Parse { provider: String, message: String },
-}
-
-impl LlmError {
-    /// Whether another provider might succeed where this one failed.
-    pub fn should_failover(&self) -> bool {
-        match self {
-            Self::Api { status, .. } => crate::providers::is_failover_status(*status),
-            Self::Http(_) | Self::Refusal(_) | Self::Truncated | Self::Parse { .. } => true,
-        }
-    }
 }
 
 /// One request: a stable system prompt, a large document (the transcript,
@@ -76,7 +67,6 @@ pub struct JsonResponse {
     pub value: serde_json::Value,
     /// The model that actually answered (may differ after a fallback).
     pub model: String,
-    pub usage: crate::pricing::TokenUsage,
 }
 
 pub enum LlmClient {
@@ -111,10 +101,16 @@ impl LlmClient {
         })
     }
 
-    pub async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse, LlmError> {
+    /// Sends the request. What the answer cost is added to `spent` also when
+    /// it can't be used (cut off, refused, not JSON): it is billed all the same.
+    pub async fn complete_json(
+        &self,
+        req: &JsonRequest,
+        spent: &mut TokenUsage,
+    ) -> Result<JsonResponse, LlmError> {
         match self {
-            Self::Anthropic(c) => c.complete_json(req).await,
-            Self::OpenAiCompat(c) => c.complete_json(req).await,
+            Self::Anthropic(c) => c.complete_json(req, spent).await,
+            Self::OpenAiCompat(c) => c.complete_json(req, spent).await,
         }
     }
 }
@@ -127,7 +123,8 @@ pub(crate) fn parse_json_text(text: &str) -> Option<serde_json::Value> {
     }
     let start = t.find('{')?;
     let end = t.rfind('}')?;
-    serde_json::from_str(&t[start..=end]).ok()
+    // `get`: in text that is not JSON the brackets may come the other way round.
+    serde_json::from_str(t.get(start..=end)?).ok()
 }
 
 /// Readable message from a provider error body.
@@ -165,7 +162,9 @@ mod tests {
     fn parses_fenced_json() {
         let v = parse_json_text("Here:\n```json\n{\"a\": 1}\n```").unwrap();
         assert_eq!(v["a"], 1);
-        assert!(parse_json_text("no json").is_none());
+        for text in ["no json", "} and then {", "{", ""] {
+            assert!(parse_json_text(text).is_none(), "{text}");
+        }
     }
 
     #[test]

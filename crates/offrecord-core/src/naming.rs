@@ -142,12 +142,7 @@ impl NamingError {
     /// model that can't see images answers with an error of its own (often
     /// 400), so any answer that is an error hands over.
     pub fn should_failover(&self) -> bool {
-        match self {
-            Self::Llm(LlmError::Api { .. }) => true,
-            Self::Llm(e) => e.should_failover(),
-            Self::Shape(_) | Self::Secrets(_) => true,
-            _ => false,
-        }
+        matches!(self, Self::Llm(_) | Self::Shape(_) | Self::Secrets(_))
     }
 }
 
@@ -1172,15 +1167,19 @@ async fn read_frames(
 ) -> Result<(Vec<Sighting>, String), NamingError> {
     let key = secrets::get_api_key(resolved.provider.id)
         .map_err(|e| NamingError::Secrets(e.to_string()))?;
-    let resp = LlmClient::new(resolved, key)?.complete_json(req).await?;
-    if resp.usage != TokenUsage::default() {
+    let mut spent = TokenUsage::default();
+    let answer = LlmClient::new(resolved, key)?
+        .complete_json(req, &mut spent)
+        .await;
+    if spent != TokenUsage::default() {
         usage.push(naming_usage(
             resolved.provider.id,
             &resolved.model,
             meeting,
-            &resp.usage,
+            &spent,
         ));
     }
+    let resp = answer?;
     Ok((answers(resp.value, req.images.len())?, resp.model))
 }
 

@@ -10,7 +10,7 @@ use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::finalize::finalize_session;
 use offrecord_core::meeting::{MediaKind, Meeting, Source, StageStatus};
 use offrecord_core::protocol::{ClientMessage, RecordingMode, StartInfo};
-use offrecord_core::staging::{SessionState, SessionWriter, StagedSession};
+use offrecord_core::staging::{AlreadySaved, SessionState, SessionWriter, StagedSession};
 
 const ID: &str = "01jf3k9w2x7c4v5b6n8m0q1r2s";
 
@@ -177,6 +177,14 @@ fn run_case(mp4: bool) {
     let dir = finalize_session(&ff, &session, &library).unwrap();
 
     assert!(!staging.join(ID).exists(), "staging dir is removed");
+    // A recorder that reconnects now is told it was saved, and the session
+    // isn't started again empty.
+    let again = SessionWriter::open(&staging, ID).err().unwrap();
+    assert_eq!(
+        AlreadySaved::from_io(&again),
+        Some(AlreadySaved { completed: true })
+    );
+    assert!(!staging.join(ID).exists());
     let name = dir.file_name().unwrap().to_string_lossy().to_string();
     assert!(name.ends_with("Design review"), "{name}");
 

@@ -52,6 +52,7 @@ export type ErrorCode =
   | "sequence_gap"
   | "not_started"
   | "already_completed"
+  | "already_saved"
   | "io"
   | "low_disk_space";
 

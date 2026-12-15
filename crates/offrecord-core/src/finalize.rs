@@ -15,7 +15,9 @@ use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::library::{incoming_dir, meeting_folder_path};
 use crate::meeting::{Media, MediaKind, Meeting, RecordingInfo, Source, Stage, Tracks};
 use crate::protocol::RecordingMode;
-use crate::staging::{FINALIZE_ERROR_FILE, HINTS_FILE, SessionState, StagedSession, TIMELINE_FILE};
+use crate::staging::{
+    FINALIZE_ERROR_FILE, HINTS_FILE, SessionState, StagedSession, TIMELINE_FILE, mark_finalized,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FinalizeError {
@@ -126,6 +128,13 @@ pub fn finalize_session(
     let result = build(ff, session, library, &work);
     match &result {
         Ok(_) => {
+            if let Some(root) = session.dir.parent() {
+                // Not the state: the CLI also finalizes failed sessions.
+                let completed = session.progress.completed;
+                if let Err(e) = mark_finalized(root, &session.id, completed) {
+                    tracing::warn!(session = %session.id, "cannot mark the session saved: {e}");
+                }
+            }
             fs::remove_dir_all(&session.dir)?;
         }
         Err(e) => {

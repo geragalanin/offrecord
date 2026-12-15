@@ -42,6 +42,7 @@ export class NativeLink {
   private port: PortLike | null = null;
   private ready = false;
   private closed = false;
+  private saved = false;
   private nextSeq = 1;
   private queue: Queued[] = [];
   private queuedBytes = 0;
@@ -87,6 +88,8 @@ export class NativeLink {
 
   /** Assigns the next `seq` and queues the message for delivery. */
   send(message: Unsequenced): void {
+    // The app already saved the recording: nothing more can be added.
+    if (this.saved) return;
     const full = { ...message, seq: this.nextSeq++ } as SequencedMessage;
     const bytes = full.type === "chunk" ? full.data.length : 256;
     this.queue.push({ message: full, bytes });
@@ -131,10 +134,23 @@ export class NativeLink {
         this.dropThrough(msg.seq);
         break;
       case "error":
-        if (msg.fatal) {
+        if (msg.code === "already_saved") {
+          // A reconnect after the app moved the recording into the library.
+          // Everything it can hold was saved; when not fatal, that includes
+          // the stop, so nothing is lost.
+          this.saved = true;
+          this.closed = true;
+          port.disconnect();
+          this.port = null;
+          this.dropThrough(Number.POSITIVE_INFINITY);
+          if (msg.fatal) this.opts.onFatal(msg.message);
+        } else if (msg.fatal) {
           this.opts.onFatal(msg.message);
-        } else if (msg.code === "sequence_gap" || msg.code === "no_session") {
+        } else if (!this.ready || msg.code === "sequence_gap" || msg.code === "no_session") {
           // Re-sync: a fresh hello makes the host report its next_seq again.
+          // Before `ready` the error answers the hello: the host couldn't
+          // open the session yet (the app may be finalizing it), and this
+          // connection would never become ready.
           port.disconnect();
           this.port = null;
           this.scheduleReconnect(msg.message);

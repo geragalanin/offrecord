@@ -35,6 +35,9 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
   index.db                     SQLite index (WAL, FTS5) — rebuildable cache
   staging/<id>/                recordings in progress, written by offrecord-host (Chrome)
                                or the app's call recorder (desktop calls)
+  staging/.finalized/<id>      sessions moved into the library in the last day
+                               ("completed" or "interrupted"), so a reconnect
+                               doesn't start them again empty
   bin/                         stable copies of offrecord-host and offrecord-mcp
   Offrecord.mcpb               the Claude extension, written when Connect opens it
   mcp-clients/                 which AI apps started offrecord-mcp, and when
@@ -262,6 +265,15 @@ microphone is recorded the whole time and the popup says so.
    the session lock. An unfinished session that stays silent for 30 s counts
    as interrupted and is finalized with what was saved
    (`recording.interrupted`); the extension can reconnect within that time.
+   A `hello` for a session the app already moved into the library gets
+   `already_saved` instead of a new, empty session: the app leaves a mark in
+   `staging/.finalized/` before it removes the folder, since the folder alone
+   can't tell a finalized session from a new one. Not fatal when the session
+   ended with a stop (its ack was lost on the way), so the extension finishes
+   as saved; fatal when it was saved as interrupted, since later data has
+   nowhere to go. Any other non-fatal error that answers a `hello` makes the
+   extension try again with backoff, most often because the app is
+   finalizing that session and holds its lock.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins

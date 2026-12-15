@@ -155,4 +155,9 @@ export type PageMessage =
   /** From the background, which tells the popup too. */
   | { type: "state"; state: RecorderState }
   /** From the popup over the page. An answer means the page shows the recording itself. */
-  | { type: "popup-opened" };
+  | { type: "popup-opened" }
+  /**
+   * From the background. The page answers with what it knows about the call
+   * (`CallState`); no answer means that the tab has left it.
+   */
+  | { type: "still-there" };

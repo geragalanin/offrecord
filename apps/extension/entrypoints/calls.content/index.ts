@@ -135,6 +135,8 @@ export default defineContentScript({
         // They found the icon, and the popup shows the last error too.
         card = null;
         render();
+      } else if (msg?.type === "still-there") {
+        sendResponse(call);
       } else if (msg?.type === "state") {
         const before = recorder;
         recorder = msg.state;

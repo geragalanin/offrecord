@@ -22,17 +22,35 @@ const HOST = import.meta.env.MODE === "development" ? HOST_NAME_DEV : HOST_NAME;
 const STATE_KEY = "recorder";
 const OPTIONS_KEY = "options";
 const CALL_PREFIX = "call:";
+const PAGE_KEY = "call-page";
 const MIN_FREE_BYTES = 1024 * 1024 * 1024;
+/** How often a call page that may be going away is asked for an answer. */
+const PAGE_CHECK_MS = 1000;
+
+/** The call page that the recording follows; none when another tab is recorded. */
+interface CallPage {
+  /** It has shown the call, so leaving that ends the recording. */
+  sawInCall: boolean;
+}
 
 export default defineBackground(() => {
   const manifest = browser.runtime.getManifest();
   const client = `offrecord-extension/${manifest.version_name ?? manifest.version}`;
-  // Tracks whether the recorded tab was seen inside a call, so leaving the
-  // call can stop the recording.
-  let sawInCall = false;
   // A start takes a second or two. Another click or key press in that time
   // must not begin a second one, whose failure would end the first.
   let starting = false;
+  let checkingPage = false;
+
+  // In the session storage, not in memory: Chrome may restart the worker in
+  // the middle of a call, and the page reports only changes.
+  async function callPage(): Promise<CallPage | null> {
+    const stored = await browser.storage.session.get(PAGE_KEY);
+    return (stored[PAGE_KEY] as CallPage | null | undefined) ?? null;
+  }
+
+  async function setCallPage(page: CallPage | null): Promise<void> {
+    await browser.storage.session.set({ [PAGE_KEY]: page });
+  }
 
   async function getState(): Promise<RecorderState> {
     const stored = await browser.storage.session.get(STATE_KEY);
@@ -230,7 +248,7 @@ export default defineBackground(() => {
         ...last,
         mode: defaultMode(host, meeting.platform, last.mode),
       };
-      sawInCall = reported?.inCall ?? false;
+      await setCallPage(reported ? { sawInCall: reported.inCall } : null);
       await browser.storage.local.set({ [OPTIONS_KEY]: options });
 
       await ensureOffscreen();
@@ -317,8 +335,50 @@ export default defineBackground(() => {
     const state = await getState();
     if (state.tabId !== tabId || state.status !== "recording") return;
     await toOffscreen({ target: "offscreen", type: "mute", muted: call.muted }).catch(() => {});
-    if (call.inCall) sawInCall = true;
-    else if (sawInCall) await stop("call-ended");
+    const sawInCall = (await callPage())?.sawInCall ?? false;
+    if (!call.inCall && sawInCall) await stop("call-ended");
+    else await setCallPage({ sawInCall: sawInCall || call.inCall });
+  }
+
+  function askPage(tabId: number): Promise<CallState | undefined> {
+    const message: PageMessage = { type: "still-there" };
+    return browser.tabs.sendMessage(tabId, message).catch(() => undefined);
+  }
+
+  /**
+   * Ends the recording when its tab has left the call page. Chrome captures
+   * whatever opens there next, and with the page the mute button is gone.
+   */
+  async function checkPage(tabId: number): Promise<void> {
+    if (checkingPage) return;
+    checkingPage = true;
+    try {
+      const { sessionId } = await getState();
+      let missed = false;
+      for (;;) {
+        const state = await getState();
+        const recorded = state.tabId === tabId && state.status === "recording";
+        if (!recorded || state.sessionId !== sessionId || !(await callPage())) return;
+        const call = await askPage(tabId);
+        if (call) {
+          // Reloaded: the new page may have told the mute state before the
+          // microphone was silenced here.
+          if (missed) await followCall(tabId, call);
+          missed = false;
+          // It answers until the next page replaces it.
+          const tab = await browser.tabs.get(tabId).catch(() => null);
+          if (tab?.status !== "loading") return;
+        } else if (missed) {
+          return await stop("call-ended");
+        } else {
+          missed = true;
+          await toOffscreen({ target: "offscreen", type: "mute", muted: null }).catch(() => {});
+        }
+        await new Promise((resolve) => setTimeout(resolve, PAGE_CHECK_MS));
+      }
+    } finally {
+      checkingPage = false;
+    }
   }
 
   browser.runtime.onMessage.addListener((raw, sender, sendResponse) => {
@@ -408,6 +468,8 @@ export default defineBackground(() => {
     // click on the icon, which a message would ask for, gives access anyway.
     if (tab?.id !== undefined) await start(tab.id);
   });
+
+  browser.tabs.onUpdated.addListener((tabId) => void checkPage(tabId));
 
   browser.tabs.onRemoved.addListener(async (tabId) => {
     await browser.storage.session.remove(`${CALL_PREFIX}${tabId}`);

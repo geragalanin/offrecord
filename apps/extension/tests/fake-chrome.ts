@@ -195,6 +195,7 @@ export class FakeChrome {
             this.contexts.filter((c) => c.kind === "page" && c.tabId === id),
           ),
         onRemoved: event(),
+        onUpdated: event(),
       },
       commands: {
         getAll: async () => [{ name: "toggle-recording", shortcut: "⌥⇧R" }],

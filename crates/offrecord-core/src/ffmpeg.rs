@@ -327,7 +327,8 @@ impl Ffmpeg {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    /// Reads duration and the first video/audio stream of a media file.
+    /// Reads duration and the first video/audio stream of a media file. The
+    /// length is measured when the file doesn't tell it.
     pub fn probe(&self, file: &Path) -> Result<ProbeInfo> {
         let out = self.capture(
             &self.ffprobe,
@@ -341,7 +342,48 @@ impl Ffmpeg {
                 file.as_os_str(),
             ],
         )?;
-        parse_probe(&out)
+        let (mut info, guessed) = parse_probe(&out)?;
+        if (guessed || info.duration_ms.is_none())
+            && let Some(ms) = self.measure(file, &info)
+        {
+            info.duration_ms = Some(ms);
+            if let Some(audio) = info
+                .audio
+                .as_mut()
+                .filter(|a| guessed && a.duration_ms.is_some())
+            {
+                audio.duration_ms = Some(ms);
+            }
+        }
+        Ok(info)
+    }
+
+    /// When the last packet of the sound (or the picture) ends. Reads the
+    /// whole file but decodes nothing: well under a second for an hour of MP3.
+    fn measure(&self, file: &Path, info: &ProbeInfo) -> Option<u64> {
+        let stream = match info {
+            ProbeInfo { audio: Some(_), .. } => "a:0",
+            ProbeInfo { video: Some(_), .. } => "v:0",
+            _ => return None,
+        };
+        let out = self
+            .capture(
+                &self.ffprobe,
+                [
+                    OsStr::new("-v"),
+                    OsStr::new("error"),
+                    OsStr::new("-select_streams"),
+                    OsStr::new(stream),
+                    OsStr::new("-show_entries"),
+                    OsStr::new("packet=pts_time,duration_time"),
+                    OsStr::new("-of"),
+                    OsStr::new("csv=p=0"),
+                    file.as_os_str(),
+                ],
+            )
+            .inspect_err(|e| tracing::warn!(file = %file.display(), "length unknown: {e}"))
+            .ok()?;
+        last_packet_end(&out)
     }
 }
 
@@ -416,8 +458,15 @@ impl RawStream {
     }
 }
 
+/// Formats that are only a row of packets. When no header tells the length,
+/// ffprobe guesses it from the size and the bitrate of the beginning without
+/// saying so, and for speech, loud in one place and quiet in another, that can
+/// be off by half.
+const WITHOUT_LENGTH: &[&str] = &["mp3", "aac", "amr"];
+
 #[derive(Deserialize)]
 struct RawFormat {
+    format_name: Option<String>,
     duration: Option<String>,
     start_time: Option<String>,
 }
@@ -427,10 +476,26 @@ fn secs_to_ms(s: &str) -> Option<u64> {
     (v.is_finite() && v >= 0.0).then(|| (v * 1000.0).round() as u64)
 }
 
-fn parse_probe(json: &str) -> Result<ProbeInfo> {
+/// The end of the last packet in lines of `start,length`, either of which may
+/// be missing (`N/A`).
+fn last_packet_end(packets: &str) -> Option<u64> {
+    packets
+        .lines()
+        .filter_map(|line| {
+            let mut times = line.split(',').map(secs_to_ms);
+            Some(times.next()?? + times.next().flatten().unwrap_or(0))
+        })
+        .max()
+}
+
+/// What ffprobe says, and whether its length is a guess.
+fn parse_probe(json: &str) -> Result<(ProbeInfo, bool)> {
     let raw: RawProbe =
         serde_json::from_str(json).map_err(|e| FfmpegError::Parse(e.to_string()))?;
     let format = raw.format.as_ref();
+    let guessed = format
+        .and_then(|f| f.format_name.as_deref())
+        .is_some_and(|name| WITHOUT_LENGTH.contains(&name));
     let mut info = ProbeInfo {
         duration_ms: format
             .and_then(|f| f.duration.as_deref())
@@ -470,7 +535,7 @@ fn parse_probe(json: &str) -> Result<ProbeInfo> {
             _ => {}
         }
     }
-    Ok(info)
+    Ok((info, guessed))
 }
 
 #[cfg(test)]
@@ -526,7 +591,8 @@ mod tests {
             {"codec_type":"audio","codec_name":"aac","channels":2,"duration":"61.5","bit_rate":"96000",
              "profile":"LC","sample_rate":"48000","nb_frames":"2700"}],
             "format":{"duration":"61.523","start_time":"0.021"}}"#;
-        let p = parse_probe(json).unwrap();
+        let (p, guessed) = parse_probe(json).unwrap();
+        assert!(!guessed);
         assert_eq!(p.duration_ms, Some(61_523));
         assert_eq!(p.start_ms, 21);
         assert_eq!(p.video.unwrap().width, 1280);
@@ -544,8 +610,57 @@ mod tests {
             {"codec_type":"video","codec_name":"mjpeg","width":600,"height":600,
              "disposition":{"default":0,"attached_pic":1}}],
             "format":{"duration":"10.0"}}"#;
-        let p = parse_probe(json).unwrap();
+        let (p, _) = parse_probe(json).unwrap();
         assert!(p.video.is_none());
         assert_eq!(p.audio.unwrap().codec, "mp3");
+    }
+
+    #[test]
+    fn the_last_packet_tells_the_length() {
+        assert_eq!(
+            last_packet_end("0.000000,0.026122\n0.026122,0.026122\n"),
+            Some(52)
+        );
+        // Pictures come out of order, and some files leave things out.
+        assert_eq!(
+            last_packet_end("0.0,0.04\n0.12,0.04\n0.08,N/A\nN/A,0.04\n"),
+            Some(160)
+        );
+        assert_eq!(last_packet_end(""), None);
+    }
+
+    #[test]
+    fn the_length_is_measured_where_ffprobe_only_guesses() {
+        let Ok(ff) = Ffmpeg::locate() else {
+            eprintln!("ffmpeg not found; skipping");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        // 20 s of noise, which takes many bytes, then 40 s of a faint tone.
+        let cases: [(&str, &str, &[&str]); 3] = [
+            ("a.mp3", "libmp3lame", &["-q:a", "4", "-write_xing", "0"]),
+            ("a.aac", "aac", &[]),
+            ("a.webm", "libopus", &["-live", "1"]),
+        ];
+        for (name, codec, options) in cases {
+            if !ff.has_encoder(codec) {
+                continue;
+            }
+            let file = tmp.path().join(name);
+            let mut args: Vec<&str> = vec!["-f", "lavfi", "-i"];
+            args.push("anoisesrc=d=20:a=0.5:r=44100");
+            args.extend(["-f", "lavfi", "-i", "sine=f=200:d=40:r=44100"]);
+            args.extend([
+                "-filter_complex",
+                "[1]volume=0.02[b];[0][b]concat=n=2:v=0:a=1",
+            ]);
+            args.extend(["-c:a", codec]);
+            args.extend(options);
+            let file_arg = file.display().to_string();
+            args.push(&file_arg);
+            ff.run(&args).unwrap();
+            let ms = ff.probe(&file).unwrap().duration_ms.unwrap();
+            assert!(ms.abs_diff(60_000) < 200, "{name}: {ms} ms");
+        }
     }
 }

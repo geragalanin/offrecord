@@ -450,7 +450,8 @@ mod tests {
             "-c:v", h264, "-pix_fmt", "yuv420p", "-c:a", "aac", "-live", "1",
         ];
         assert!(make(&ff, &args, &src));
-        assert_eq!(ff.probe(&src).unwrap().duration_ms, None);
+        let told = ["-show_entries", "format=duration"];
+        assert_eq!(ask(&ff, &src, &told), ["N/A"]);
         let dir = import_file(&ff, &tmp.path().join("lib"), &src, ImportMode::Copy, None).unwrap();
         let m = Meeting::load(&dir).unwrap();
         let ms = m.duration_ms.unwrap();

@@ -176,6 +176,11 @@ Rules:
     with crackles although Chrome does not. The import re-encodes that audio
     (Opus, 128 kbit/s) with even timestamps, keeps real pauses as silence so
     it stays in sync, and copies the video untouched.
+- A file's length is measured from its packets where the file doesn't tell it
+  (`Ffmpeg::probe`): MP3, raw AAC and AMR, for which ffprobe guesses from the
+  bitrate of the beginning without saying so (it was 6 minutes for an MP3 of
+  10), and recordings whose writer never came back to fill it in. What is sent
+  for transcription is cut by the length, so a wrong one loses the end.
 - An import is dated by when its file was last written to, minus its length.
   Recorders (OBS, Zoom, a voice recorder) create the file when the call starts
   and write to it until it ends, so that is when the call started. A file that

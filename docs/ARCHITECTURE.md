@@ -1550,6 +1550,13 @@ the last start, because nothing tells that Offrecord was removed there.
 - Icons: Lucide. Components: the app's own (`src/components/ui.tsx`), on Radix
   primitives and Tailwind; third-party UI code must be MIT (see
   [CONTRIBUTING.md](../CONTRIBUTING.md)).
+- A class passed to one of these components wins over its default:
+  `<Input className="h-7">` is 28px high. They join classes with
+  `tailwind-merge`; without it both classes stay and the order of Tailwind's
+  stylesheet picks one (`h-8` over `h-7`, `w-full` over `w-44`). Defaults in a
+  lower CSS layer would work too, but only for the classes moved there, away
+  from the component and out of reach of unit tests. A field and a select in
+  one row take the same height class.
 - Focus. Buttons and other controls get a 2px ring with a gap, from the
   keyboard only. Text fields, which are focused by a click too, get a lighter
   sign instead: the 1px border darkens and a flat 3px ring at 10% of the text

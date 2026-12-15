@@ -1,4 +1,5 @@
 import type { CallParticipants, CallState, PlatformId } from "../messages";
+import type { Box } from "../place";
 import { hostMatches } from "./common";
 import * as meet from "./meet";
 import * as teams from "./teams";
@@ -13,6 +14,8 @@ export interface CallPlatform {
   hosts: readonly string[];
   readState(doc?: Document, loc?: Location): CallState;
   readParticipants(doc?: Document): CallParticipants;
+  /** Where the page's buttons are, so the pill doesn't cover one. */
+  readControls?(doc?: Document): Box[];
 }
 
 export const PLATFORMS: readonly CallPlatform[] = [
@@ -23,6 +26,7 @@ export const PLATFORMS: readonly CallPlatform[] = [
     hosts: meet.MEET_HOSTS,
     readState: meet.readState,
     readParticipants: meet.readParticipants,
+    readControls: meet.readControls,
   },
   {
     id: "microsoft-teams",

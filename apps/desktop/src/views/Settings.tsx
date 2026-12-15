@@ -837,8 +837,8 @@ export function ExtensionGuide({ info }: { info: AppInfo }) {
       </Step>
       <Step n={5} title="Record a call">
         In a Google Meet or Microsoft Teams call in Chrome, click the Offrecord icon and press Start
-        recording, or press ⌥⇧R to start at once. After the first click, the Record button on the
-        call page works too. Any other tab can be recorded from the icon.
+        recording, or press ⌥⇧R to start at once. After that, the Record button on the call page
+        starts recordings too. Any other tab can be recorded with the icon or the shortcut.
       </Step>
     </ol>
   );

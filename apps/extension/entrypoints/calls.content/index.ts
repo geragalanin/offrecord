@@ -1,21 +1,22 @@
 import "./style.css";
 import { h } from "@/lib/dom";
-import { formatDuration, LANGUAGES } from "@/lib/media";
-import {
-  type BackgroundRequest,
-  type CallState,
-  DEFAULT_OPTIONS,
-  defaultMode,
-  type HostStatus,
-  type RecorderState,
-  type RecordOptions,
-  type StartResult,
-  type StateReply,
+import { formatDuration } from "@/lib/media";
+import type {
+  BackgroundRequest,
+  CallState,
+  PageMessage,
+  RecorderState,
+  StartResult,
+  StateReply,
 } from "@/lib/messages";
 import { ParticipantHints } from "@/lib/participants";
+import { placePill } from "@/lib/place";
 import { CALL_PAGE_MATCHES, platformForUrl } from "@/lib/platforms";
+import { type Card, cardView, pillFor, pillView } from "./view";
 
 const POLL_MS = 1000;
+/** How long the pill says "Saved". */
+const SAVED_MS = 4000;
 
 function send<T>(msg: BackgroundRequest): Promise<T> {
   return browser.runtime.sendMessage(msg) as Promise<T>;
@@ -32,18 +33,10 @@ export default defineContentScript({
     const initial = await send<StateReply>({ type: "get-state" });
     let recorder: RecorderState = initial?.state ?? { status: "idle" };
     const ownTabId = initial?.tabId;
-    let myTabRecording = false;
-    let options: RecordOptions = DEFAULT_OPTIONS;
-    /** The user picked video or audio on this page; the app's default no longer applies. */
-    let modeChosen = false;
-    let defaultAsked = false;
-    let popoverOpen = false;
-    let notice: string | null = null;
-    let busy = false;
+    let card: Card | null = null;
+    let savedUntil = 0;
+    let asking = false;
     const participantHints = new ParticipantHints();
-
-    const stored = await browser.storage.local.get("options");
-    options = { ...DEFAULT_OPTIONS, ...(stored.options as Partial<RecordOptions> | undefined) };
 
     const ui = await createShadowRootUi(ctx, {
       name: "offrecord-recorder",
@@ -59,188 +52,128 @@ export default defineContentScript({
     ui.mount();
     const root = ui.mounted as HTMLDivElement;
 
-    /** Preselects the app's choice for this service (Settings → Calls). */
-    async function loadDefaultMode(): Promise<void> {
-      const host = await send<HostStatus>({ type: "host-status" }).catch(() => null);
-      if (modeChosen || !host) return;
-      const mode = defaultMode(host, platform.id, options.mode);
-      if (mode !== options.mode) {
-        options = { ...options, mode };
-        render();
-      }
-    }
-
-    async function startRecording(): Promise<void> {
-      busy = true;
-      notice = null;
+    /**
+     * Starts at once if Chrome lets it: the user has clicked the extension's
+     * icon in this tab before. If not, says how to start from there. Opening
+     * the popup for them would not help, Chrome counts only their own click.
+     */
+    async function record(): Promise<void> {
+      if (asking) return;
+      const hintShown = card?.kind === "hint";
+      card = null;
       render();
-      await browser.storage.local.set({ options });
-      const result = await send<StartResult>({ type: "start", options });
-      busy = false;
-      if (result.ok) {
-        popoverOpen = false;
-      } else {
-        notice =
-          result.code === "needs-invocation"
-            ? `${result.message} Click it, then press Start (or press ⌥⇧R to start at once).`
-            : result.message;
-      }
-      render();
-    }
-
-    function renderPopover(): HTMLElement {
-      const segment = (mode: RecordOptions["mode"], label: string) =>
-        h(
-          "button",
-          {
-            class: `segment${options.mode === mode ? " active" : ""}`,
-            type: "button",
-            onclick: () => {
-              options = { ...options, mode };
-              modeChosen = true;
-              render();
-            },
-          },
-          label,
-        );
-      const language = h(
-        "select",
-        {
-          class: "select",
-          "aria-label": "Transcription language",
-          onchange: (e) => {
-            const v = (e.target as HTMLSelectElement).value;
-            options = { ...options, language: v === "auto" ? null : v };
-          },
-        },
-        ...LANGUAGES.map(([code, label]) =>
-          h("option", { value: code, selected: (options.language ?? "auto") === code }, label),
-        ),
-      );
-      const mic = h("input", {
-        type: "checkbox",
-        checked: options.mic,
-        onchange: (e) => {
-          options = { ...options, mic: (e.target as HTMLInputElement).checked };
-        },
+      if (hintShown) return;
+      asking = true;
+      const result = await send<StartResult>({ type: "start" }).finally(() => {
+        asking = false;
       });
-      return h(
-        "div",
-        { class: "popover", role: "dialog", "aria-label": "Record this call" },
-        h("div", { class: "popover-title" }, "Record this call"),
-        h(
-          "div",
-          { class: "segments" },
-          segment("video", "Video + audio"),
-          segment("audio", "Audio only"),
-        ),
-        h("label", { class: "check" }, mic, "Include my microphone"),
-        h("div", { class: "hint" }, `Recorded only while you're unmuted in ${platform.short}.`),
-        h("label", { class: "field" }, h("span", {}, "Language"), language),
-        notice ? h("div", { class: "notice" }, notice) : null,
-        h(
-          "button",
-          {
-            class: "primary",
-            type: "button",
-            disabled: busy,
-            onclick: () => void startRecording(),
-          },
-          busy ? "Starting…" : "Start recording",
-        ),
-        h("div", { class: "footer" }, "Saved to your Offrecord library on this computer."),
-      );
+      // Any other error comes with the state, unless the popup shows it.
+      if (!result.ok && result.code === "needs-invocation") {
+        card = { kind: "hint", hint: result.hint };
+      } else if (!result.ok && result.code === "busy") {
+        card = { kind: "error", text: result.message };
+      }
+      render();
     }
+
+    function closeCard(): void {
+      if (card?.kind === "error") void send({ type: "error-seen" });
+      card = null;
+      render();
+    }
+
+    // What is on the page, rebuilt only when it changes: a button built anew
+    // every second loses the focus, and the dot starts its pulse over.
+    let shownPill = "null";
+    let shownCard = "null";
+    let pillEl: HTMLElement | undefined;
+    let cardEl: HTMLElement | undefined;
+    let clock: HTMLElement | undefined;
 
     function render(): void {
-      myTabRecording = recorder.status !== "idle" && recorder.tabId === ownTabId;
-      const otherTab = recorder.status !== "idle" && !myTabRecording;
-      const visible = (call.inCall || myTabRecording) && !otherTab;
-      root.replaceChildren();
-      root.hidden = !visible;
-      if (!visible) return;
-
-      if (myTabRecording && recorder.status === "recording") {
-        const elapsed = formatDuration(Date.now() - (recorder.startedAt ?? Date.now()));
-        root.append(
-          h(
-            "div",
-            { class: "pill recording", role: "status" },
-            h("span", { class: "dot live" }),
-            h("span", { class: "timer" }, elapsed),
-            call.muted !== false && recorder.micCaptured
-              ? h(
-                  "span",
-                  { class: "muted-tag", title: "Your microphone is not recorded" },
-                  "mic off",
-                )
-              : null,
-            h(
-              "button",
-              {
-                class: "stop",
-                type: "button",
-                onclick: () => void send({ type: "stop", reason: "user" }),
-              },
-              "Stop",
-            ),
-          ),
-        );
-        return;
+      const pill = pillFor(call, recorder, ownTabId, Date.now() < savedUntil);
+      // The hint belongs to the Record button: the call may be over by now.
+      if (pill?.kind !== "record" && card?.kind === "hint") card = null;
+      if (JSON.stringify(pill) !== shownPill) {
+        shownPill = JSON.stringify(pill);
+        pillEl?.remove();
+        const view =
+          pill &&
+          pillView(pill, {
+            record: () => void record(),
+            stop: () => void send({ type: "stop", reason: "user" }),
+          });
+        pillEl = view?.el;
+        clock = view?.clock;
+        if (pillEl) root.append(pillEl);
       }
-      if (myTabRecording) {
-        root.append(
-          h(
-            "div",
-            { class: "pill" },
-            h("span", { class: "dot" }),
-            recorder.status === "stopping" ? "Saving…" : "Starting…",
-          ),
-        );
-        return;
+      if (JSON.stringify(card) !== shownCard) {
+        shownCard = JSON.stringify(card);
+        cardEl?.remove();
+        cardEl = card ? cardView(card, closeCard) : undefined;
+        if (cardEl) root.prepend(cardEl);
       }
-      if (popoverOpen) root.append(renderPopover());
-      root.append(
-        h(
-          "button",
-          {
-            class: "pill",
-            type: "button",
-            "aria-expanded": popoverOpen ? "true" : "false",
-            onclick: () => {
-              popoverOpen = !popoverOpen;
-              notice = recorder.error ?? null;
-              // Settings may have changed since the page loaded.
-              if (popoverOpen) void loadDefaultMode();
-              render();
-            },
-          },
-          h("span", { class: "dot" }),
-          "Record",
-        ),
-      );
+      if (pill?.kind === "record") pillEl?.setAttribute("aria-expanded", String(card !== null));
+      if (clock && pill?.kind === "recording") {
+        clock.textContent = formatDuration(Date.now() - pill.startedAt);
+      }
+      root.hidden = !pill && !card;
+      place();
     }
 
-    browser.runtime.onMessage.addListener((msg) => {
-      if (msg?.type === "state") {
-        recorder = msg.state as RecorderState;
+    function place(): void {
+      // Without a reader for the page's buttons, style.css says where the pill goes.
+      if (!platform.readControls || root.hidden) return;
+      const { left, bottom } = placePill(platform.readControls(), innerWidth, innerHeight);
+      root.style.left = `${left}px`;
+      root.style.bottom = `${bottom}px`;
+    }
+
+    browser.runtime.onMessage.addListener((msg: PageMessage, _sender, sendResponse) => {
+      if (msg?.type === "popup-opened") {
+        sendResponse(true);
+        // They found the icon, and the popup shows the last error too.
+        card = null;
+        render();
+      } else if (msg?.type === "state") {
+        const before = recorder;
+        recorder = msg.state;
+        if (recorder.status !== "idle") card = null;
+        else if (recorder.tabId === ownTabId) {
+          if (recorder.error) card = { kind: "error", text: recorder.error };
+          // Seen in the popup, over another tab.
+          else if (before.error && card?.kind === "error") card = null;
+          else if (before.status !== "idle") savedUntil = Date.now() + SAVED_MS;
+        }
         render();
       }
     });
 
+    // The hint goes away with Escape or a click elsewhere. An error waits to be
+    // closed: it may say that a recording was cut short.
+    const closeHint = (e: Event) => {
+      if (card?.kind === "hint" && !e.composedPath().includes(ui.shadowHost)) closeCard();
+    };
+    ctx.addEventListener(document, "pointerdown", closeHint, { capture: true });
+    ctx.addEventListener(
+      document,
+      "keydown",
+      (e) => {
+        if (e.key === "Escape" && card?.kind === "hint") closeCard();
+      },
+      { capture: true },
+    );
+    ctx.addEventListener(window, "resize", place);
+
     let lastCall = "";
     const tick = () => {
       call = platform.readState();
-      if (call.inCall && !defaultAsked) {
-        defaultAsked = true;
-        void loadDefaultMode();
-      }
       const serialized = JSON.stringify(call);
       if (serialized !== lastCall) {
         lastCall = serialized;
         void send({ type: "call-state", state: call });
       }
-      if (myTabRecording) {
+      if (recorder.tabId === ownTabId) {
         const event = participantHints.next(recorder, call, Date.now(), () =>
           platform.readParticipants(),
         );

@@ -1,9 +1,11 @@
 import "./style.css";
 import { h } from "@/lib/dom";
+import { toggleShortcut } from "@/lib/shortcut";
 
 const app = document.getElementById("app") as HTMLElement;
 let micState: PermissionState | "unknown" = "unknown";
 let micError: string | null = null;
+let shortcut: string | null = null;
 
 async function allowMicrophone(): Promise<void> {
   micError = null;
@@ -63,7 +65,7 @@ function render(): void {
         h(
           "p",
           {},
-          "Click the puzzle icon in Chrome's toolbar and pin Offrecord. Chrome asks for one click on it before recording a tab.",
+          `Click the puzzle icon in Chrome's toolbar and pin Offrecord. Chrome lets it record a tab only after you click its icon there${shortcut ? ` or press ${shortcut}` : ""}.`,
         ),
       ),
       h(
@@ -86,6 +88,7 @@ async function init(): Promise<void> {
   } catch {
     micState = "unknown";
   }
+  shortcut = await toggleShortcut();
   render();
 }
 

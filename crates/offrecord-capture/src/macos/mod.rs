@@ -141,13 +141,17 @@ impl CallCapture {
                     None
                 }
             });
+            // Without one the call is recorded all the same (the app says so).
+            // `maintain` keeps trying: a headset that is connecting refuses to
+            // open for a moment.
             match from_app.or_else(|| hal::default_input_device().map(open)) {
                 Some(Ok(m)) => Some(m),
-                Some(Err(e)) => return Err(e),
-                // Record the call without it (the app says so); `maintain`
-                // starts the microphone once one shows up.
+                Some(Err(e)) => {
+                    tracing::warn!("no microphone for now: {e}");
+                    None
+                }
                 None => {
-                    tracing::warn!("no microphone: recording without it");
+                    tracing::warn!("no microphone for now: none is connected");
                     None
                 }
             }

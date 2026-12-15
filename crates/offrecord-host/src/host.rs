@@ -186,6 +186,15 @@ impl Host {
     fn apply(&mut self, msg: ClientMessage) -> HostMessage {
         let seq = msg.seq();
         let Some(session) = self.session.as_mut() else {
+            if self.finished.is_some() {
+                // A mute toggled while the extension waits for the stop's
+                // ack. The recording is complete, so there is nothing to
+                // change; `no_session` would make the extension reconnect and
+                // open the session again while the app finalizes it.
+                return HostMessage::Ack {
+                    seq: seq.unwrap_or(0),
+                };
+            }
             return error(ErrorCode::NoSession, "send hello first", seq, false);
         };
 
@@ -214,8 +223,9 @@ impl Host {
                 }
                 if is_stop && session.is_completed() {
                     // Release the session lock now: the app finalizes a
-                    // completed session at once, while this process still
-                    // wakes the app and waits for the extension to hang up.
+                    // completed session at once, while this process will
+                    // still wake the app and wait for the extension to hang
+                    // up.
                     self.finished = Some(session.id().to_string());
                     self.session = None;
                 }
@@ -319,6 +329,15 @@ mod tests {
         let s = StagedSession::read(&staging.join(ID)).unwrap();
         let _finalizing = s.lock().unwrap();
         assert_eq!(h.session_id(), Some(ID));
+        // A mute after the stop is acknowledged, not answered with
+        // `no_session`, which would make the extension reconnect.
+        assert_eq!(
+            send(
+                &mut h,
+                r#"{"type":"timeline","seq":4,"event":{"kind":"mute","muted":true}}"#
+            ),
+            HostMessage::Ack { seq: 4 }
+        );
         drop(h);
 
         let s = StagedSession::read(&staging.join(ID)).unwrap();

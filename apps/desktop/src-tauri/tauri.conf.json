@@ -27,7 +27,17 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": {
+        "default-src": ["'none'"],
+        "script-src": ["'self'"],
+        "style-src": ["'self'", "'unsafe-inline'"],
+        "font-src": ["'self'"],
+        "img-src": ["'self'", "data:", "asset:", "http://asset.localhost"],
+        "media-src": ["asset:", "http://asset.localhost"],
+        "connect-src": ["'self'", "ipc:", "http://ipc.localhost"],
+        "base-uri": ["'none'"],
+        "form-action": ["'none'"]
+      },
       "assetProtocol": {
         "enable": true,
         "scope": []

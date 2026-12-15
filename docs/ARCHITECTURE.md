@@ -202,10 +202,16 @@ Rules:
   back if one fails. To another volume everything is copied first, then the app
   switches to the new folder, and only then are the originals deleted: a full
   disk, a pulled cable or a quit before that leaves the old library whole and
-  in use. Copies wait in `.offrecord-incoming/copy-library` until all of them
+  in use. Copies wait in `.offrecord-incoming/library-copy` until all of them
   are there, so a half-copied meeting is never taken for a moved one. Only what
   was copied is deleted, never a whole year folder, because something may have
-  been added to it meanwhile, and a meeting that changed after its copy stays.
+  been added to it meanwhile, and a meeting that changed after its copy stays
+  (Settings says so).
+  - The new folder can be the old one by another path, such as a network drive
+    mounted twice, where copying and deleting would delete everything. A marker
+    file made in one and seen in the other tells. And a copy never takes the
+    place of something that is there, it gets a number, so even unnoticed
+    nothing would be lost.
   - Meanwhile no job, import or "keep audio only" run works in the library
     (`AppState::library_use`): each holds it for reading, changing the folder
     for writing. The folder can't be changed while one runs, since it would put
@@ -331,7 +337,9 @@ whatever opens there, and nobody would report the mute button any more. A page
 that goes away can't be relied on to say so. So whenever the recorded tab
 changes or loads something, the service worker asks its call page for an
 answer. Without one the microphone is silent at once, and after a second
-silence the recording ends. The extension doesn't start without a library folder or with less than
+silence the recording ends. Only before the call it waits until the next page
+has loaded, which may be the one that leads into it (a reload on the join
+screen, Teams' "Continue on this browser"). The extension doesn't start without a library folder or with less than
 1 GB free, and the host stops a recording when less than 500 MB is left.
 
 ### Starting a recording

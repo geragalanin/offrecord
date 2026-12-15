@@ -110,6 +110,7 @@ function LibraryFolder({ info }: { info: AppInfo }) {
   const [pending, setPending] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [left, setLeft] = useState<string | null>(null);
   const current = info.config.library_dir;
 
   const choose = async () => {
@@ -123,8 +124,14 @@ function LibraryFolder({ info }: { info: AppInfo }) {
     if (!pending) return;
     setBusy(true);
     setError(null);
+    setLeft(null);
     try {
-      await api.setLibrary(pending, change);
+      const count = await api.setLibrary(pending, change);
+      if (count) {
+        setLeft(
+          `${count === 1 ? "1 recording" : `${count} recordings`} changed during the move or could not be deleted. The newest version is still in ${current}.`,
+        );
+      }
       setPending(null);
       await refresh();
     } catch (e) {
@@ -159,6 +166,7 @@ function LibraryFolder({ info }: { info: AppInfo }) {
           You can change the folder after the current recording ends.
         </Notice>
       ) : null}
+      {left ? <Notice className="selectable mb-2 wrap-anywhere">{left}</Notice> : null}
       <Dialog
         open={pending !== null}
         // Stays until a move is done: nothing would stop it, and an error

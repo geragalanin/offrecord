@@ -278,6 +278,8 @@ export default defineBackground(() => {
       // and it reports only changes: a mute must not be missed.
       const latest = await reportedCall(tabId, platform);
       if (latest) await followCall(tabId, latest);
+      // The tab may have left the page in that time, too.
+      void checkPage(tabId);
       return { ok: true };
     } catch (e) {
       await closeOffscreen();
@@ -358,18 +360,21 @@ export default defineBackground(() => {
       for (;;) {
         const state = await getState();
         const recorded = state.tabId === tabId && state.status === "recording";
-        if (!recorded || state.sessionId !== sessionId || !(await callPage())) return;
+        const page = await callPage();
+        if (!recorded || state.sessionId !== sessionId || !page) return;
         const call = await askPage(tabId);
+        const tab = await browser.tabs.get(tabId).catch(() => null);
         if (call) {
           // Reloaded: the new page may have told the mute state before the
           // microphone was silenced here.
           if (missed) await followCall(tabId, call);
           missed = false;
           // It answers until the next page replaces it.
-          const tab = await browser.tabs.get(tabId).catch(() => null);
           if (tab?.status !== "loading") return;
         } else if (missed) {
-          return await stop("call-ended");
+          // Before the call the next page may be the one that leads into it
+          // (a reload, "Continue on this browser"), and answers once loaded.
+          if (page.sawInCall || tab?.status !== "loading") return await stop("call-ended");
         } else {
           missed = true;
           await toOffscreen({ target: "offscreen", type: "mute", muted: null }).catch(() => {});

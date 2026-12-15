@@ -243,6 +243,43 @@ describe("a tab that leaves the call page", () => {
     expect(told().at(-1)).toMatchObject({ type: "stop" });
   });
 
+  it("waits for the page that leads into the call", async () => {
+    const lobby = { ...unmuted, inCall: false };
+    await fakeBrowser.storage.session.remove("recorder");
+    commands = [];
+    page = lobby;
+    void ask({ type: "call-state", state: lobby }, TAB);
+    await ask<StartResult>({ type: "start", tabId: TAB, options: picked });
+    commands.splice(1);
+    let status = "loading";
+    fakeBrowser.tabs.get = async () => ({ id: TAB, status }) as never;
+    page = undefined;
+    changes("loading");
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(told()).toMatchObject([{ type: "mute", muted: null }]);
+    page = lobby;
+    status = "complete";
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(told().at(-1)).toMatchObject({ type: "mute", muted: false });
+
+    // Another site has loaded, and doesn't answer either.
+    page = undefined;
+    changes();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(told().at(-1)).toMatchObject({ type: "stop" });
+  });
+
+  it("is noticed when it happened while the recording was starting", async () => {
+    await fakeBrowser.storage.session.remove("recorder");
+    commands = [];
+    whileStarting = () => {
+      page = undefined;
+    };
+    await ask<StartResult>({ type: "start" }, TAB);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(commands.at(-1)).toMatchObject({ type: "stop", reason: "call-ended" });
+  });
+
   it("goes on while the page is there, whatever changes on it", async () => {
     changes();
     changes("loading");

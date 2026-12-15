@@ -381,8 +381,10 @@ pub enum LibraryChange {
     Move,
 }
 
+/// Changes the library folder. Returns how many recordings could not be moved
+/// along and stayed in the old one.
 #[tauri::command]
-pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) -> CmdResult<Config> {
+pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) -> CmdResult<usize> {
     let state = app.state::<AppState>();
     let new_dir = PathBuf::from(&path);
     std::fs::create_dir_all(&new_dir).map_err(err)?;
@@ -407,7 +409,7 @@ pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) ->
         }
     };
 
-    if change == LibraryChange::Move {
+    let left = if change == LibraryChange::Move {
         let old = old.ok_or("There is no current library to move.")?;
         let old = old.canonicalize().map_err(err)?;
         if old == new_dir {
@@ -424,21 +426,20 @@ pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) ->
             return Err(wait.into());
         }
         let to = new_dir.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            relocate::move_library(&old, &to, use_new_dir)
-        })
-        .await
-        .map_err(err)?
-        .map_err(|e| {
-            format!("Moving recordings failed: {e}. They are still in the current folder.")
-        })?;
+        tauri::async_runtime::spawn_blocking(move || relocate::move_library(&old, &to, use_new_dir))
+            .await
+            .map_err(err)?
+            .map_err(|e| {
+                format!("Moving recordings failed: {e}. They are still in the current folder.")
+            })?
     } else {
         use_new_dir().map_err(err)?;
-    }
+        0
+    };
     let _ = app.asset_protocol_scope().allow_directory(&new_dir, true);
     state.rebuild_index();
     changed(&app, None);
-    Ok(state.config())
+    Ok(left)
 }
 
 // ---------- meetings ----------

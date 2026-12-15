@@ -163,13 +163,18 @@ fn mic_voices(segments: &[Segment], tracks: &Tracks<'_>) -> Vec<(String, u64)> {
 /// with under a twentieth of its talk time). Other voices on the microphone
 /// stay apart: people in the same room. One of them may well talk more than
 /// the user in this part, so whoever the overlap shows to be somebody else is
-/// not the user however long they talk.
+/// not the user however long they talk, unless nobody else is there to be it:
+/// far more often than the user is silent for a whole part, the part before
+/// had their own voice under two labels.
 fn user_labels(on_mic: &[(String, u64)], known: impl Fn(&str) -> Option<Known>) -> Vec<String> {
     let mut voices: Vec<(&str, u64, Option<Known>)> = on_mic
         .iter()
         .map(|(label, ms)| (label.as_str(), *ms, known(label)))
-        .filter(|(.., known)| *known != Some(Known::InTheRoom))
         .collect();
+    let in_the_room = |known: &Option<Known>| *known == Some(Known::InTheRoom);
+    if !voices.iter().all(|(.., known)| in_the_room(known)) {
+        voices.retain(|(.., known)| !in_the_room(known));
+    }
     // Stable: the longest stays first among equals.
     voices.sort_by_key(|(.., known)| *known != Some(Known::User));
     let Some((_, most, _)) = voices.first().copied() else {
@@ -438,6 +443,33 @@ mod tests {
             assert_ne!(who(&out, "me 1"), who(&out, "colleague 2"));
             assert!(!["s1", "s2"].contains(&who(&out, "far").as_str()));
         }
+    }
+
+    #[test]
+    fn the_users_voice_under_two_labels_is_one_again_in_the_next_part() {
+        // The provider gave 12 s of the user in the overlap a label of their own.
+        let (mic, remote) = (sounds_at(&[(0, 250)]), sounds_at(&[(260, 290)]));
+        let tracks = Tracks {
+            mic: &mic,
+            remote: &remote,
+        };
+        let p1 = part(
+            0,
+            160,
+            vec![seg(0, 99, "A", "me 1"), seg(120, 132, "B", "split off")],
+        );
+        let p2 = part(
+            100,
+            300,
+            vec![
+                seg(120, 132, "A", "again"),
+                seg(165, 250, "A", "me 2"),
+                seg(260, 290, "B", "far"),
+            ],
+        );
+        let out = stitch(&[p1, p2], Some(&tracks));
+        assert_eq!(who(&out, "me 1"), who(&out, "me 2"));
+        assert_ne!(who(&out, "me 1"), who(&out, "far"));
     }
 
     #[test]

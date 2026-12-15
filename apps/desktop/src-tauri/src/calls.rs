@@ -553,11 +553,20 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool, tak
         None
     };
 
-    let window = calls
-        .lock()
-        .windows
-        .get(call_app.id)
-        .and_then(CallWindow::id);
+    let window = {
+        let inner = calls.lock();
+        // The dialogs above can take minutes. Nothing is opened for a call
+        // that is over: that would count as a recording for a moment, and keep
+        // the next call from being offered.
+        if inner.detector.take() != take {
+            tracing::info!(
+                app = call_app.id,
+                "the call ended before its recording began"
+            );
+            return;
+        }
+        inner.windows.get(call_app.id).and_then(CallWindow::id)
+    };
     let result = CallRecording::start(
         call_app,
         StartOptions {
@@ -577,7 +586,7 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool, tak
             drop(inner);
             tracing::info!(
                 app = call_app.id,
-                "the call ended before its recording began"
+                "the call ended while its recording began"
             );
             rec.discard();
         }

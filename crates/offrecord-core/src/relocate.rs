@@ -13,13 +13,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::library::incoming_dir;
+use crate::library::{INCOMING_DIR, incoming_dir};
 use crate::meeting::MEETING_FILE;
 
-/// Where copies wait until all of them are there. The name is one that
-/// [`crate::import::clean_up`] deletes if the app quits in the middle and the
-/// folder becomes the library later.
-const COPIES: &str = "copy-library";
+/// Where copies wait until all of them are there. Not a name that
+/// [`crate::import::clean_up`] deletes: if a disk is pulled out right after a
+/// move, its file system may go back to a moment when they were still here.
+const COPIES: &str = "library-copy";
 /// How often files that change while they are copied are copied again.
 const MAX_PASSES: usize = 10;
 /// Written by Finder into any folder it shows; not worth keeping a folder for.
@@ -37,10 +37,13 @@ pub fn move_library(
     to: &Path,
     switch: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<usize> {
-    if same_volume(from, to) {
-        by_rename(from, to, switch).map(|()| 0)
-    } else {
-        by_copy(from, to, switch)
+    match relation(from, to)? {
+        Relation::Same => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "that is the library folder itself, under another name",
+        )),
+        Relation::OneVolume => by_rename(from, to, switch).map(|()| 0),
+        Relation::Apart => by_copy(from, to, switch),
     }
 }
 
@@ -58,7 +61,11 @@ fn items(library: &Path) -> io::Result<Vec<PathBuf>> {
         let is_year = name.len() == 4 && name.bytes().all(|b| b.is_ascii_digit());
         for item in fs::read_dir(group.path())? {
             let item = item?;
-            if item.file_name() != DS_STORE && (is_year || item.path().join(MEETING_FILE).is_file())
+            let name = item.file_name();
+            // Never copies on their way, whatever folder they are in.
+            if name != DS_STORE
+                && name != INCOMING_DIR
+                && (is_year || item.path().join(MEETING_FILE).is_file())
             {
                 out.push(Path::new(&group.file_name()).join(item.file_name()));
             }
@@ -68,14 +75,33 @@ fn items(library: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Whether a file can be renamed from one folder into the other.
-fn same_volume(from: &Path, to: &Path) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+enum Relation {
+    /// One folder by two paths, such as a network drive mounted twice. Paths
+    /// don't tell, and "moving" it would delete what was just copied.
+    Same,
+    /// A file can be renamed from one into the other.
+    OneVolume,
+    Apart,
+}
+
+/// How two folders relate, found out with a file.
+fn relation(from: &Path, to: &Path) -> io::Result<Relation> {
     let name = format!(".offrecord-move-{}", std::process::id());
     let (a, b) = (from.join(&name), to.join(&name));
-    let same = File::create(&a).is_ok() && fs::rename(&a, &b).is_ok();
+    // What an earlier try left, which would look like the same folder.
+    let _ = fs::remove_file(&b);
+    File::create(&a)?;
+    let relation = if b.symlink_metadata().is_ok() {
+        Relation::Same
+    } else if fs::rename(&a, &b).is_ok() {
+        Relation::OneVolume
+    } else {
+        Relation::Apart
+    };
     let _ = fs::remove_file(&a);
     let _ = fs::remove_file(&b);
-    same
+    Ok(relation)
 }
 
 /// `path`, or `path (2)`, `path (3)`... when something has that name.
@@ -140,10 +166,9 @@ struct Stamp {
     modified: Option<SystemTime>,
 }
 
-/// Adds every file at or below `library/path` to `out`, by its path in the
-/// library.
-fn stamp_files(library: &Path, path: &Path, out: &mut BTreeMap<PathBuf, Stamp>) -> io::Result<()> {
-    let full = library.join(path);
+/// Adds every file at or below `base/path` to `out`, by its path in `base`.
+fn stamp_files(base: &Path, path: &Path, out: &mut BTreeMap<PathBuf, Stamp>) -> io::Result<()> {
+    let full = base.join(path);
     let meta = match fs::metadata(&full) {
         Ok(m) => m,
         // A temp file that was renamed into place since the folder was listed.
@@ -152,7 +177,7 @@ fn stamp_files(library: &Path, path: &Path, out: &mut BTreeMap<PathBuf, Stamp>) 
     };
     if meta.is_dir() {
         for entry in fs::read_dir(&full)? {
-            stamp_files(library, &path.join(entry?.file_name()), out)?;
+            stamp_files(base, &path.join(entry?.file_name()), out)?;
         }
     } else {
         let stamp = Stamp {
@@ -164,11 +189,17 @@ fn stamp_files(library: &Path, path: &Path, out: &mut BTreeMap<PathBuf, Stamp>) 
     Ok(())
 }
 
-fn stamps(library: &Path, items: &[PathBuf]) -> io::Result<BTreeMap<PathBuf, Stamp>> {
+/// The folder an item is in and its name there.
+fn place(library: &Path, item: &Path) -> (PathBuf, PathBuf) {
+    let group = item.parent().unwrap_or(Path::new(""));
+    let name = item.file_name().unwrap_or_default();
+    (library.join(group), name.into())
+}
+
+fn stamps(library: &Path, item: &Path) -> io::Result<BTreeMap<PathBuf, Stamp>> {
+    let (group, name) = place(library, item);
     let mut out = BTreeMap::new();
-    for item in items {
-        stamp_files(library, item, &mut out)?;
-    }
+    stamp_files(&group, &name, &mut out)?;
     Ok(out)
 }
 
@@ -188,56 +219,112 @@ fn copy_file(source: &Path, dest: &Path) -> io::Result<u64> {
     Ok(bytes)
 }
 
+/// The copy of one item.
+struct Copied {
+    /// Has the item in it, under its own name. A folder for each: names that
+    /// differ only in case are one name on many disks.
+    dir: PathBuf,
+    /// What the item had when it was copied, by the path in `dir`.
+    files: BTreeMap<PathBuf, Stamp>,
+}
+
+impl Copied {
+    /// Whether every file is there in full.
+    fn is_whole(&self) -> bool {
+        self.files.iter().all(|(file, stamp)| {
+            fs::metadata(self.dir.join(file)).is_ok_and(|m| m.len() == stamp.bytes)
+        })
+    }
+}
+
 /// Copies every item of `from` into `copies`, again where something changed
-/// meanwhile, until the copies match. Returns the items and their files.
-fn copy_all(from: &Path, copies: &Path) -> io::Result<(Vec<PathBuf>, BTreeMap<PathBuf, Stamp>)> {
-    let mut copied: BTreeMap<PathBuf, Stamp> = BTreeMap::new();
+/// meanwhile, until the copies match.
+fn copy_all(from: &Path, copies: &Path) -> io::Result<BTreeMap<PathBuf, Copied>> {
+    let mut done: BTreeMap<PathBuf, Copied> = BTreeMap::new();
+    let mut dirs = 0;
     for _ in 0..MAX_PASSES {
         let items = items(from)?;
-        let now = stamps(from, &items)?;
-        if now == copied {
-            return Ok((items, copied));
-        }
-        copied.retain(|file, _| {
-            let stays = now.contains_key(file);
+        let mut settled = true;
+        done.retain(|item, copy| {
+            let stays = items.contains(item);
             if !stays {
-                let _ = fs::remove_file(copies.join(file));
+                let _ = fs::remove_dir_all(&copy.dir);
+                settled = false;
             }
             stays
         });
-        for (file, stamp) in now {
-            if copied.get(&file) == Some(&stamp) {
+        for item in items {
+            let now = stamps(from, &item)?;
+            let (group, _) = place(from, &item);
+            let copy = done.entry(item).or_insert_with(|| {
+                dirs += 1;
+                Copied {
+                    dir: copies.join(dirs.to_string()),
+                    files: BTreeMap::new(),
+                }
+            });
+            if now == copy.files {
                 continue;
             }
-            copied.remove(&file);
-            match copy_file(&from.join(&file), &copies.join(&file)) {
-                Ok(bytes) if bytes == stamp.bytes => {
-                    copied.insert(file, stamp);
-                }
-                // It changed while it was copied: the next pass gets it.
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+            settled = false;
+            for file in copy.files.keys().filter(|f| !now.contains_key(*f)) {
+                let _ = fs::remove_file(copy.dir.join(file));
             }
+            copy.files
+                .retain(|file, stamp| now.get(file) == Some(stamp));
+            for (file, stamp) in now {
+                if copy.files.contains_key(&file) {
+                    continue;
+                }
+                match copy_file(&group.join(&file), &copy.dir.join(&file)) {
+                    Ok(bytes) if bytes == stamp.bytes => {
+                        copy.files.insert(file, stamp);
+                    }
+                    // It changed while it was copied: the next pass gets it.
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if settled {
+            return Ok(done);
         }
     }
     Err(io::Error::other("the recordings keep changing"))
 }
 
-/// Whether `dest` is the same meeting with all that `copy` has: an earlier move
-/// was cut off after it put this one into place.
-fn has_all_of(copy: &Path, dest: &Path) -> bool {
-    let meeting = |dir: &Path| fs::read(dir.join(MEETING_FILE));
-    let (Ok(a), Ok(b)) = (meeting(copy), meeting(dest)) else {
-        return false;
-    };
-    let (mut ours, mut theirs) = (BTreeMap::new(), BTreeMap::new());
-    a == b
-        && stamp_files(copy, Path::new(""), &mut ours).is_ok()
-        && stamp_files(dest, Path::new(""), &mut theirs).is_ok()
-        && ours
-            .iter()
-            .all(|(file, s)| theirs.get(file).is_some_and(|t| t.bytes == s.bytes))
+/// Puts the copies where they belong in the library `to`.
+fn place_all(
+    copied: &BTreeMap<PathBuf, Copied>,
+    to: &Path,
+    placed: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    let mut groups: Vec<PathBuf> = vec![to.to_path_buf()];
+    for (item, copy) in copied {
+        // An empty folder has nothing to copy, and stays where it is.
+        if copy.files.is_empty() {
+            continue;
+        }
+        if !copy.is_whole() {
+            let name = item.display();
+            return Err(io::Error::other(format!("the copy of {name} is not whole")));
+        }
+        let (group, name) = place(to, item);
+        fs::create_dir_all(&group)?;
+        let dest = free_name(&group.join(&name));
+        fs::rename(copy.dir.join(&name), &dest)?;
+        placed.push(dest);
+        if groups.last() != Some(&group) {
+            groups.push(group);
+        }
+    }
+    // The new names have to be on the disk before the originals go. Windows
+    // can't do this with folders, and some network drives can't either.
+    for group in groups {
+        let _ = File::open(group).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
 }
 
 fn by_copy(from: &Path, to: &Path, switch: impl FnOnce() -> io::Result<()>) -> io::Result<usize> {
@@ -247,26 +334,10 @@ fn by_copy(from: &Path, to: &Path, switch: impl FnOnce() -> io::Result<()>) -> i
     }
     let mut placed: Vec<PathBuf> = Vec::new();
     let result = (|| -> io::Result<_> {
-        let (items, copied) = copy_all(from, &copies)?;
-        for item in &items {
-            let copy = copies.join(item);
-            // An empty folder has nothing to copy.
-            if !copy.exists() {
-                continue;
-            }
-            let wanted = to.join(item);
-            if has_all_of(&copy, &wanted) {
-                continue;
-            }
-            if let Some(group) = wanted.parent() {
-                fs::create_dir_all(group)?;
-            }
-            let dest = free_name(&wanted);
-            fs::rename(&copy, &dest)?;
-            placed.push(dest);
-        }
+        let copied = copy_all(from, &copies)?;
+        place_all(&copied, to, &mut placed)?;
         switch()?;
-        Ok((items, copied))
+        Ok(copied)
     })();
     if result.is_err() {
         for dest in &placed {
@@ -285,29 +356,25 @@ fn by_copy(from: &Path, to: &Path, switch: impl FnOnce() -> io::Result<()>) -> i
         // Only when nothing else is in it.
         let _ = fs::remove_dir(incoming);
     }
-    let (items, copied) = result?;
+    let copied = result?;
 
     // The new folder is the library now.
     let mut left = 0;
-    for item in &items {
-        if let Err(e) = remove_original(from, item, &copied) {
+    for (item, copy) in copied.iter().filter(|(_, c)| !c.files.is_empty()) {
+        if let Err(e) = remove_original(from, item, copy) {
             left += 1;
             tracing::warn!(path = %from.join(item).display(), "stays in the old library: {e}");
         }
     }
+    let items: Vec<PathBuf> = copied.into_keys().collect();
     remove_empty_groups(from, &items);
     Ok(left)
 }
 
 /// Deletes what was copied, unless it changed since.
-fn remove_original(
-    library: &Path,
-    item: &Path,
-    copied: &BTreeMap<PathBuf, Stamp>,
-) -> io::Result<()> {
-    let mut now = BTreeMap::new();
-    stamp_files(library, item, &mut now)?;
-    if now.iter().any(|(file, s)| copied.get(file) != Some(s)) {
+fn remove_original(library: &Path, item: &Path, copy: &Copied) -> io::Result<()> {
+    let now = stamps(library, item)?;
+    if now.iter().any(|(file, s)| copy.files.get(file) != Some(s)) {
         return Err(io::Error::other("it changed after it was copied"));
     }
     let path = library.join(item);
@@ -475,13 +542,37 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_copy_put_into_place_earlier_is_not_made_twice() {
-        let (_tmp, from, to, [one, two]) = libraries();
-        copy_all(&from, &to).unwrap();
+    fn the_library_under_another_name_is_not_moved_onto_itself() {
+        let (tmp, from, _, items) = libraries();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&from, &alias).unwrap();
+        let moved = move_library(&from, &alias, || panic!("nothing to switch to"));
+        assert!(moved.unwrap_err().to_string().contains("itself"));
+        assert!(items.iter().all(|i| whole(&from, i)));
+        // Nothing is lost even if that were not noticed.
+        by_copy(&from, &alias, || Ok(())).unwrap();
+        assert!(whole(&from, Path::new("2025/One (2)")));
+        assert!(whole(&from, Path::new("2026/Two (2)")));
+    }
+
+    #[test]
+    fn folders_tell_how_they_relate() {
+        let (_tmp, from, to, _) = libraries();
+        assert_eq!(relation(&from, &to).unwrap(), Relation::OneVolume);
+        assert_eq!(relation(&from, &from).unwrap(), Relation::Same);
+        // Nothing is left of it.
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn names_that_are_one_on_the_new_disk_stay_two_meetings() {
+        // As on a Mac, where "ONE" is "One"; elsewhere they are two anyway.
+        let (_tmp, from, to, [one, _]) = libraries();
+        add(&to, "2025", "ONE");
         by_copy(&from, &to, || Ok(())).unwrap();
-        assert!(whole(&to, &one) && whole(&to, &two));
-        assert!(!to.join("2025/One (2)").exists());
+        assert_eq!(fs::read_dir(to.join("2025")).unwrap().count(), 2);
         assert!(!from.join(&one).exists());
     }
 }

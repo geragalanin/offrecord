@@ -1,4 +1,5 @@
 import type { HintEvent, StartInfo, StopReason, TimelineEvent } from "@offrecord/protocol";
+import { notSavedMessage, savedMessage } from "./errors";
 import { blobToBase64, pickMimeType } from "./media";
 import type { CallState, RecordOptions } from "./messages";
 import { NativeLink, type PortLike } from "./native-link";
@@ -185,7 +186,10 @@ export class TabRecorder {
     this.link.close();
     this.release();
     this.stopped = true;
-    this.cfg.onStopped(reason, saved, error);
+    const message = saved
+      ? error && savedMessage(error)
+      : notSavedMessage(error, this.link.hasReceived);
+    this.cfg.onStopped(reason, saved, message);
   }
 
   get isStopped(): boolean {

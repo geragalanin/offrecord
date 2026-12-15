@@ -467,7 +467,7 @@ impl std::fmt::Display for AlreadySaved {
             f.write_str("This recording is already saved.")
         } else {
             f.write_str(
-                "The app saved this recording when the connection was lost. The rest couldn't be added.",
+                "The Offrecord app saved this recording when the connection was lost. The rest couldn't be added.",
             )
         }
     }

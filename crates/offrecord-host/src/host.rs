@@ -197,6 +197,8 @@ impl Host {
                 let fatal = e.kind() == std::io::ErrorKind::InvalidInput;
                 let code = if fatal {
                     ErrorCode::BadRequest
+                } else if e.kind() == std::io::ErrorKind::WouldBlock {
+                    ErrorCode::SessionBusy
                 } else {
                     ErrorCode::Io
                 };
@@ -416,6 +418,22 @@ mod tests {
             ));
             assert!(!tmp.path().join(ID).exists());
         }
+    }
+
+    #[test]
+    fn a_session_another_process_holds_is_busy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _app = SessionWriter::open(tmp.path(), ID).unwrap();
+        let mut h = Host::new(tmp.path().to_path_buf(), None);
+        let hello = format!(r#"{{"type":"hello","protocol":1,"session_id":"{ID}"}}"#);
+        assert!(matches!(
+            send(&mut h, &hello),
+            HostMessage::Error {
+                code: ErrorCode::SessionBusy,
+                fatal: false,
+                ..
+            }
+        ));
     }
 
     #[test]

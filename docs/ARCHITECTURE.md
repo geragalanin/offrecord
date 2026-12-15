@@ -271,9 +271,21 @@ microphone is recorded the whole time and the popup says so.
    can't tell a finalized session from a new one. Not fatal when the session
    ended with a stop (its ack was lost on the way), so the extension finishes
    as saved; fatal when it was saved as interrupted, since later data has
-   nowhere to go. Any other non-fatal error that answers a `hello` makes the
-   extension try again with backoff, most often because the app is
-   finalizing that session and holds its lock.
+   nowhere to go. While the app finalizes the session and holds its lock,
+   `hello` gets `session_busy`, which the extension retries with backoff for
+   as long as it lasts. Any other non-fatal error that answers a `hello` (no
+   access to the staging folder, a damaged session) is retried, and the fifth
+   one without a ready connection in between (about 10 to 20 s, longer while
+   the app holds the session) stops the recording: the host won't do better
+   later. All text the user sees comes from the extension (`lib/errors.ts`):
+   a plain cause for each fatal host error code (`io`, `low_disk_space`,
+   `protocol_mismatch`, `already_saved`, a general one for the rest) or for
+   a queue the app stopped taking, then
+   what was saved: everything up to then, part of it, or nothing (no media
+   chunk was acknowledged), then what to do. The host's own text, often a
+   file system or parser error, goes to the extension's console. A fatal
+   error is reported once, and one in answer to `hello` stops the recording
+   at once.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins

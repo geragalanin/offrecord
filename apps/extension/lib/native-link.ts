@@ -1,4 +1,10 @@
-import { type HostMessage, PROTOCOL_VERSION, type SequencedMessage } from "@offrecord/protocol";
+import {
+  type ErrorCode,
+  type HostMessage,
+  PROTOCOL_VERSION,
+  type SequencedMessage,
+} from "@offrecord/protocol";
+import { hostErrorMessage, NOT_RECEIVING_MESSAGE, SAVED_WITHOUT_END_MESSAGE } from "@/lib/errors";
 
 type Unsequenced = SequencedMessage extends infer M
   ? M extends SequencedMessage
@@ -24,6 +30,13 @@ export interface NativeLinkOptions {
   /** Bytes of unacknowledged data allowed in memory before giving up. */
   maxQueuedBytes?: number;
   retryDelaysMs?: number[];
+  /**
+   * How many errors in answer to `hello`, without a ready connection in
+   * between, stop the recording. `session_busy` doesn't count. A host that
+   * can't open the session (no access to the staging folder, a damaged
+   * session) won't do better later.
+   */
+  maxHelloErrors?: number;
 }
 
 interface Queued {
@@ -43,10 +56,13 @@ export class NativeLink {
   private ready = false;
   private closed = false;
   private saved = false;
+  private failed = false;
+  private received = false;
   private nextSeq = 1;
   private queue: Queued[] = [];
   private queuedBytes = 0;
   private attempt = 0;
+  private helloErrors = 0;
   private drainWaiters: (() => void)[] = [];
   private readonly maxQueuedBytes: number;
   private readonly retryDelaysMs: number[];
@@ -54,6 +70,11 @@ export class NativeLink {
   constructor(private readonly opts: NativeLinkOptions) {
     this.maxQueuedBytes = opts.maxQueuedBytes ?? 300 * 1024 * 1024;
     this.retryDelaysMs = opts.retryDelaysMs ?? [500, 1000, 2000, 5000];
+  }
+
+  /** The host acknowledged some of the recording's media. */
+  get hasReceived(): boolean {
+    return this.received;
   }
 
   get pending(): number {
@@ -95,7 +116,7 @@ export class NativeLink {
     this.queue.push({ message: full, bytes });
     this.queuedBytes += bytes;
     if (this.queuedBytes > this.maxQueuedBytes) {
-      this.opts.onFatal("The Offrecord app is not receiving the recording.");
+      this.fail(NOT_RECEIVING_MESSAGE);
       return;
     }
     if (this.ready) this.port?.postMessage(full);
@@ -103,7 +124,8 @@ export class NativeLink {
 
   /** Resolves when every queued message is acknowledged, or after `timeoutMs`. */
   drain(timeoutMs: number): Promise<boolean> {
-    if (this.queue.length === 0) return Promise.resolve(true);
+    // Nothing more will be delivered once closed.
+    if (this.queue.length === 0 || this.closed) return Promise.resolve(this.queue.length === 0);
     return new Promise((resolve) => {
       const timer = setTimeout(() => resolve(this.queue.length === 0), timeoutMs);
       this.drainWaiters.push(() => {
@@ -124,6 +146,7 @@ export class NativeLink {
     switch (msg.type) {
       case "ready": {
         this.attempt = 0;
+        this.helloErrors = 0;
         this.dropThrough(msg.next_seq - 1);
         this.ready = true;
         this.opts.onConnectionChange?.(true);
@@ -142,10 +165,22 @@ export class NativeLink {
           this.closed = true;
           port.disconnect();
           this.port = null;
-          this.dropThrough(Number.POSITIVE_INFINITY);
-          if (msg.fatal) this.opts.onFatal(msg.message);
+          this.dropThrough(Number.POSITIVE_INFINITY, false);
+          if (msg.fatal) {
+            console.warn(`Offrecord: ${msg.message}`);
+            this.opts.onFatal(SAVED_WITHOUT_END_MESSAGE);
+          }
         } else if (msg.fatal) {
-          this.opts.onFatal(msg.message);
+          // Before `ready` nothing can be delivered on this link any more.
+          if (!this.ready) this.close();
+          this.fatal(msg.code, msg.message);
+        } else if (
+          !this.ready &&
+          msg.code !== "session_busy" &&
+          ++this.helloErrors >= (this.opts.maxHelloErrors ?? 5)
+        ) {
+          this.close();
+          this.fatal(msg.code, msg.message);
         } else if (!this.ready || msg.code === "sequence_gap" || msg.code === "no_session") {
           // Re-sync: a fresh hello makes the host report its next_seq again.
           // Before `ready` the error answers the hello: the host couldn't
@@ -161,16 +196,33 @@ export class NativeLink {
     }
   }
 
-  private dropThrough(seq: number): void {
+  private dropThrough(seq: number, delivered = true): void {
     while (this.queue.length > 0 && (this.queue[0]?.message.seq ?? Infinity) <= seq) {
       const q = this.queue.shift();
-      if (q) this.queuedBytes -= q.bytes;
+      if (!q) break;
+      this.queuedBytes -= q.bytes;
+      // Only media counts: `start` alone gives the app nothing to save.
+      if (delivered && q.message.type === "chunk") this.received = true;
     }
     if (this.queue.length === 0) {
       const waiters = this.drainWaiters;
       this.drainWaiters = [];
       for (const w of waiters) w();
     }
+  }
+
+  private fatal(code: ErrorCode, message: string): void {
+    // While the recording stops, a resent message can fail the same way.
+    if (this.failed) return;
+    console.warn(`Offrecord: the native host failed (${code}): ${message}`);
+    this.fail(hostErrorMessage(code));
+  }
+
+  /** Reports the first error the recording can't survive, once. */
+  private fail(message: string): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.opts.onFatal(message);
   }
 
   private scheduleReconnect(reason: string): void {

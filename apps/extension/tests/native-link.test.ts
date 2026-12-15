@@ -1,5 +1,6 @@
 import type { HostMessage } from "@offrecord/protocol";
 import { describe, expect, it, vi } from "vitest";
+import { hostErrorMessage, SAVED_WITHOUT_END_MESSAGE } from "@/lib/errors";
 import { NativeLink, type PortLike } from "@/lib/native-link";
 
 class FakePort implements PortLike {
@@ -126,7 +127,7 @@ describe("NativeLink", () => {
       message: "saved without its end",
       fatal: true,
     });
-    expect(onFatal).toHaveBeenCalledWith("saved without its end");
+    expect(onFatal).toHaveBeenCalledWith(SAVED_WITHOUT_END_MESSAGE);
     expect(link.pending).toBe(0);
   });
 
@@ -156,12 +157,132 @@ describe("NativeLink", () => {
     vi.useRealTimers();
   });
 
+  it("gives up when the host keeps failing to open the session", async () => {
+    vi.useFakeTimers();
+    const ports: FakePort[] = [];
+    const onFatal = vi.fn();
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => {
+        const p = new FakePort();
+        ports.push(p);
+        return p;
+      },
+      onFatal,
+      retryDelaysMs: [10],
+      maxHelloErrors: 3,
+    });
+    link.connect();
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    const io = { type: "error", code: "io", message: "Permission denied", fatal: false } as const;
+    // Busy for as long as the app finalizes: not counted.
+    for (let i = 0; i < 10; i++) {
+      ports.at(-1)?.receive({ type: "error", code: "session_busy", message: "busy", fatal: false });
+      vi.advanceTimersByTime(10);
+    }
+    // A connection that became ready starts the count again.
+    ports.at(-1)?.receive(io);
+    vi.advanceTimersByTime(10);
+    ports.at(-1)?.receive(ready(1));
+    ports.at(-1)?.drop();
+    vi.advanceTimersByTime(10);
+    for (let i = 0; i < 2; i++) {
+      ports.at(-1)?.receive(io);
+      vi.advanceTimersByTime(10);
+    }
+    expect(onFatal).not.toHaveBeenCalled();
+    ports.at(-1)?.receive(io);
+    expect(onFatal).toHaveBeenCalledWith(hostErrorMessage("io"));
+    const count = ports.length;
+    vi.advanceTimersByTime(1000);
+    expect(ports).toHaveLength(count);
+    await expect(link.drain(30_000)).resolves.toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("stops at once on a fatal answer to hello, and logs the host's text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const port = new FakePort();
+    const onFatal = vi.fn();
+    const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
+    link.connect();
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    port.receive({
+      type: "error",
+      code: "protocol_mismatch",
+      message: "host speaks protocol 1",
+      fatal: true,
+    });
+    expect(onFatal).toHaveBeenCalledWith(hostErrorMessage("protocol_mismatch"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("host speaks protocol 1"));
+    await expect(link.drain(30_000)).resolves.toBe(false);
+    expect(link.hasReceived).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("reports a fatal error once, and knows what the host received", () => {
+    const port = new FakePort();
+    const onFatal = vi.fn();
+    const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
+    link.connect();
+    port.receive(ready(1));
+    link.send({ type: "timeline", event: { kind: "mute", t: 1, muted: true } });
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    link.send({ type: "chunk", segment: 0, data: "BB" });
+    // Only media counts as received.
+    port.receive({ type: "ack", seq: 1 });
+    expect(link.hasReceived).toBe(false);
+    port.receive({ type: "ack", seq: 2 });
+    port.receive({ type: "error", code: "io", message: "disk", seq: 3, fatal: true });
+    port.receive({ type: "error", code: "io", message: "disk", seq: 3, fatal: true });
+    expect(onFatal).toHaveBeenCalledTimes(1);
+    expect(link.hasReceived).toBe(true);
+  });
+
+  it("counts media the host committed although its ack was lost", () => {
+    vi.useFakeTimers();
+    const ports: FakePort[] = [];
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => {
+        const p = new FakePort();
+        ports.push(p);
+        return p;
+      },
+      onFatal: vi.fn(),
+      retryDelaysMs: [10],
+    });
+    link.connect();
+    ports[0]?.receive(ready(1));
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    ports[0]?.drop();
+    vi.advanceTimersByTime(10);
+    expect(link.hasReceived).toBe(false);
+    ports[1]?.receive(ready(2));
+    expect(link.hasReceived).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("reports a full queue once", () => {
+    const onFatal = vi.fn();
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => new FakePort(),
+      onFatal,
+      maxQueuedBytes: 3,
+    });
+    link.connect();
+    link.send({ type: "chunk", segment: 0, data: "AAAA" });
+    link.send({ type: "chunk", segment: 0, data: "BBBB" });
+    expect(onFatal).toHaveBeenCalledTimes(1);
+  });
+
   it("reports fatal host errors", () => {
     const port = new FakePort();
     const onFatal = vi.fn();
     const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
     link.connect();
     port.receive({ type: "error", code: "low_disk_space", message: "full", fatal: true });
-    expect(onFatal).toHaveBeenCalledWith("full");
+    expect(onFatal).toHaveBeenCalledWith(hostErrorMessage("low_disk_space"));
   });
 });

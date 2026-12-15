@@ -110,18 +110,28 @@ function LibraryFolder({ info }: { info: AppInfo }) {
   const [pending, setPending] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [left, setLeft] = useState<string | null>(null);
   const current = info.config.library_dir;
 
   const choose = async () => {
     const picked = await open({ directory: true, title: "Choose the library folder" });
-    if (typeof picked === "string") setPending(picked);
+    if (typeof picked === "string") {
+      setError(null);
+      setPending(picked);
+    }
   };
   const apply = async (change: "use" | "move") => {
     if (!pending) return;
     setBusy(true);
     setError(null);
+    setLeft(null);
     try {
-      await api.setLibrary(pending, change);
+      const count = await api.setLibrary(pending, change);
+      if (count) {
+        setLeft(
+          `${count === 1 ? "1 recording" : `${count} recordings`} changed during the move or could not be deleted. The newest version is still in ${current}.`,
+        );
+      }
       setPending(null);
       await refresh();
     } catch (e) {
@@ -156,14 +166,19 @@ function LibraryFolder({ info }: { info: AppInfo }) {
           You can change the folder after the current recording ends.
         </Notice>
       ) : null}
+      {left ? <Notice className="selectable mb-2 wrap-anywhere">{left}</Notice> : null}
       <Dialog
         open={pending !== null}
-        onOpenChange={(o) => !o && setPending(null)}
+        // Stays until a move is done: nothing would stop it, and an error
+        // would show in a closed dialog.
+        onOpenChange={(o) => !o && !busy && setPending(null)}
         title="Change the library folder"
         description={<span className="selectable break-all">{pending}</span>}
         footer={
           <>
-            <Button onClick={() => setPending(null)}>Cancel</Button>
+            <Button disabled={busy} onClick={() => setPending(null)}>
+              Cancel
+            </Button>
             {current ? (
               <Button loading={busy} onClick={() => void apply("use")}>
                 Start a new library
@@ -197,6 +212,9 @@ function LibraryFolder({ info }: { info: AppInfo }) {
               Folders in Documents, Desktop or cloud drives can be synced or protected by macOS.
               Large video files sync slowly; a folder like ~/Offrecord avoids that.
             </Notice>
+          ) : null}
+          {busy && current ? (
+            <Notice>Moving to another disk can take a while. Keep Offrecord open.</Notice>
           ) : null}
           {error ? <Notice tone="danger">{error}</Notice> : null}
         </div>

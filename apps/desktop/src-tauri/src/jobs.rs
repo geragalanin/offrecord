@@ -98,6 +98,8 @@ pub fn enqueue(state: &AppState, job: Job) -> bool {
 pub fn spawn_worker(app: AppHandle, mut rx: mpsc::UnboundedReceiver<Job>) {
     tauri::async_runtime::spawn(async move {
         while let Some(job) = rx.recv().await {
+            let state = app.state::<AppState>();
+            let _using = state.library_use.read().await;
             run(&app, job).await;
         }
     });

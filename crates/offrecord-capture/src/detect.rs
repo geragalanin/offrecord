@@ -100,12 +100,16 @@ pub enum Phase {
 struct Call {
     phase: Phase,
     last_active_ms: u64,
+    /// Number of the recording when `phase` is `Recording`.
+    take: u64,
 }
 
 #[derive(Debug, Default)]
 pub struct Detector {
     timing: Timing,
     calls: BTreeMap<&'static str, Call>,
+    /// How many recordings were asked for.
+    takes: u64,
 }
 
 impl Detector {
@@ -113,6 +117,7 @@ impl Detector {
         Self {
             timing,
             calls: BTreeMap::new(),
+            takes: 0,
         }
     }
 
@@ -127,6 +132,17 @@ impl Detector {
             .iter()
             .find(|(_, c)| c.phase == Phase::Recording)
             .map(|(id, _)| *id)
+    }
+
+    /// Number of the recording going on, if any. Starting one can take minutes
+    /// (a permission dialog waits for the user). A recording that began under
+    /// another number by then is of a call that has ended: its
+    /// [`Action::Stop`] is past, and nothing would ever stop it.
+    pub fn take(&self) -> Option<u64> {
+        self.calls
+            .values()
+            .find(|c| c.phase == Phase::Recording)
+            .map(|c| c.take)
     }
 
     /// The app whose offer (prompt or pill) is visible, if any.
@@ -160,6 +176,7 @@ impl Detector {
                 .or_insert(Call {
                     phase: Phase::Starting { since_ms: o.now_ms },
                     last_active_ms: o.now_ms,
+                    take: 0,
                 });
         }
 
@@ -236,7 +253,9 @@ impl Detector {
             return None;
         }
         let (&id, call) = self.calls.iter_mut().find(|(id, _)| **id == app)?;
+        self.takes += 1;
         call.phase = Phase::Recording;
+        call.take = self.takes;
         Some(Action::Record(id))
     }
 
@@ -463,5 +482,23 @@ mod tests {
         s.run(10, &[]);
         assert_eq!(s.d.record(TEAMS), None);
         assert_eq!(s.d.dismiss(TEAMS), None);
+    }
+
+    #[test]
+    fn a_recording_that_starts_after_its_call_ended_is_told_apart() {
+        let mut s = Sim::new();
+        s.run(3, &[ZOOM]);
+        s.d.record(ZOOM).unwrap();
+        let first = s.d.take();
+        assert!(first.is_some());
+        s.run(2, &[ZOOM]);
+        assert_eq!(s.d.take(), first, "still the same call");
+        // It ends while the recording waits for a permission.
+        assert_eq!(s.run(7, &[]), [Action::Stop(ZOOM)]);
+        assert_eq!(s.d.take(), None);
+        // The next call in the same app is another recording.
+        s.run(3, &[ZOOM]);
+        s.d.record(ZOOM).unwrap();
+        assert!(s.d.take().is_some() && s.d.take() != first);
     }
 }

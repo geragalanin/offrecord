@@ -89,6 +89,7 @@ pub async fn import_files(
     move_files: bool,
 ) -> Result<usize, String> {
     let state = app.state::<AppState>();
+    let _using = state.library_use.read().await;
     let library = state.library().ok_or("Choose a library folder first.")?;
     let ff = state.ffmpeg()?.clone();
     let mode = if move_files {

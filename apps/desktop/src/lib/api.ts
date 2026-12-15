@@ -412,8 +412,9 @@ export const api = {
   updateConfig: (patch: ConfigPatch) => invoke<Config>("update_config", { patch }),
   setApiKey: (provider: string, key: string) => invoke<void>("set_api_key", { provider, key }),
   deleteApiKey: (provider: string) => invoke<void>("delete_api_key", { provider }),
+  /** Returns how many recordings stayed in the old folder. */
   setLibrary: (path: string, change: "use" | "move") =>
-    invoke<Config>("set_library", { path, change }),
+    invoke<number>("set_library", { path, change }),
   listMeetings: (source?: string) =>
     invoke<MeetingCard[]>("list_meetings", { source: source ?? null }),
   getMeeting: (id: string) => invoke<MeetingDetail>("get_meeting", { id }),

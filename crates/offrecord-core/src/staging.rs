@@ -411,6 +411,20 @@ impl StagedSession {
             .collect()
     }
 
+    /// Whether the left channel has the user's microphone, from the start or
+    /// from when one was connected: a desktop recording that began without a
+    /// microphone records the first that turns up, and notes it in the
+    /// timeline (`mic_device`). `session.json` says only how it began.
+    pub fn has_mic(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.info.mic_captured)
+            || fs::read_to_string(self.dir.join(TIMELINE_FILE)).is_ok_and(|timeline| {
+                timeline
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .any(|event| event["kind"] == "mic_device")
+            })
+    }
+
     /// Takes the session lock so no host can resume it while it is finalized.
     pub fn lock(&self) -> io::Result<File> {
         let f = OpenOptions::new()

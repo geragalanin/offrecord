@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeBrowser } from "wxt/testing/fake-browser";
 import background from "@/entrypoints/background";
 import type {
   BackgroundRequest,
   CallState,
   OffscreenCommand,
+  PageMessage,
   RecorderState,
   RecordOptions,
   StartResult,
@@ -34,6 +35,8 @@ let host: Record<string, unknown>;
 /** `null` once the tab is closed. */
 let tabUrl: string | null;
 let popupOpen: boolean;
+/** What the call page answers when it is asked; `undefined` once the tab has left it. */
+let page: CallState | undefined;
 let pressShortcut: (command: string, tab: { id: number }) => Promise<void>;
 
 /** Asks the way a page in `tabId` does, or the popup without one. */
@@ -55,6 +58,7 @@ beforeEach(async () => {
   host = { library_configured: true };
   tabUrl = MEET;
   popupOpen = false;
+  page = call;
   let offscreen = false;
   getMediaStreamId.mockReset().mockResolvedValue("stream");
 
@@ -99,7 +103,10 @@ beforeEach(async () => {
       return { id, url: tabUrl, title: "A page" };
     },
     query: async () => [{ id: TAB }],
-    sendMessage: async () => {},
+    sendMessage: async (_id: number, message: PageMessage) => {
+      if (!page) throw new Error("Could not establish connection. Receiving end does not exist.");
+      return message.type === "still-there" ? page : undefined;
+    },
   });
 
   background.main();
@@ -194,6 +201,126 @@ describe("starting a recording", () => {
     };
     await ask<StartResult>({ type: "start" }, TAB);
     expect(commands.map((c) => c.type)).toEqual(["start", "mute"]);
+  });
+});
+
+describe("a tab that leaves the call page", () => {
+  const unmuted = { ...call, muted: false };
+  /** Chrome says that something about the tab changed. */
+  const changes = (status: "loading" | "complete" = "complete") =>
+    void fakeBrowser.tabs.onUpdated.trigger(TAB, { status }, { id: TAB } as never);
+  const told = () => commands.slice(1);
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    page = unmuted;
+    void ask({ type: "call-state", state: unmuted }, TAB);
+    await ask<StartResult>({ type: "start" }, TAB);
+    commands.splice(1);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("silences the microphone at once and then ends the recording", async () => {
+    page = undefined;
+    changes();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(told()).toMatchObject([{ type: "mute", muted: null }]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(told().slice(1)).toMatchObject([{ type: "stop", reason: "call-ended" }]);
+  });
+
+  it("is noticed when the page goes away only after a while", async () => {
+    let status = "loading";
+    fakeBrowser.tabs.get = async () => ({ id: TAB, status }) as never;
+    changes("loading");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(told()).toEqual([]);
+    page = undefined;
+    status = "complete";
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(told().at(-1)).toMatchObject({ type: "stop" });
+  });
+
+  it("waits for the page that leads into the call", async () => {
+    const lobby = { ...unmuted, inCall: false };
+    await fakeBrowser.storage.session.remove("recorder");
+    commands = [];
+    page = lobby;
+    void ask({ type: "call-state", state: lobby }, TAB);
+    await ask<StartResult>({ type: "start", tabId: TAB, options: picked });
+    commands.splice(1);
+    let status = "loading";
+    fakeBrowser.tabs.get = async () => ({ id: TAB, status }) as never;
+    page = undefined;
+    changes("loading");
+    await vi.advanceTimersByTimeAsync(6_000);
+    // Loaded, but its script takes a moment more.
+    status = "complete";
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(told()).toMatchObject([{ type: "mute", muted: null }]);
+    page = lobby;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(told().at(-1)).toMatchObject({ type: "mute", muted: false });
+
+    // Another site has loaded, and doesn't answer either.
+    page = undefined;
+    changes();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(told().at(-1)).toMatchObject({ type: "stop" });
+  });
+
+  it("is noticed when it happened while the recording was starting", async () => {
+    await fakeBrowser.storage.session.remove("recorder");
+    commands = [];
+    whileStarting = () => {
+      page = undefined;
+    };
+    await ask<StartResult>({ type: "start" }, TAB);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(commands.at(-1)).toMatchObject({ type: "stop", reason: "call-ended" });
+  });
+
+  it("goes on while the page is there, whatever changes on it", async () => {
+    changes();
+    changes("loading");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(told()).toEqual([]);
+  });
+
+  it("listens to the mute button again when the page comes back in the call", async () => {
+    page = undefined;
+    changes();
+    await vi.advanceTimersByTimeAsync(10);
+    page = unmuted;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(told()).toMatchObject([
+      { type: "mute", muted: null },
+      { type: "mute", muted: false },
+    ]);
+  });
+
+  it("means nothing when it is not a call that is recorded", async () => {
+    await fakeBrowser.storage.session.remove("recorder");
+    page = undefined;
+    tabUrl = "https://example.com/webinar";
+    await ask<StartResult>({ type: "start", tabId: TAB, options: picked });
+    commands = [];
+    changes();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(commands).toEqual([]);
+  });
+
+  it("ends the recording also after Chrome restarted the worker", async () => {
+    fakeBrowser.runtime.onMessage.removeAllListeners();
+    background.main();
+    fakeBrowser.runtime.onMessage.addListener((message) => {
+      if (message?.target === "offscreen") commands.push(message);
+    });
+    void ask({ type: "call-state", state: { ...unmuted, inCall: false } }, TAB);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(told().at(-1)).toMatchObject({ type: "stop", reason: "call-ended" });
   });
 });
 

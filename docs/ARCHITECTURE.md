@@ -176,6 +176,11 @@ Rules:
     with crackles although Chrome does not. The import re-encodes that audio
     (Opus, 128 kbit/s) with even timestamps, keeps real pauses as silence so
     it stays in sync, and copies the video untouched.
+- A file's length is measured from its packets where the file doesn't tell it
+  (`Ffmpeg::probe`): MP3, raw AAC and AMR, for which ffprobe guesses from the
+  bitrate of the beginning without saying so (it was 6 minutes for an MP3 of
+  10), and recordings whose writer never came back to fill it in. What is sent
+  for transcription is cut by the length, so a wrong one loses the end.
 - An import is dated by when its file was last written to, minus its length.
   Recorders (OBS, Zoom, a voice recorder) create the file when the call starts
   and write to it until it ends, so that is when the call started. A file that
@@ -192,6 +197,31 @@ Rules:
   has changed for an hour (`import::clean_up`, after launch and a few times a
   day), but only if the original was copied (`copy-<id>`): a folder that a
   file was moved into may hold the only copy of it.
+- Moving the library (`offrecord_core::relocate`) never leaves a recording in
+  neither place. On the same volume each meeting folder is renamed, and renamed
+  back if one fails. To another volume everything is copied first, then the app
+  switches to the new folder, and only then are the originals deleted: a full
+  disk, a pulled cable or a quit before that leaves the old library whole and
+  in use. Copies wait in `.offrecord-incoming/library-copy` until all of them
+  are there, so a half-copied meeting is never taken for a moved one. Only what
+  was copied is deleted, never a whole year folder, because something may have
+  been added to it meanwhile, and a meeting that changed after its copy stays
+  (Settings says so).
+  - The new folder can be the old one by another path, such as a network drive
+    mounted twice, where copying and deleting would delete everything. A marker
+    file made in one, whose name is then taken in the other, tells. And a copy never takes the
+    place of something that is there, it gets a number, so even unnoticed
+    nothing would be lost.
+  - Meanwhile no job, import or "keep audio only" run works in the library
+    (`AppState::library_use`): each holds it for reading, changing the folder
+    for writing. The folder can't be changed while one runs, since it would put
+    its result into the old folder, and one that comes during the move, such as
+    a call to be saved, waits and then uses the new folder. An update doesn't
+    restart the app then either, and the dialog stays open, so that no meeting
+    is edited in the app after it was copied.
+  - What moves: everything in the year folders, and from folders of the user's
+    own only the meetings. A library can be a folder such as Documents, which
+    has other things in it.
 - The app rebuilds the index at launch and then checks the library folder
   every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
   that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
@@ -302,7 +332,14 @@ microphone is recorded the whole time and the popup says so.
 
 Recording stops on **Stop**, when a Meet or Teams page shows that the call
 ended, when the tab closes or the capture ends, or on a fatal error from the
-host. The extension doesn't start without a library folder or with less than
+host. It also stops when the tab leaves the call page: Chrome goes on capturing
+whatever opens there, and nobody would report the mute button any more. A page
+that goes away can't be relied on to say so. So whenever the recorded tab
+changes or loads something, the service worker asks its call page for an
+answer. Without one the microphone is silent at once, and after a second
+silence the recording ends. Only before the call it waits until the next page
+has loaded, which may be the one that leads into it (a reload on the join
+screen, Teams' "Continue on this browser"). The extension doesn't start without a library folder or with less than
 1 GB free, and the host stops a recording when less than 500 MB is left.
 
 ### Starting a recording
@@ -429,7 +466,10 @@ tested on real calls yet.
    at a time, nothing while another recording runs, quiet for the rest of a
    call after "Not now", and the call ends 6 s after that process stops
    recording or playing (device switches are ridden out). No permission is
-   needed for this.
+   needed for this. A recording can take minutes to start, when macOS asks for
+   a permission first. If the call has ended by then, the recording is dropped:
+   the detector numbers recordings (`Detector::take`), and one whose number is
+   not the current one would never be told to stop.
 2. **Prompt.** A small always-on-top window (`prompt.html`, label
    `call-prompt`) appears in the top-right corner without taking focus: app
    icon, "Record this Teams call?", a video / audio only toggle (preset from
@@ -456,7 +496,9 @@ tested on real calls yet.
    (`kAudioProcessPropertyDevices`, which answers only for the input scope) or
    the default input, and follows it when the user picks another one in the
    app. If it can't be opened, the default one is recorded and the call's is
-   tried again after a minute. A virtual device counts only when it is the system's default too: call
+   tried again after a minute. Without any microphone the recording begins all
+   the same and takes the first that is connected; a `mic_device` line in the
+   timeline tells finalizing that there is a voice to keep. A virtual device counts only when it is the system's default too: call
    apps install loopback devices of their own ("Microsoft Teams Audio"), which
    have the computer's sound and not the user's voice.
    Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
@@ -764,14 +806,16 @@ Diarizing providers number speakers per request, so `offrecord_core::stitch`
 joins the parts: labels that talk at the same moments in an overlap (1.5 s or
 more) are one person, and the user is matched in every part by the microphone
 track (the same signal attribution uses), even when they say nothing where two
-parts meet: of the voices heard mostly on the microphone, the one that talks
-the most, plus scraps of it (a second the diarizer labeled apart). Without
-that, the user's voice in later parts would be named "Room 2, 3…". Someone else
-who is silent in every overlap may still come out as two speakers. Each part's
-text is kept up to where the next part starts; words an earlier part already
-has are trimmed by their timings when the provider gives them (xAI, and Scribe
-v2 through OpenRouter), otherwise a few repeated words are kept rather than
-lost.
+parts meet: of the voices heard mostly on the microphone, the one that the
+overlap shows to be the user, or else the one that talks the most, plus scraps
+of it (a second the diarizer labeled apart). Without that, the user's voice in
+later parts would be named "Room 2, 3…". Somebody at the same microphone who
+was told apart in the part before stays apart, also when they talk more than
+the user in the next one. Someone else who is silent in every overlap may still
+come out as two speakers. Each part's text is kept up to where the next part
+starts; words an earlier part already has are trimmed by their timings when the
+provider gives them (xAI, and Scribe v2 through OpenRouter), otherwise a few
+repeated words are kept rather than lost.
 
 ### Merging speakers
 

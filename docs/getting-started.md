@@ -72,7 +72,9 @@ On first launch Offrecord asks where to keep recordings (default
 ```
 
 You can change the folder later in **Settings → General**: move your
-recordings to the new folder, or start a new library there.
+recordings to the new folder, or start a new library there. Moving to another
+disk copies everything first and deletes the originals at the end, so it needs
+room for all of it and can take a while.
 
 ## 3. Add an API key
 

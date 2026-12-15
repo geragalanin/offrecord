@@ -15,7 +15,7 @@ use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::storage::{MeetingSize, meeting_size};
 use offrecord_core::templates::{self, Template};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{fsutil, naming, paths, secrets, speakers, stt, tags};
+use offrecord_core::{fsutil, naming, paths, relocate, secrets, speakers, stt, tags};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -254,22 +254,40 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// A field that may be `null`. Without this, serde reads `null` the same as a
+/// field that was left out.
+fn given<'de, D, T>(value: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(value).map(Some)
+}
+
 /// Partial config update from the settings screen.
 #[derive(Deserialize, Default)]
+#[serde(default)]
 pub struct ConfigPatch {
     theme: Option<Theme>,
     auto_transcribe: Option<bool>,
     auto_summarize: Option<bool>,
     name_speakers_from_video: Option<bool>,
-    /// `null` = Auto.
+    // `null` = Auto, the default or none; a field left out stays as it is.
+    #[serde(deserialize_with = "given")]
     transcription_provider: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
     transcription_model: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
     transcription_language: Option<Option<String>>,
     transcription_fallback: Option<bool>,
+    #[serde(deserialize_with = "given")]
     summary_provider: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
     summary_model: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
     summary_base_url: Option<Option<String>>,
     summary_template: Option<String>,
+    #[serde(deserialize_with = "given")]
     summary_language: Option<Option<String>>,
     summary_fallback: Option<bool>,
     check_for_updates: Option<bool>,
@@ -363,39 +381,36 @@ pub enum LibraryChange {
     Move,
 }
 
-fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
-    // Different volume: copy, then delete the original.
-    copy_dir(from, to)?;
-    std::fs::remove_dir_all(from)
-}
-
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
-}
-
+/// Changes the library folder. Returns how many recordings could not be moved
+/// along and stayed in the old one.
 #[tauri::command]
-pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) -> CmdResult<Config> {
+pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) -> CmdResult<usize> {
     let state = app.state::<AppState>();
     let new_dir = PathBuf::from(&path);
     std::fs::create_dir_all(&new_dir).map_err(err)?;
     let new_dir = new_dir.canonicalize().map_err(err)?;
     let old = state.config().library_dir.filter(|d| d.is_dir());
 
-    if change == LibraryChange::Move {
-        let old = old.clone().ok_or("There is no current library to move.")?;
+    // Whoever works in the library keeps its path until done: a recording
+    // being saved or a file being imported would end up in the old folder.
+    let wait = "Wait until recording and processing finish, then try again.";
+    let _changing = state.library_use.try_write().map_err(|_| wait)?;
+    // Queued jobs hold paths of the old folder too.
+    if !state.busy.lock().expect("lock").is_empty() {
+        return Err(wait.into());
+    }
+    let use_new_dir = {
+        let (app, new_dir) = (app.clone(), new_dir.clone());
+        move || {
+            let state = app.state::<AppState>();
+            let mut config = state.config.write().expect("config lock");
+            let old = config.library_dir.replace(new_dir);
+            config.save().inspect_err(|_| config.library_dir = old)
+        }
+    };
+
+    let left = if change == LibraryChange::Move {
+        let old = old.ok_or("There is no current library to move.")?;
         let old = old.canonicalize().map_err(err)?;
         if old == new_dir {
             return Err("That is already the library folder.".into());
@@ -403,55 +418,28 @@ pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) ->
         if new_dir.starts_with(&old) || old.starts_with(&new_dir) {
             return Err("Choose a folder outside the current library.".into());
         }
-        if !state.busy.lock().expect("lock").is_empty()
-            || list_sessions(&paths::staging_dir())
-                .unwrap_or_default()
-                .iter()
-                .any(|s| s.state == SessionState::Recording)
+        if list_sessions(&paths::staging_dir())
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.state == SessionState::Recording)
         {
-            return Err("Wait until recording and processing finish, then try again.".into());
+            return Err(wait.into());
         }
-        let (from, to) = (old.clone(), new_dir.clone());
-        tauri::async_runtime::spawn_blocking(move || -> std::io::Result<()> {
-            for entry in std::fs::read_dir(&from)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let n = name.to_string_lossy();
-                // Year folders hold meetings; skip our temp dir and stray files.
-                if !entry.file_type()?.is_dir() || n.starts_with('.') {
-                    continue;
-                }
-                let target = to.join(&name);
-                if target.exists() {
-                    // Merge year folders meeting by meeting.
-                    for m in std::fs::read_dir(entry.path())? {
-                        let m = m?;
-                        let dest = target.join(m.file_name());
-                        if !dest.exists() {
-                            move_dir(&m.path(), &dest)?;
-                        }
-                    }
-                } else {
-                    move_dir(&entry.path(), &target)?;
-                }
-            }
-            Ok(())
-        })
-        .await
-        .map_err(err)?
-        .map_err(|e| format!("Moving recordings failed: {e}"))?;
-    }
-
-    let config = {
-        let mut config = state.config.write().expect("config lock");
-        config.library_dir = Some(new_dir.clone());
-        config.save().map_err(err)?;
-        config.clone()
+        let to = new_dir.clone();
+        tauri::async_runtime::spawn_blocking(move || relocate::move_library(&old, &to, use_new_dir))
+            .await
+            .map_err(err)?
+            .map_err(|e| {
+                format!("Moving recordings failed: {e}. They are still in the current folder.")
+            })?
+    } else {
+        use_new_dir().map_err(err)?;
+        0
     };
     let _ = app.asset_protocol_scope().allow_directory(&new_dir, true);
     state.rebuild_index();
     changed(&app, None);
-    Ok(config)
+    Ok(left)
 }
 
 // ---------- meetings ----------
@@ -1204,4 +1192,23 @@ pub fn set_budget(
     config.monthly_budget_usd = budget_usd.filter(|b| b.is_finite() && *b > 0.0);
     config.pause_when_over_budget = pause;
     config.save().map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_in_a_settings_patch_is_a_choice() {
+        let patch: ConfigPatch = serde_json::from_value(serde_json::json!({
+            "transcription_provider": null,
+            "transcription_language": "ru",
+            "summary_fallback": false,
+        }))
+        .unwrap();
+        assert_eq!(patch.transcription_provider, Some(None), "back to Auto");
+        assert_eq!(patch.transcription_language, Some(Some("ru".into())));
+        assert_eq!(patch.summary_provider, None, "left as it is");
+        assert_eq!(patch.summary_fallback, Some(false));
+    }
 }

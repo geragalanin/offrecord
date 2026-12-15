@@ -368,6 +368,9 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     if crate::imports::importing() {
         return Err("Offrecord can restart after the import ends.".into());
     }
+    if app.state::<AppState>().changing_library() {
+        return Err("Offrecord can restart after the library has moved.".into());
+    }
     let (update, bytes) = {
         let updates = app.state::<Updates>();
         let mut inner = updates.lock();
@@ -429,20 +432,15 @@ fn install_when_quiet(app: &AppHandle) {
 }
 
 /// Nothing a restart would interrupt: no recording, no call going on (its
-/// prompt would come back), no import, no recording waiting to be saved or
-/// meeting being processed, and no window open (the user is not looking at
-/// it).
+/// prompt would come back), no import, no library on its way to another
+/// folder, no recording waiting to be saved or meeting being processed, and no
+/// window open (the user is not looking at it).
 fn quiet(app: &AppHandle) -> bool {
     if crate::tray::is_recording(app) || crate::calls::in_call(app) || crate::imports::importing() {
         return false;
     }
-    if !app
-        .state::<AppState>()
-        .busy
-        .lock()
-        .expect("busy lock")
-        .is_empty()
-    {
+    let state = app.state::<AppState>();
+    if state.changing_library() || !state.busy.lock().expect("busy lock").is_empty() {
         return false;
     }
     let staged = list_sessions(&paths::staging_dir()).unwrap_or_default();

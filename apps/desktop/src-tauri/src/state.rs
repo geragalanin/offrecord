@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
@@ -24,6 +24,11 @@ pub struct AppState {
     /// Of those, meetings whose job is reading names from the video (so the
     /// page doesn't take a queued one for notes being written).
     pub naming_queued: Mutex<BTreeSet<String>>,
+    /// Held for reading by everything that works in the library folder for
+    /// longer than one edit (jobs, imports, keeping audio only), and for
+    /// writing while the folder is changed. Work that comes during a move
+    /// waits, and then finds the new folder.
+    pub library_use: Arc<tokio::sync::RwLock<()>>,
     /// Folder of the bundled browser extension, if found.
     pub extension_dir: Option<PathBuf>,
 }
@@ -55,6 +60,7 @@ impl AppState {
             queued_sessions: Mutex::new(BTreeSet::new()),
             busy: Mutex::new(BTreeSet::new()),
             naming_queued: Mutex::new(BTreeSet::new()),
+            library_use: Arc::default(),
             extension_dir,
         })
     }
@@ -65,6 +71,13 @@ impl AppState {
 
     pub fn library(&self) -> Option<PathBuf> {
         self.config().library_dir.filter(|d| d.is_dir())
+    }
+
+    /// Whether the library is being moved, which a restart would cut off.
+    pub fn changing_library(&self) -> bool {
+        // Nothing waits for writing (see `set_library`), so reading is refused
+        // only while the folder is being changed.
+        self.library_use.try_read().is_err()
     }
 
     pub fn ffmpeg(&self) -> Result<&Ffmpeg, String> {

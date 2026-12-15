@@ -516,7 +516,7 @@ impl Recorder {
 
 impl Recorder {
     /// Abandons the recording and deletes its staging folder (used when the
-    /// capture could not start, so no empty meeting shows up).
+    /// call was over before the capture ran, so no empty meeting shows up).
     pub fn discard(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.child.kill();

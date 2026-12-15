@@ -210,6 +210,7 @@ pub fn run() {
             commands::list_meetings,
             commands::get_meeting,
             commands::rename_meeting,
+            commands::set_meeting_date,
             commands::rename_speaker,
             commands::merge_speakers,
             commands::separate_speakers,

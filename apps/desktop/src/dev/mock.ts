@@ -123,6 +123,10 @@ const cards: MeetingCard[] = [
   },
 ];
 
+/** When the imported cards were added, and which of them the user dated. */
+const added: Record<string, string> = { m3: iso(27 * H), m5: iso(40 * 24 * H - H) };
+const dated = new Set<string>();
+
 const info: AppInfo = {
   version: "0.1.0",
   config: {
@@ -1035,6 +1039,15 @@ export function install() {
             id: card.id,
             title: card.title,
             source: card.source,
+            started_at: card.started_at,
+            started_at_is_custom: dated.has(card.id) || undefined,
+            import: added[card.id]
+              ? {
+                  original_path: `/Users/me/Downloads/${card.title}.m4a`,
+                  imported_at: added[card.id] as string,
+                  mode: "copy",
+                }
+              : undefined,
             media:
               card.media_kind === "audio"
                 ? { kind: "audio", file: `${card.title}.m4a` }
@@ -1105,6 +1118,16 @@ export function install() {
         if (!title) throw "The title is empty.";
         const card = cards.find((c) => c.id === a.id);
         if (card) card.title = title;
+        changed();
+        return null;
+      }
+      case "set_meeting_date": {
+        const card = cards.find((c) => c.id === a.id);
+        if (card?.source !== "imported") throw "Only an imported recording's date can be changed.";
+        const end = Date.parse(String(a.startedAt)) + (card.duration_ms ?? 0);
+        if (end > Date.parse(added[card.id] ?? iso(0))) throw "It would end after it was added.";
+        card.started_at = String(a.startedAt);
+        dated.add(card.id);
         changed();
         return null;
       }

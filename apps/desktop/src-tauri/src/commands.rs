@@ -590,6 +590,26 @@ pub fn rename_meeting(app: AppHandle, id: String, title: String) -> CmdResult<()
     Ok(())
 }
 
+/// Dates an imported meeting by when it was recorded (RFC 3339). The library
+/// sorts it there from then on; the date it was added stays.
+#[tauri::command]
+pub fn set_meeting_date(app: AppHandle, id: String, started_at: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let at = DateTime::parse_from_rfc3339(&started_at)
+        .map_err(|_| "That is not a date.".to_string())?
+        .to_utc();
+    let dir = meeting_dir(&state, &id)?;
+    Meeting::update(&dir, |m| m.set_started_at(at))
+        .map_err(err)?
+        .1
+        .map_err(err)?;
+    // The heading of transcript.md has the date.
+    let _ = pipeline::rerender_transcript(&dir);
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    Ok(())
+}
+
 #[tauri::command]
 pub fn rename_speaker(app: AppHandle, id: String, speaker: String, name: String) -> CmdResult<()> {
     let state = app.state::<AppState>();

@@ -248,7 +248,11 @@ pub fn meeting_size(dir: &Path, meeting: &Meeting) -> MeetingSize {
 pub struct VideoMeeting {
     pub dir: PathBuf,
     pub id: String,
-    pub started_at: DateTime<Utc>,
+    /// When the video came into the library: when the meeting started, or
+    /// when it was imported if that was later. Its age counts from here, so
+    /// a call from last year imported today keeps its video as long as one
+    /// recorded today.
+    pub since: DateTime<Utc>,
     pub video_bytes: u64,
 }
 
@@ -272,13 +276,16 @@ pub fn video_meetings(library: &Path) -> Vec<VideoMeeting> {
             let video_bytes = fs::metadata(dir.join(&media.file)).ok()?.len();
             Some(VideoMeeting {
                 id: m.id,
-                started_at: m.started_at,
+                since: m
+                    .import
+                    .as_ref()
+                    .map_or(m.started_at, |i| i.imported_at.max(m.started_at)),
                 video_bytes,
                 dir,
             })
         })
         .collect();
-    out.sort_by_key(|v| v.started_at);
+    out.sort_by_key(|v| v.since);
     out
 }
 
@@ -296,7 +303,8 @@ pub fn library_usage(library: &Path) -> LibraryUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::meeting::Source;
+    use crate::library::meeting_folder_path;
+    use crate::meeting::{ImportInfo, Source};
 
     #[test]
     fn audio_names_do_not_clobber() {
@@ -353,5 +361,49 @@ mod tests {
         assert_eq!(size(&m), (120, 0));
         m.media = None;
         assert_eq!(size(&m), (120, 0));
+    }
+
+    #[test]
+    fn an_old_call_imported_today_is_new_to_the_library() {
+        let lib = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let days = |n| now - chrono::Duration::days(n);
+        let add = |m: &Meeting| {
+            let dir = meeting_folder_path(lib.path(), m.started_at, &m.title);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("video.mp4"), [0u8; 10]).unwrap();
+            let mut m = m.clone();
+            m.media = Some(Media {
+                kind: MediaKind::Video,
+                file: "video.mp4".into(),
+                width: None,
+                height: None,
+            });
+            m.save(&dir).unwrap();
+        };
+        let recorded = Meeting::new("Recorded", Source::Recorded, days(40));
+        let mut imported = Meeting::new("Imported", Source::Imported, days(800));
+        imported.import = Some(ImportInfo {
+            original_path: "/tmp/call.mp4".into(),
+            imported_at: now,
+            mode: "copy".into(),
+        });
+        // An import from before `import` was written is as old as its date.
+        let bare = Meeting::new("Bare", Source::Imported, days(60));
+        for m in [&recorded, &imported, &bare] {
+            add(m);
+        }
+        let found: Vec<_> = video_meetings(lib.path())
+            .into_iter()
+            .map(|v| (v.id, v.since))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (bare.id, days(60)),
+                (recorded.id, days(40)),
+                (imported.id, now),
+            ]
+        );
     }
 }

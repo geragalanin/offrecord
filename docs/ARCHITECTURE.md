@@ -111,8 +111,10 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
 Rules:
 
 - A folder is named once, when the recording is finalized or imported. Renaming
-  a meeting changes `meeting.json` and the heading of `transcript.md`, never
-  the folder name.
+  a meeting or changing its date changes `meeting.json` and the heading of
+  `transcript.md`, never the folder name: the player, a job or an agent may
+  have its files open, and a sync tool would see one folder deleted and
+  another created.
 - Recorders (the host, the app's call recorder) write only `session.json`,
   `progress.json` and data files in `staging/<id>/`, under the session lock.
   `meeting.json` is created when the recording is finalized and from then on is
@@ -168,6 +170,17 @@ Rules:
     with crackles although Chrome does not. The import re-encodes that audio
     (Opus, 128 kbit/s) with even timestamps, keeps real pauses as silence so
     it stays in sync, and copies the video untouched.
+- An import is dated by when its file was last written to, minus its length.
+  Recorders (OBS, Zoom, a voice recorder) create the file when the call starts
+  and write to it until it ends, so that is when the call started. A file that
+  was downloaded, exported or converted since carries that day instead, so
+  the date of an import can be changed on its page (`Meeting::set_started_at`,
+  which marks `started_at_is_custom`); the end moves along, so the length
+  stays. A date is refused when the recording would end after it was added,
+  which catches a slip such as this year for last year. When the file was added stays in `import.imported_at`: hovering over
+  the date shows both, and the MCP server returns both (`imported_at`). A
+  recording made by Offrecord keeps the time its recorder took, and its date
+  can't be changed.
 - An import cut off midway (the app quit while it converted a video) leaves
   its folder in `.offrecord-incoming`. The app deletes it when nothing in it
   has changed for an hour (`import::clean_up`, after launch and a few times a
@@ -1146,7 +1159,10 @@ video, points `meeting.json` at it and records `video_removed`; the app then
 moves the video to the Trash and removes the frames a review of names kept.
 Transcript, notes, separate tracks and thumbnail
 stay. It runs for one meeting, for every recording older than a chosen age, or
-automatically a few times a day (off by default). The meeting is marked busy
+automatically a few times a day (off by default). An import is as old as the
+time it was added, when that is later than its date: a call from last year
+imported today keeps its video as long as one recorded today, rather than
+losing it at the next automatic run. The meeting is marked busy
 meanwhile, so no transcription reads a file that is being replaced.
 
 ## Menu bar

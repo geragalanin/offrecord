@@ -40,6 +40,22 @@ export function formatDateTime(iso: string): string {
   });
 }
 
+/** `2025-03-04T15:30`: the local time an `<input type="datetime-local">` holds. */
+export function toLocalInput(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+  const day = `${pad(d.getFullYear(), 4)}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${day}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** The moment a `datetime-local` value means here, as ISO; null if it is incomplete. */
+export function fromLocalInput(value: string): string | null {
+  // Without an offset, a date with a time is read as local time.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 /** `Dec 8`, or `Dec 8, 2025` for other years. */
 export function formatDate(iso: string): string {
   const d = new Date(iso);

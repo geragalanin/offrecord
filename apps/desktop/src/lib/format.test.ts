@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { either, formatAgo } from "./format";
+import { either, formatAgo, fromLocalInput, toLocalInput } from "./format";
 
 const now = Date.UTC(2026, 11, 10, 18, 0);
 const ago = (minutes: number) => formatAgo(now - minutes * 60_000, now);
@@ -30,5 +30,24 @@ describe("either", () => {
     expect(either(["xAI"])).toBe("xAI");
     expect(either(["xAI", "OpenRouter"])).toBe("xAI or OpenRouter");
     expect(either(["xAI", "OpenRouter", "Deepgram"])).toBe("xAI, OpenRouter or Deepgram");
+  });
+});
+
+describe("datetime-local values", () => {
+  it("go both ways in local time", () => {
+    const at = new Date(2025, 2, 4, 15, 30).toISOString();
+    expect(toLocalInput(at)).toBe("2025-03-04T15:30");
+    expect(fromLocalInput("2025-03-04T15:30")).toBe(at);
+  });
+
+  it("drop the seconds", () => {
+    const at = new Date(2025, 2, 4, 15, 30, 42).toISOString();
+    expect(toLocalInput(at)).toBe("2025-03-04T15:30");
+  });
+
+  it("are nothing until the date and time are whole", () => {
+    expect(fromLocalInput("")).toBeNull();
+    expect(fromLocalInput("2025-03-04")).toBeNull();
+    expect(fromLocalInput("2025-13-40T25:00")).toBeNull();
   });
 });

@@ -350,6 +350,17 @@ pub struct ProviderInfo {
     pub failed: Vec<FailedAttempt>,
 }
 
+/// Why a meeting's date can't be changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DateError {
+    #[error("Only an imported recording's date can be changed.")]
+    Recorded,
+    /// It would end after its file was added, which can't be: a slip such as
+    /// this year for last year.
+    #[error("It would end after it was added.")]
+    TooLate,
+}
+
 /// Contents of `meeting.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Meeting {
@@ -365,6 +376,11 @@ pub struct Meeting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting_url: Option<String>,
     pub started_at: DateTime<Utc>,
+    /// The start was set by a person. Until then an imported file is dated
+    /// by when it was last written to, which for a download is the day it
+    /// was downloaded (see [`Meeting::set_started_at`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub started_at_is_custom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -430,6 +446,7 @@ impl Meeting {
             platform: None,
             meeting_url: None,
             started_at,
+            started_at_is_custom: false,
             ended_at: None,
             duration_ms: None,
             media: None,
@@ -451,6 +468,33 @@ impl Meeting {
             usage: Vec::new(),
             tags: Vec::new(),
         }
+    }
+
+    /// Sets when an imported meeting started, as the user knows it; the end
+    /// moves along, so the length stays. A recording made by Offrecord keeps
+    /// the time its recorder took. The folder keeps its name (a folder is
+    /// named once), and the date the file was added stays in `import`.
+    pub fn set_started_at(&mut self, at: DateTime<Utc>) -> Result<(), DateError> {
+        if self.source != Source::Imported {
+            return Err(DateError::Recorded);
+        }
+        if at > self.latest_start() {
+            return Err(DateError::TooLate);
+        }
+        self.ended_at = self.ended_at.map(|end| end + (at - self.started_at));
+        self.started_at = at;
+        self.started_at_is_custom = true;
+        Ok(())
+    }
+
+    /// The latest start an import can have: the recording had ended when
+    /// its file was added (or, without a record of that, by now).
+    pub fn latest_start(&self) -> DateTime<Utc> {
+        let added = self
+            .import
+            .as_ref()
+            .map_or_else(Utc::now, |i| i.imported_at);
+        added - chrono::Duration::milliseconds(self.duration_ms.unwrap_or(0) as i64)
     }
 
     /// Loads `meeting.json` from a meeting folder.
@@ -722,6 +766,55 @@ mod tests {
         assert!(lock_folder(tmp.path(), LOCK_WAIT).is_none());
         Meeting::update(tmp.path(), |m| m.title = "New".into()).unwrap();
         assert_eq!(Meeting::load(tmp.path()).unwrap().title, "New");
+    }
+
+    #[test]
+    fn an_imported_meeting_takes_the_date_it_was_recorded() {
+        let added = Utc::now();
+        let mut m = Meeting::new("Call", Source::Imported, added - chrono::Duration::hours(1));
+        m.ended_at = Some(added);
+        let at = DateTime::parse_from_rfc3339("2025-03-04T10:00:00Z")
+            .unwrap()
+            .to_utc();
+        m.set_started_at(at).unwrap();
+        assert_eq!(m.started_at, at);
+        assert_eq!(m.ended_at, Some(at + chrono::Duration::hours(1)));
+        assert!(m.started_at_is_custom);
+
+        let raw = serde_json::to_string(&m).unwrap();
+        assert!(raw.contains("\"started_at_is_custom\":true"));
+        let untouched = Meeting::new("Call", Source::Imported, added);
+        let raw = serde_json::to_string(&untouched).unwrap();
+        assert!(!raw.contains("started_at_is_custom"), "left out until set");
+    }
+
+    #[test]
+    fn a_date_is_refused_for_recordings_and_after_the_import() {
+        let mut recorded = Meeting::new("Call", Source::Recorded, Utc::now());
+        let at = recorded.started_at - chrono::Duration::days(3);
+        assert_eq!(recorded.set_started_at(at), Err(DateError::Recorded));
+
+        // An hour long, added a week ago: it ended by then.
+        let hour = chrono::Duration::hours(1);
+        let added = Utc::now() - chrono::Duration::days(7);
+        let mut imported = Meeting::new("Call", Source::Imported, added - hour);
+        imported.duration_ms = Some(3_600_000);
+        imported.import = Some(ImportInfo {
+            original_path: "/tmp/call.m4a".into(),
+            imported_at: added,
+            mode: "copy".into(),
+        });
+        let before = imported.clone();
+        let late = added - hour + chrono::Duration::minutes(1);
+        assert_eq!(imported.set_started_at(late), Err(DateError::TooLate));
+        assert_eq!(imported, before, "nothing changes");
+        imported.set_started_at(added - hour).unwrap();
+
+        // Without a record of the import, it ended by now.
+        let mut bare = Meeting::new("Call", Source::Imported, Utc::now() - hour);
+        bare.duration_ms = Some(60_000);
+        let ahead = Utc::now() + chrono::Duration::minutes(5);
+        assert_eq!(bare.set_started_at(ahead), Err(DateError::TooLate));
     }
 
     #[test]

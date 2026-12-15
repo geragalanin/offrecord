@@ -258,6 +258,11 @@ they are. MKV (from OBS), AVI and WMA become MP4 or M4A on the way, so that
 they play in the app. Usually that takes seconds; a long AVI can take a few
 minutes, and the window shows which file is being converted.
 
+An import is dated by its file, which for a download is the day you downloaded
+it. To set when it was really recorded, click the date under the title on its
+page. Hover over the date to see both: when it was recorded and when it was
+added.
+
 ## 10. Watch what you spend
 
 **Usage and costs** in the sidebar shows what transcription and notes cost per
@@ -271,7 +276,9 @@ A meeting's page shows how much space it takes, next to its length. Video takes
 most of it. **Keep audio only** (in a meeting's **⋯** menu) keeps the audio,
 transcript and notes and moves the video to the Trash.
 **Settings → Storage** shows how much space the library uses and does the same
-for every recording older than a chosen age, once or automatically.
+for every recording older than a chosen age, once or automatically. An
+imported recording counts from the day you added it, so an old call you
+import today keeps its video as long as one recorded today.
 
 ## 12. Use your meetings in AI agents
 

@@ -798,14 +798,16 @@ Diarizing providers number speakers per request, so `offrecord_core::stitch`
 joins the parts: labels that talk at the same moments in an overlap (1.5 s or
 more) are one person, and the user is matched in every part by the microphone
 track (the same signal attribution uses), even when they say nothing where two
-parts meet: of the voices heard mostly on the microphone, the one that talks
-the most, plus scraps of it (a second the diarizer labeled apart). Without
-that, the user's voice in later parts would be named "Room 2, 3…". Someone else
-who is silent in every overlap may still come out as two speakers. Each part's
-text is kept up to where the next part starts; words an earlier part already
-has are trimmed by their timings when the provider gives them (xAI, and Scribe
-v2 through OpenRouter), otherwise a few repeated words are kept rather than
-lost.
+parts meet: of the voices heard mostly on the microphone, the one that the
+overlap shows to be the user, or else the one that talks the most, plus scraps
+of it (a second the diarizer labeled apart). Without that, the user's voice in
+later parts would be named "Room 2, 3…". Somebody at the same microphone who
+was told apart in the part before stays apart, also when they talk more than
+the user in the next one. Someone else who is silent in every overlap may still
+come out as two speakers. Each part's text is kept up to where the next part
+starts; words an earlier part already has are trimmed by their timings when the
+provider gives them (xAI, and Scribe v2 through OpenRouter), otherwise a few
+repeated words are kept rather than lost.
 
 ### Merging speakers
 

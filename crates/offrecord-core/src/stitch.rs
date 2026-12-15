@@ -38,25 +38,45 @@ pub fn stitch(parts: &[PartTranscript], tracks: Option<&Tracks<'_>>) -> Vec<Segm
         format!("s{next}")
     };
     let mut me: Option<String> = None;
+    // Labels of the part before that were heard on the microphone.
+    let mut on_mic_before: Vec<String> = Vec::new();
 
     for (k, part) in parts.iter().enumerate() {
         let mut map: HashMap<String, String> = HashMap::new();
+        // Who talks at the same moments in the overlap, with the joint id.
+        let links: Vec<(String, String, String)> = match k.checked_sub(1) {
+            Some(before) => linked_labels(&parts[before], part)
+                .into_iter()
+                .map(|(local, earlier)| {
+                    let joint = ids[before][&earlier].clone();
+                    (local, earlier, joint)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         // The user, recognized by the microphone in every part.
-        for local in tracks.map_or_else(Vec::new, |t| user_labels(&part.segments, t)) {
+        let on_mic = tracks.map_or_else(Vec::new, |t| mic_voices(&part.segments, t));
+        let known = |label: &str| {
+            let (_, earlier, joint) = links.iter().find(|(local, ..)| local == label)?;
+            if me.as_ref() == Some(joint) {
+                Some(Known::User)
+            } else if on_mic_before.contains(earlier) {
+                Some(Known::InTheRoom)
+            } else {
+                None
+            }
+        };
+        for local in user_labels(&on_mic, known) {
             let joint = me.get_or_insert_with(&mut new_id).clone();
             map.insert(local, joint);
         }
-        // Everyone else, by who talks at the same moments in the overlap.
-        if k > 0 {
-            let prev = &parts[k - 1];
-            for (local, earlier) in linked_labels(prev, part) {
-                let joint = &ids[k - 1][&earlier];
-                if map.contains_key(&local) || map.values().any(|v| v == joint) {
-                    continue;
-                }
-                map.insert(local, joint.clone());
+        // Everyone else.
+        for (local, _, joint) in links {
+            if !map.contains_key(&local) && !map.values().any(|v| *v == joint) {
+                map.insert(local, joint);
             }
         }
+        on_mic_before = on_mic.into_iter().map(|(label, _)| label).collect();
         for s in &part.segments {
             if let Some(label) = &s.speaker
                 && !map.contains_key(label)
@@ -107,12 +127,18 @@ fn drop_repeated_words(s: &mut Segment, covered_to: u64) -> bool {
     true
 }
 
-/// The labels of a part that are the user: of the voices heard mostly on
-/// the microphone, the one that talks the most, with fragments of it
-/// (diarizers split off a second here and there: a voice with under a
-/// twentieth of its talk time). Other voices on the microphone stay apart:
-/// people in the same room.
-fn user_labels(segments: &[Segment], tracks: &Tracks<'_>) -> Vec<String> {
+/// Whose a voice on the microphone is, as the overlap with the part before
+/// shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    User,
+    /// Somebody else at the same microphone.
+    InTheRoom,
+}
+
+/// The voices of a part heard mostly on the microphone, with how long they
+/// talk, the longest first.
+fn mic_voices(segments: &[Segment], tracks: &Tracks<'_>) -> Vec<(String, u64)> {
     let mut talk: HashMap<&str, u64> = HashMap::new();
     for s in segments {
         if let Some(label) = s.speaker.as_deref() {
@@ -128,14 +154,32 @@ fn user_labels(segments: &[Segment], tracks: &Tracks<'_>) -> Vec<String> {
         })
         .collect();
     on_mic.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let Some(most) = on_mic.first().map(|(_, ms)| *ms) else {
+    on_mic
+}
+
+/// The labels of a part that are the user, out of [`mic_voices`]: the voice
+/// that the overlap shows to be theirs, or else the one that talks the most,
+/// with fragments of it (diarizers split off a second here and there: a voice
+/// with under a twentieth of its talk time). Other voices on the microphone
+/// stay apart: people in the same room. One of them may well talk more than
+/// the user in this part, so whoever the overlap shows to be somebody else is
+/// not the user however long they talk.
+fn user_labels(on_mic: &[(String, u64)], known: impl Fn(&str) -> Option<Known>) -> Vec<String> {
+    let mut voices: Vec<(&str, u64, Option<Known>)> = on_mic
+        .iter()
+        .map(|(label, ms)| (label.as_str(), *ms, known(label)))
+        .filter(|(.., known)| *known != Some(Known::InTheRoom))
+        .collect();
+    // Stable: the longest stays first among equals.
+    voices.sort_by_key(|(.., known)| *known != Some(Known::User));
+    let Some((_, most, _)) = voices.first().copied() else {
         return Vec::new();
     };
-    on_mic
+    voices
         .into_iter()
         .enumerate()
-        .filter(|(i, (_, ms))| *i == 0 || ms * 20 < most)
-        .map(|(_, (label, _))| label)
+        .filter(|(i, (_, ms, _))| *i == 0 || ms * 20 < most)
+        .map(|(_, (label, ..))| label.to_string())
         .collect()
 }
 
@@ -343,6 +387,80 @@ mod tests {
         assert_eq!(who(&out, "me 1"), who(&out, "me 2"));
         assert_eq!(who(&out, "me 1"), who(&out, "scrap"));
         assert_ne!(who(&out, "me 1"), who(&out, "you 2"));
+    }
+
+    /// Loudness of one track that sounds at `times`, in seconds.
+    fn sounds_at(times: &[(u64, u64)]) -> Vec<f32> {
+        let mut track = vec![0.0f32; (300_000 / FRAME_MS) as usize];
+        for (a, b) in times {
+            track[(a * 1000 / FRAME_MS) as usize..(b * 1000 / FRAME_MS) as usize].fill(0.3);
+        }
+        track
+    }
+
+    #[test]
+    fn somebody_at_the_same_microphone_does_not_become_the_user() {
+        // Two people at one laptop: the user talks more in part 1, the
+        // colleague in part 2. The overlap (100-160 s) has both.
+        let (mic, remote) = (sounds_at(&[(0, 250)]), sounds_at(&[(260, 290)]));
+        let tracks = Tracks {
+            mic: &mic,
+            remote: &remote,
+        };
+        let p1 = part(
+            0,
+            160,
+            vec![
+                seg(0, 90, "A", "me 1"),
+                seg(91, 99, "B", "colleague 1"),
+                seg(101, 130, "A", "me overlap"),
+                seg(131, 159, "B", "colleague overlap"),
+            ],
+        );
+        let p2 = |labels: [&str; 3]| {
+            let [me, colleague, far] = labels;
+            part(
+                100,
+                300,
+                vec![
+                    seg(101, 130, me, "me again"),
+                    seg(131, 159, colleague, "colleague again"),
+                    seg(160, 240, colleague, "colleague 2"),
+                    seg(241, 250, me, "me 2"),
+                    seg(260, 290, far, "far"),
+                ],
+            )
+        };
+        for labels in [["A", "B", "C"], ["B", "A", "C"], ["C", "A", "B"]] {
+            let out = stitch(&[p1.clone(), p2(labels)], Some(&tracks));
+            assert_eq!(who(&out, "me 1"), who(&out, "me 2"), "{labels:?}");
+            assert_eq!(who(&out, "colleague 1"), who(&out, "colleague 2"));
+            assert_ne!(who(&out, "me 1"), who(&out, "colleague 2"));
+            assert!(!["s1", "s2"].contains(&who(&out, "far").as_str()));
+        }
+    }
+
+    #[test]
+    fn the_microphone_decides_when_the_overlap_points_to_somebody_far_away() {
+        // In part 2 the provider glued the other person's words in the overlap
+        // to the user's voice, which says the rest of it.
+        let (mic, remote) = (sounds_at(&[(0, 50), (170, 290)]), sounds_at(&[(60, 160)]));
+        let tracks = Tracks {
+            mic: &mic,
+            remote: &remote,
+        };
+        let p1 = part(
+            0,
+            160,
+            vec![seg(0, 50, "A", "me 1"), seg(60, 159, "B", "you 1")],
+        );
+        let p2 = part(
+            100,
+            300,
+            vec![seg(120, 159, "A", "glued"), seg(170, 290, "A", "me 2")],
+        );
+        let out = stitch(&[p1, p2], Some(&tracks));
+        assert_eq!(who(&out, "me 1"), who(&out, "me 2"));
     }
 
     #[test]

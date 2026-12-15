@@ -731,6 +731,29 @@ fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
     let _ = app.emit("library-changed", serde_json::json!({ "id": null }));
 }
 
+/// Names the microphone in the recording controls: it can change during the
+/// call, or turn up only then.
+fn show_mic(app: &AppHandle, inner: &mut Inner, now: Option<String>) {
+    let Inner {
+        ui, recording_view, ..
+    } = inner;
+    let mut changed = false;
+    for view in recording_view.iter_mut().chain([ui]) {
+        if let CallUi::Recording { mic, mic_note, .. } = view
+            && *mic != now
+        {
+            mic.clone_from(&now);
+            if now.is_some() {
+                *mic_note = None;
+            }
+            changed = true;
+        }
+    }
+    if changed && matches!(inner.ui, CallUi::Recording { .. }) {
+        present(app, inner);
+    }
+}
+
 // ---------- the monitor loop ----------
 
 fn tick(app: &AppHandle, tick_no: u64) {
@@ -828,6 +851,8 @@ fn tick(app: &AppHandle, tick_no: u64) {
             .and_then(|id| inner.windows.get(id)?.id());
         if let Some(rec) = inner.recording.as_mut() {
             failed = rec.maintain(window);
+            let mic = rec.mic().map(str::to_string);
+            show_mic(app, &mut inner, mic);
         }
     }
     if inner.hide_at.is_some_and(|t| Instant::now() >= t) {

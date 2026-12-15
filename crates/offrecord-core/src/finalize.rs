@@ -218,7 +218,8 @@ fn build(
 
     // Mono mix for playback: both channels, or only the meeting side if the
     // microphone was not captured.
-    let mix_filter = match (stereo, info.mic_captured) {
+    let has_mic = session.has_mic();
+    let mix_filter = match (stereo, has_mic) {
         (true, true) => Some("pan=mono|c0=0.7*c0+0.7*c1"),
         (true, false) => Some("pan=mono|c0=c1"),
         (false, _) => None,
@@ -330,7 +331,7 @@ fn build(
             Ok(rel)
         };
         let remote = split("c1", "remote")?;
-        let mic = if info.mic_captured {
+        let mic = if has_mic {
             Some(split("c0", "mic")?)
         } else {
             None
@@ -413,7 +414,7 @@ fn build(
         mime_type: Some(info.mime_type.clone()),
         interrupted: session.state == SessionState::Interrupted,
         stop_reason: session.progress.stop.as_ref().map(|s| s.reason.clone()),
-        mic_captured: info.mic_captured,
+        mic_captured: has_mic,
     });
     meeting.stages.finalize = Stage::done();
     meeting.save(work)?;

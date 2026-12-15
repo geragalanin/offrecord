@@ -483,7 +483,9 @@ tested on real calls yet.
    (`kAudioProcessPropertyDevices`, which answers only for the input scope) or
    the default input, and follows it when the user picks another one in the
    app. If it can't be opened, the default one is recorded and the call's is
-   tried again after a minute. A virtual device counts only when it is the system's default too: call
+   tried again after a minute. Without any microphone the recording begins all
+   the same and takes the first that is connected; a `mic_device` line in the
+   timeline tells finalizing that there is a voice to keep. A virtual device counts only when it is the system's default too: call
    apps install loopback devices of their own ("Microsoft Teams Audio"), which
    have the computer's sound and not the user's voice.
    Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)

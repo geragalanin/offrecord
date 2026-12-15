@@ -98,7 +98,16 @@ fn mean_volume_db(ff: &Ffmpeg, file: &Path) -> f64 {
         .unwrap()
 }
 
-fn record(staging: &Path, segments: &[&Path], mime: &str) {
+/// How the microphone took part in a recording.
+#[derive(Clone, Copy, PartialEq)]
+enum Mic {
+    FromTheStart,
+    /// None was connected when the recording began.
+    Later,
+    Never,
+}
+
+fn record(staging: &Path, segments: &[&Path], mime: &str, mic: Mic) {
     let (mut w, _) = SessionWriter::open(staging, ID).unwrap();
     let mut seq = 1;
     w.apply(&ClientMessage::Start {
@@ -112,11 +121,19 @@ fn record(staging: &Path, segments: &[&Path], mime: &str) {
             mode: RecordingMode::Video,
             mime_type: mime.into(),
             language: Some("auto".into()),
-            mic_captured: true,
+            mic_captured: mic == Mic::FromTheStart,
             client: Some("test".into()),
         },
     })
     .unwrap();
+    if mic == Mic::Later {
+        seq += 1;
+        w.apply(&ClientMessage::Timeline {
+            seq,
+            event: serde_json::json!({"kind": "mic_device", "name": "Headset"}),
+        })
+        .unwrap();
+    }
     for (i, seg) in segments.iter().enumerate() {
         let bytes = std::fs::read(seg).unwrap();
         // Split each segment into ~4 KB chunks, like 1-second recorder slices.
@@ -170,7 +187,7 @@ fn run_case(mp4: bool) {
     let seg1 = src.join(format!("b.{ext}"));
     make_segment(&ff, &seg0, mp4);
     make_segment(&ff, &seg1, mp4);
-    record(&staging, &[&seg0, &seg1], mime);
+    record(&staging, &[&seg0, &seg1], mime, Mic::FromTheStart);
 
     let session = StagedSession::read(&staging.join(ID)).unwrap();
     assert_eq!(session.state, SessionState::Completed);
@@ -222,4 +239,43 @@ fn finalizes_fragmented_mp4_recording() {
 #[test]
 fn finalizes_webm_recording() {
     run_case(false);
+}
+
+/// Finalizes a recording whose left channel has a tone.
+fn finalize_with(ff: &Ffmpeg, mic: Mic) -> (tempfile::TempDir, std::path::PathBuf, Meeting) {
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let seg = tmp.path().join("a.webm");
+    make_segment(ff, &seg, false);
+    record(&staging, &[&seg], "video/webm;codecs=vp9,opus", mic);
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    let dir = finalize_session(ff, &session, &tmp.path().join("library")).unwrap();
+    let meeting = Meeting::load(&dir).unwrap();
+    (tmp, dir, meeting)
+}
+
+#[test]
+fn a_microphone_connected_during_the_call_is_kept() {
+    let Some(ff) = Ffmpeg::locate()
+        .ok()
+        .filter(|ff| ff.has_encoder("libvpx-vp9"))
+    else {
+        eprintln!("ffmpeg or its test encoder not found; skipping");
+        return;
+    };
+    let (_tmp, dir, m) = finalize_with(&ff, Mic::Later);
+    assert!(m.recording.unwrap().mic_captured);
+    let mic = mean_volume_db(&ff, &dir.join(m.tracks.unwrap().mic));
+    assert!(mic > -30.0, "mic track has the tone: {mic} dB");
+    let mix = mean_volume_db(&ff, &dir.join(m.media.unwrap().file));
+    assert!(mix > -30.0, "and so has the playback: {mix} dB");
+
+    let (_tmp, dir, m) = finalize_with(&ff, Mic::Never);
+    assert!(!m.recording.unwrap().mic_captured);
+    assert!(m.tracks.is_none());
+    let mix = mean_volume_db(&ff, &dir.join(m.media.unwrap().file));
+    assert!(
+        mix < -60.0,
+        "a channel without a microphone stays out: {mix} dB"
+    );
 }

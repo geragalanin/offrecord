@@ -29,6 +29,10 @@ const LOCK_RETRY: Duration = Duration::from_millis(10);
 /// for this long: otherwise each edit, and each thread in the queue, would
 /// take another [`LOCK_WAIT`] while the other process hangs.
 const LOCK_STUCK_FOR: Duration = Duration::from_secs(60);
+/// How long a change waits in that time. Not zero: a process that starts a
+/// child holds a copy of every open file, the lock file included, until the
+/// child runs its program, so a lock freed a moment ago can still look held.
+const LOCK_GRACE: Duration = Duration::from_millis(200);
 /// Current schema version of `meeting.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -529,7 +533,7 @@ fn turn(dir: &Path) -> Turn {
 /// is free again is still taken at once.
 fn lock_in_turn(dir: &Path, gave_up: &mut Option<Instant>, wait: Duration) -> Option<File> {
     let stuck = gave_up.is_some_and(|at| at.elapsed() < LOCK_STUCK_FOR);
-    let lock = lock_folder(dir, if stuck { Duration::ZERO } else { wait });
+    let lock = lock_folder(dir, if stuck { LOCK_GRACE.min(wait) } else { wait });
     *gave_up = lock.is_none().then(Instant::now);
     lock
 }
@@ -712,6 +716,23 @@ mod tests {
 
         drop(theirs);
         assert!(lock_in_turn(tmp.path(), &mut gave_up, wait).is_some());
+        assert!(gave_up.is_none());
+    }
+
+    #[test]
+    fn a_lock_freed_while_waiting_once_is_taken() {
+        // A child process that is starting holds the lock a moment longer
+        // than the process that dropped it.
+        let (tmp, _) = saved_meeting();
+        let mut gave_up = Some(Instant::now());
+        let child = lock_folder(tmp.path(), Duration::ZERO).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                drop(child);
+            });
+            assert!(lock_in_turn(tmp.path(), &mut gave_up, LOCK_WAIT).is_some());
+        });
         assert!(gave_up.is_none());
     }
 

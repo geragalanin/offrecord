@@ -1,0 +1,57 @@
+# Opens pull requests that keep dependencies current, so that a fix for a
+# vulnerability is a small step and not a jump over a year of releases.
+#
+# These are the weekly version updates. The security updates, which open a pull
+# request as soon as an advisory is published, are a repository setting
+# (Settings → Advanced Security), and Dependabot has none for Bun: the audit
+# job in ci.yml covers both lockfiles.
+# More in docs/development.md, "Dependency updates".
+
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      # Apple's frameworks: released together, and they only compile together.
+      objc2:
+        patterns: ["objc2*", "block2", "dispatch2"]
+      # The routine updates in one pull request. Breaking ones come one by
+      # one; for crates below 1.0 Dependabot counts a minor version as one.
+      cargo-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    # A crate and an npm package of Tauri's have to share their major and minor
+    # version, and a pull request updates only one of the two: those versions
+    # are raised by hand, on both sides at once. A patch of a plugin can still
+    # bring a newer Tauri along; tauri-versions.test.ts notices. Security
+    # updates are not held back.
+    ignore:
+      - dependency-name: "tauri*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: bun
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      # On their own: TypeScript, because the workspaces are on different
+      # majors and Dependabot would raise them all to the newest, and WXT,
+      # which is below 1.0 and may break in a minor version.
+      npm-minor-and-patch:
+        patterns: ["*"]
+        exclude-patterns: [typescript, wxt]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "@tauri-apps/*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

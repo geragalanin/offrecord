@@ -2,8 +2,9 @@ name: CI
 
 # Pull requests are checked on Linux and Windows, the systems nobody here
 # can run; everyone works on a Mac and runs the checks there before pushing
-# (CLAUDE.md). macOS is checked after a merge to main and when asked for
-# (Run workflow), and every release builds and checks it in full.
+# (CLAUDE.md). macOS is checked after a merge to main, when asked for (Run
+# workflow) and on Dependabot's Rust updates, which nobody ran on a Mac;
+# every release builds and checks it in full.
 on:
   push:
     branches: [main]
@@ -24,7 +25,7 @@ jobs:
         # runners ran out of capacity and left the job unstarted until it was
         # cancelled. The code checked is the same on either (ROADMAP).
         os: >-
-          ${{ github.event_name == 'pull_request'
+          ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'dependabot/cargo/')
             && fromJSON('["ubuntu-latest", "windows-latest"]')
             || fromJSON('["macos-26-intel", "ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
@@ -83,3 +84,23 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build:extension
+
+  # Fails when a lockfile has a dependency with a known vulnerability. Both
+  # tools read the lockfile alone, so nothing is installed or built.
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Crates that are only unmaintained are listed without failing.
+      - run: cargo audit
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ !cancelled() }}
+      # Only `dependencies` and what they bring: an advisory for a build tool
+      # should not block an unrelated pull request.
+      - run: bun audit --prod --audit-level=moderate
+        if: ${{ !cancelled() }}

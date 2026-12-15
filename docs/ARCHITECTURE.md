@@ -139,10 +139,10 @@ Rules:
     holds the lock for over 5 seconds, the change is saved without it and the
     log says so: a rare lost edit is better than a library that can't be
     edited or a window that hangs. For the next minute, changes of that
-    meeting wait for the lock only 200 ms. Not zero: a process starting a
-    child (the app runs ffmpeg) holds copies of its open files, the lock file
-    included, until the child runs its program, so a lock released a moment
-    ago can look held for a few milliseconds. A lock also doesn't reach another
+    meeting wait for the lock only 200 ms. Not zero: a child process that is
+    starting (the app runs ffmpeg) gets a copy of every open file, the lock
+    file included, and keeps it until it runs its program, so a lock released
+    a moment ago can look held for a few milliseconds. A lock also doesn't reach another
     computer through a synced folder; there the sync tool decides which copy
     wins.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.

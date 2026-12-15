@@ -25,13 +25,14 @@ pub const LOCK_FILE: &str = ".meeting.lock";
 /// track of it, and UI commands wait on the main thread.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const LOCK_RETRY: Duration = Duration::from_millis(10);
-/// After giving up on a lock, changes of that meeting don't wait for it again
+/// After giving up on a lock, changes of that meeting wait only [`LOCK_GRACE`]
 /// for this long: otherwise each edit, and each thread in the queue, would
 /// take another [`LOCK_WAIT`] while the other process hangs.
 const LOCK_STUCK_FOR: Duration = Duration::from_secs(60);
-/// How long a change waits in that time. Not zero: a process that starts a
-/// child holds a copy of every open file, the lock file included, until the
-/// child runs its program, so a lock freed a moment ago can still look held.
+/// How long a change waits in that time. Not zero: a child process that is
+/// starting gets a copy of every open file, the lock file included, and keeps
+/// it until it runs its program, so a lock freed a moment ago can still look
+/// held for a few milliseconds.
 const LOCK_GRACE: Duration = Duration::from_millis(200);
 /// Current schema version of `meeting.json`.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -530,7 +531,7 @@ fn turn(dir: &Path) -> Turn {
 }
 
 /// [`lock_folder`] that waits only once for a process that hangs. A lock that
-/// is free again is still taken at once.
+/// is free again is still taken within [`LOCK_GRACE`].
 fn lock_in_turn(dir: &Path, gave_up: &mut Option<Instant>, wait: Duration) -> Option<File> {
     let stuck = gave_up.is_some_and(|at| at.elapsed() < LOCK_STUCK_FOR);
     let lock = lock_folder(dir, if stuck { LOCK_GRACE.min(wait) } else { wait });

@@ -155,7 +155,8 @@ function TagPicker({
             onKeyDown={onKeyDown}
             placeholder={library.length ? "Find or create a tag" : "New tag"}
             aria-label="Tag"
-            className="h-7 border-0 px-1.5 focus:border-0"
+            bare
+            className="h-7 px-1.5"
           />
         </div>
         <div className="max-h-64 overflow-y-auto p-1" role="listbox" aria-label="Tags">

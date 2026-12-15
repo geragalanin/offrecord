@@ -103,9 +103,14 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+/* The keyboard focus ring. In the base layer so that a component's own focus
+   style (text fields, `outline-none`) wins over it: outside the layers this
+   rule beat every utility and drew a second ring around the fields. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
 }
 
 ::-webkit-scrollbar {

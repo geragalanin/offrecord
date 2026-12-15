@@ -209,7 +209,7 @@ Rules:
   (Settings says so).
   - The new folder can be the old one by another path, such as a network drive
     mounted twice, where copying and deleting would delete everything. A marker
-    file made in one and seen in the other tells. And a copy never takes the
+    file made in one, whose name is then taken in the other, tells. And a copy never takes the
     place of something that is there, it gets a number, so even unnoticed
     nothing would be lost.
   - Meanwhile no job, import or "keep audio only" run works in the library

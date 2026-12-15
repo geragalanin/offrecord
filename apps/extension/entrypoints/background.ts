@@ -357,6 +357,7 @@ export default defineBackground(() => {
     try {
       const { sessionId } = await getState();
       let missed = false;
+      let wasLoaded = false;
       for (;;) {
         const state = await getState();
         const recorded = state.tabId === tabId && state.status === "recording";
@@ -364,21 +365,24 @@ export default defineBackground(() => {
         if (!recorded || state.sessionId !== sessionId || !page) return;
         const call = await askPage(tabId);
         const tab = await browser.tabs.get(tabId).catch(() => null);
+        const isLoaded = tab?.status !== "loading";
         if (call) {
           // Reloaded: the new page may have told the mute state before the
           // microphone was silenced here.
           if (missed) await followCall(tabId, call);
           missed = false;
           // It answers until the next page replaces it.
-          if (tab?.status !== "loading") return;
+          if (isLoaded) return;
         } else if (missed) {
           // Before the call the next page may be the one that leads into it
-          // (a reload, "Continue on this browser"), and answers once loaded.
-          if (page.sawInCall || tab?.status !== "loading") return await stop("call-ended");
+          // (a reload, "Continue on this browser"), and answers soon after it
+          // has loaded.
+          if (page.sawInCall || (isLoaded && wasLoaded)) return await stop("call-ended");
         } else {
           missed = true;
           await toOffscreen({ target: "offscreen", type: "mute", muted: null }).catch(() => {});
         }
+        wasLoaded = isLoaded;
         await new Promise((resolve) => setTimeout(resolve, PAGE_CHECK_MS));
       }
     } finally {

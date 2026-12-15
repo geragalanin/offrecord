@@ -256,9 +256,11 @@ describe("a tab that leaves the call page", () => {
     page = undefined;
     changes("loading");
     await vi.advanceTimersByTimeAsync(6_000);
+    // Loaded, but its script takes a moment more.
+    status = "complete";
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(told()).toMatchObject([{ type: "mute", muted: null }]);
     page = lobby;
-    status = "complete";
     await vi.advanceTimersByTimeAsync(1_000);
     expect(told().at(-1)).toMatchObject({ type: "mute", muted: false });
 

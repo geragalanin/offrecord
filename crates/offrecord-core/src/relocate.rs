@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::library::{INCOMING_DIR, incoming_dir};
-use crate::meeting::MEETING_FILE;
+use crate::meeting::{MEETING_FILE, new_id};
 
 /// Where copies wait until all of them are there. Not a name that
 /// [`crate::import::clean_up`] deletes: if a disk is pulled out right after a
@@ -85,23 +85,25 @@ enum Relation {
     Apart,
 }
 
-/// How two folders relate, found out with a file.
+/// How two folders relate, found out with a file. The name is new each time and
+/// is never looked up before it is created: a network drive remembers for a
+/// while that a file is not there, also after it was made through another path.
 fn relation(from: &Path, to: &Path) -> io::Result<Relation> {
-    let name = format!(".offrecord-move-{}", std::process::id());
+    let name = format!(".offrecord-move-{}", new_id());
     let (a, b) = (from.join(&name), to.join(&name));
-    // What an earlier try left, which would look like the same folder.
-    let _ = fs::remove_file(&b);
-    File::create(&a)?;
-    let relation = if b.symlink_metadata().is_ok() {
-        Relation::Same
-    } else if fs::rename(&a, &b).is_ok() {
-        Relation::OneVolume
-    } else {
-        Relation::Apart
+    if File::create_new(&a).is_err() {
+        // A disk that can only be read: copied from, and nothing is deleted.
+        return Ok(Relation::Apart);
+    }
+    let relation = match File::create_new(&b) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Relation::Same),
+        Err(e) => Err(e),
+        Ok(_) if fs::rename(&a, &b).is_ok() => Ok(Relation::OneVolume),
+        Ok(_) => Ok(Relation::Apart),
     };
     let _ = fs::remove_file(&a);
     let _ = fs::remove_file(&b);
-    Ok(relation)
+    relation
 }
 
 /// `path`, or `path (2)`, `path (3)`... when something has that name.
@@ -229,12 +231,30 @@ struct Copied {
 }
 
 impl Copied {
-    /// Whether every file is there in full.
+    /// Whether every file is there in full. They are counted too: two names
+    /// that the new disk takes for one would both find the same file.
     fn is_whole(&self) -> bool {
-        self.files.iter().all(|(file, stamp)| {
-            fs::metadata(self.dir.join(file)).is_ok_and(|m| m.len() == stamp.bytes)
-        })
+        let mut there = BTreeMap::new();
+        if stamp_files(&self.dir, Path::new(""), &mut there).is_err() {
+            return false;
+        }
+        let files: Vec<_> = self
+            .files
+            .iter()
+            .filter(|(f, _)| !is_mac_extra(f))
+            .collect();
+        there.keys().filter(|f| !is_mac_extra(f)).count() >= files.len()
+            && files.iter().all(|(file, stamp)| {
+                fs::metadata(self.dir.join(file)).is_ok_and(|m| m.len() == stamp.bytes)
+            })
     }
+}
+
+/// `._name`, where macOS keeps a file's attributes on disks that have no room
+/// for them. It adds and rewrites these by itself.
+fn is_mac_extra(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"._"))
 }
 
 /// Copies every item of `from` into `copies`, again where something changed
@@ -557,6 +577,47 @@ mod tests {
         assert!(whole(&from, Path::new("2026/Two (2)")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_library_that_can_only_be_read_is_copied() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, from, to, items) = libraries();
+        let mode = |m| {
+            for dir in [&from, &from.join("2025"), &from.join("2026")] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(m)).unwrap();
+            }
+        };
+        mode(0o555);
+        // Root writes there all the same.
+        if File::create(from.join("x")).is_err() {
+            let left = move_library(&from, &to, || Ok(())).unwrap();
+            assert_eq!(left, 2);
+            assert!(items.iter().all(|i| whole(&to, i)));
+        }
+        mode(0o755);
+    }
+
+    #[test]
+    fn a_copy_is_whole_with_every_file_in_full() {
+        let (_tmp, from, to, [one, _]) = libraries();
+        fs::write(from.join(&one).join("._video.mp4"), "attributes").unwrap();
+        let mut copied = copy_all(&from, &to).unwrap();
+        let copy = copied.get_mut(&one).unwrap();
+        assert!(copy.is_whole());
+        let dir = copy.dir.join("One");
+        // macOS rewrites these by itself.
+        fs::write(dir.join("._video.mp4"), "other attributes").unwrap();
+        assert!(copy.is_whole());
+        // Two names that became one file, which both find there.
+        let video = copy.files[Path::new("One/video.mp4")];
+        copy.files
+            .insert("One/./video.mp4/../VIDEO.mp4".into(), video);
+        assert!(!copy.is_whole());
+        copy.files.retain(|f, _| !f.ends_with("VIDEO.mp4"));
+        fs::write(dir.join("video.mp4"), "cut off").unwrap();
+        assert!(!copy.is_whole());
+    }
+
     #[test]
     fn folders_tell_how_they_relate() {
         let (_tmp, from, to, _) = libraries();
@@ -567,8 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn names_that_are_one_on_the_new_disk_stay_two_meetings() {
-        // As on a Mac, where "ONE" is "One"; elsewhere they are two anyway.
+    fn a_name_taken_in_another_case_gets_a_number_where_that_is_one_name() {
         let (_tmp, from, to, [one, _]) = libraries();
         add(&to, "2025", "ONE");
         by_copy(&from, &to, || Ok(())).unwrap();

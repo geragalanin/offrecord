@@ -15,7 +15,7 @@ use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::storage::{MeetingSize, meeting_size};
 use offrecord_core::templates::{self, Template};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{fsutil, naming, paths, secrets, speakers, stt, tags};
+use offrecord_core::{fsutil, naming, paths, relocate, secrets, speakers, stt, tags};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -363,29 +363,6 @@ pub enum LibraryChange {
     Move,
 }
 
-fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
-    // Different volume: copy, then delete the original.
-    copy_dir(from, to)?;
-    std::fs::remove_dir_all(from)
-}
-
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) -> CmdResult<Config> {
     let state = app.state::<AppState>();
@@ -394,8 +371,26 @@ pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) ->
     let new_dir = new_dir.canonicalize().map_err(err)?;
     let old = state.config().library_dir.filter(|d| d.is_dir());
 
+    // Whoever works in the library keeps its path until done: a recording
+    // being saved or a file being imported would end up in the old folder.
+    let wait = "Wait until recording and processing finish, then try again.";
+    let _changing = state.library_use.try_write().map_err(|_| wait)?;
+    // Queued jobs hold paths of the old folder too.
+    if !state.busy.lock().expect("lock").is_empty() {
+        return Err(wait.into());
+    }
+    let use_new_dir = {
+        let (app, new_dir) = (app.clone(), new_dir.clone());
+        move || {
+            let state = app.state::<AppState>();
+            let mut config = state.config.write().expect("config lock");
+            let old = config.library_dir.replace(new_dir);
+            config.save().inspect_err(|_| config.library_dir = old)
+        }
+    };
+
     if change == LibraryChange::Move {
-        let old = old.clone().ok_or("There is no current library to move.")?;
+        let old = old.ok_or("There is no current library to move.")?;
         let old = old.canonicalize().map_err(err)?;
         if old == new_dir {
             return Err("That is already the library folder.".into());
@@ -403,55 +398,29 @@ pub async fn set_library(app: AppHandle, path: String, change: LibraryChange) ->
         if new_dir.starts_with(&old) || old.starts_with(&new_dir) {
             return Err("Choose a folder outside the current library.".into());
         }
-        if !state.busy.lock().expect("lock").is_empty()
-            || list_sessions(&paths::staging_dir())
-                .unwrap_or_default()
-                .iter()
-                .any(|s| s.state == SessionState::Recording)
+        if list_sessions(&paths::staging_dir())
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.state == SessionState::Recording)
         {
-            return Err("Wait until recording and processing finish, then try again.".into());
+            return Err(wait.into());
         }
-        let (from, to) = (old.clone(), new_dir.clone());
-        tauri::async_runtime::spawn_blocking(move || -> std::io::Result<()> {
-            for entry in std::fs::read_dir(&from)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let n = name.to_string_lossy();
-                // Year folders hold meetings; skip our temp dir and stray files.
-                if !entry.file_type()?.is_dir() || n.starts_with('.') {
-                    continue;
-                }
-                let target = to.join(&name);
-                if target.exists() {
-                    // Merge year folders meeting by meeting.
-                    for m in std::fs::read_dir(entry.path())? {
-                        let m = m?;
-                        let dest = target.join(m.file_name());
-                        if !dest.exists() {
-                            move_dir(&m.path(), &dest)?;
-                        }
-                    }
-                } else {
-                    move_dir(&entry.path(), &target)?;
-                }
-            }
-            Ok(())
+        let to = new_dir.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            relocate::move_library(&old, &to, use_new_dir)
         })
         .await
         .map_err(err)?
-        .map_err(|e| format!("Moving recordings failed: {e}"))?;
+        .map_err(|e| {
+            format!("Moving recordings failed: {e}. They are still in the current folder.")
+        })?;
+    } else {
+        use_new_dir().map_err(err)?;
     }
-
-    let config = {
-        let mut config = state.config.write().expect("config lock");
-        config.library_dir = Some(new_dir.clone());
-        config.save().map_err(err)?;
-        config.clone()
-    };
     let _ = app.asset_protocol_scope().allow_directory(&new_dir, true);
     state.rebuild_index();
     changed(&app, None);
-    Ok(config)
+    Ok(state.config())
 }
 
 // ---------- meetings ----------

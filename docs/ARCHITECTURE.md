@@ -192,6 +192,25 @@ Rules:
   has changed for an hour (`import::clean_up`, after launch and a few times a
   day), but only if the original was copied (`copy-<id>`): a folder that a
   file was moved into may hold the only copy of it.
+- Moving the library (`offrecord_core::relocate`) never leaves a recording in
+  neither place. On the same volume each meeting folder is renamed, and renamed
+  back if one fails. To another volume everything is copied first, then the app
+  switches to the new folder, and only then are the originals deleted: a full
+  disk, a pulled cable or a quit before that leaves the old library whole and
+  in use. Copies wait in `.offrecord-incoming/copy-library` until all of them
+  are there, so a half-copied meeting is never taken for a moved one. Only what
+  was copied is deleted, never a whole year folder, because something may have
+  been added to it meanwhile, and a meeting that changed after its copy stays.
+  - Meanwhile no job, import or "keep audio only" run works in the library
+    (`AppState::library_use`): each holds it for reading, changing the folder
+    for writing. The folder can't be changed while one runs, since it would put
+    its result into the old folder, and one that comes during the move, such as
+    a call to be saved, waits and then uses the new folder. An update doesn't
+    restart the app then either, and the dialog stays open, so that no meeting
+    is edited in the app after it was copied.
+  - What moves: everything in the year folders, and from folders of the user's
+    own only the meetings. A library can be a folder such as Documents, which
+    has other things in it.
 - The app rebuilds the index at launch and then checks the library folder
   every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
   that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`

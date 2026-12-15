@@ -114,7 +114,10 @@ function LibraryFolder({ info }: { info: AppInfo }) {
 
   const choose = async () => {
     const picked = await open({ directory: true, title: "Choose the library folder" });
-    if (typeof picked === "string") setPending(picked);
+    if (typeof picked === "string") {
+      setError(null);
+      setPending(picked);
+    }
   };
   const apply = async (change: "use" | "move") => {
     if (!pending) return;
@@ -158,12 +161,16 @@ function LibraryFolder({ info }: { info: AppInfo }) {
       ) : null}
       <Dialog
         open={pending !== null}
-        onOpenChange={(o) => !o && setPending(null)}
+        // Stays until a move is done: nothing would stop it, and an error
+        // would show in a closed dialog.
+        onOpenChange={(o) => !o && !busy && setPending(null)}
         title="Change the library folder"
         description={<span className="selectable break-all">{pending}</span>}
         footer={
           <>
-            <Button onClick={() => setPending(null)}>Cancel</Button>
+            <Button disabled={busy} onClick={() => setPending(null)}>
+              Cancel
+            </Button>
             {current ? (
               <Button loading={busy} onClick={() => void apply("use")}>
                 Start a new library
@@ -197,6 +204,9 @@ function LibraryFolder({ info }: { info: AppInfo }) {
               Folders in Documents, Desktop or cloud drives can be synced or protected by macOS.
               Large video files sync slowly; a folder like ~/Offrecord avoids that.
             </Notice>
+          ) : null}
+          {busy && current ? (
+            <Notice>Moving to another disk can take a while. Keep Offrecord open.</Notice>
           ) : null}
           {error ? <Notice tone="danger">{error}</Notice> : null}
         </div>

@@ -80,7 +80,9 @@ pub fn audio_only_estimate(state: State<'_, AppState>, id: String) -> CmdResult<
 
 #[tauri::command]
 pub async fn keep_audio_only(app: AppHandle, id: String) -> CmdResult<KeptAudio> {
-    let dir = meeting_dir(&app.state::<AppState>(), &id)?;
+    let state = app.state::<AppState>();
+    let _using = state.library_use.read().await;
+    let dir = meeting_dir(&state, &id)?;
     let handle = app.clone();
     let meeting = id.clone();
     let kept = tauri::async_runtime::spawn_blocking(move || {
@@ -193,10 +195,13 @@ fn run_bulk(app: &AppHandle, targets: Vec<VideoMeeting>, automatic: bool) -> Bul
 /// Starts keeping audio only for every recording older than `days`, in the
 /// background. Returns how many recordings it will go through.
 fn start_bulk(app: &AppHandle, days: u32, automatic: bool) -> CmdResult<usize> {
-    let library = app
-        .state::<AppState>()
-        .library()
-        .ok_or("No library folder is set.")?;
+    let state = app.state::<AppState>();
+    let using = state
+        .library_use
+        .clone()
+        .try_read_owned()
+        .map_err(|_| "Wait until the library has moved.")?;
+    let library = state.library().ok_or("No library folder is set.")?;
     let targets = older_than(&library, days);
     if targets.is_empty() {
         return Ok(0);
@@ -208,6 +213,7 @@ fn start_bulk(app: &AppHandle, days: u32, automatic: bool) -> CmdResult<usize> {
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let result = run_bulk(&handle, targets, automatic);
+        drop(using);
         BULK_RUNNING.store(false, Ordering::SeqCst);
         tracing::info!(
             converted = result.converted,

@@ -24,6 +24,7 @@ pub mod pipeline;
 pub mod pricing;
 pub mod protocol;
 pub mod providers;
+pub mod relocate;
 pub mod secrets;
 pub mod speakers;
 pub mod speech;

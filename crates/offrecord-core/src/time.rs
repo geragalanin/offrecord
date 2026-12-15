@@ -8,9 +8,9 @@
 //! these strings meets one format, old values and new alike. Reading accepts
 //! any RFC 3339 time, `+00:00` and other offsets included.
 //!
-//! Local time is the system time zone ([`TimeZone::system`]). Code that
-//! depends on it takes a [`ZonedDateTime`] or a [`TimeZone`], so tests can
-//! give it a zone with daylight saving time.
+//! Local time is the system time zone ([`system_zone`]). Code that depends on
+//! it takes a [`ZonedDateTime`] or a [`TimeZone`], so tests can give it a
+//! zone with daylight saving time.
 
 use std::fmt;
 
@@ -24,9 +24,23 @@ pub fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()
 }
 
+/// The system time zone as it is now. jiff keeps the one it found for five
+/// minutes, but a laptop changes zones on arrival and chrono, used before,
+/// saw that within a second: a recording saved then is named by the new
+/// zone's clock.
+pub fn system_zone() -> TimeZone {
+    jiff::tz::reset_system_time_zone_cache();
+    TimeZone::system()
+}
+
 /// `t` in the system time zone.
 pub fn local(t: Timestamp) -> ZonedDateTime {
-    t.to_zoned_datetime(TimeZone::system())
+    t.to_zoned_datetime(system_zone())
+}
+
+/// Now, in the system time zone.
+pub fn now_local() -> ZonedDateTime {
+    local(Timestamp::now())
 }
 
 /// How many fractional digits chrono wrote: none for a whole second, else

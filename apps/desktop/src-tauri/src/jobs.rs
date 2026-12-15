@@ -445,7 +445,7 @@ pub fn within_budget(config: &Config) -> bool {
     if !config.pause_when_over_budget {
         return true;
     }
-    let now = offrecord_core::time::ZonedDateTime::now();
+    let now = offrecord_core::time::now_local();
     let spent =
         usage::summarize(&usage::read(), usage::Period::ThisMonth.start(&now), &now).this_month_usd;
     let ok = spent < budget;

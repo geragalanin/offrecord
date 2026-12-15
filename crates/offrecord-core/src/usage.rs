@@ -302,7 +302,7 @@ mod tests {
         let read = read_from(&path);
         assert_eq!(read, records);
 
-        let now = ZonedDateTime::now();
+        let now = crate::time::now_local();
         let week = summarize(&read, Period::Last7Days.start(&now), &now);
         assert!((week.total_usd - 0.15).abs() < 1e-9);
         assert!((week.transcription_usd - 0.10).abs() < 1e-9);

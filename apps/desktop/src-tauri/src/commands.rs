@@ -13,7 +13,7 @@ use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::storage::{MeetingSize, meeting_size};
 use offrecord_core::templates::{self, Template};
-use offrecord_core::time::{self, Timestamp, ZonedDateTime};
+use offrecord_core::time::{self, Timestamp};
 use offrecord_core::transcript::Transcript;
 use offrecord_core::{fsutil, naming, paths, relocate, secrets, speakers, stt, tags};
 use serde::{Deserialize, Serialize};
@@ -1172,7 +1172,7 @@ pub fn usage_summary(
     period: offrecord_core::usage::Period,
 ) -> UsageView {
     use offrecord_core::usage;
-    let now = ZonedDateTime::now();
+    let now = time::now_local();
     let config = state.config();
     UsageView {
         summary: usage::summarize(&usage::read(), period.start(&now), &now),

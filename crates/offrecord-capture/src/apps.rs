@@ -44,7 +44,12 @@ pub const ZOOM: CallApp = CallApp {
     name: "Zoom",
     short_name: "Zoom",
     call_noun: "meeting",
-    bundle_ids: &["us.zoom.xos"],
+    // Meetings run in `us.zoom.xos` (Zoom 7.2). The app also carries helpers
+    // with ids of their own that can hold a call (`us.zoom.ZoomMeeting`,
+    // `.ZoomHybridConf`, `.ZoomPhone`) or its devices (`.caphost`,
+    // `.CptHost`), so the prefix covers them all. The first id is the app
+    // itself: its icon shows in the prompt.
+    bundle_ids: &["us.zoom.xos", "us.zoom"],
 };
 
 pub const WEBEX: CallApp = CallApp {
@@ -68,7 +73,7 @@ pub const SLACK: CallApp = CallApp {
 /// FaceTime is not listed yet: its audio runs in `com.apple.avconferenced`,
 /// which also serves phone calls relayed from an iPhone, so it needs its own
 /// rules before it can be added.
-pub const CALL_APPS: &[CallApp] = &[TEAMS, ZOOM, WEBEX, SLACK];
+pub const CALL_APPS: &[CallApp] = &[ZOOM, TEAMS, WEBEX, SLACK];
 
 /// Bundle id prefixes that are never treated as call apps, even if a future
 /// entry would match them by accident.
@@ -132,11 +137,23 @@ mod tests {
     }
 
     #[test]
+    fn zoom_and_its_helpers_match() {
+        for id in [
+            "us.zoom.xos",
+            "us.zoom.ZoomMeeting",
+            "us.zoom.ZoomPhone",
+            "us.zoom.caphost",
+        ] {
+            assert_eq!(app_for_bundle(id).map(|a| a.id), Some("zoom"));
+        }
+        assert!(app_for_bundle("us.zoomer").is_none());
+    }
+
+    #[test]
     fn browsers_never_match() {
         assert!(is_browser("com.google.Chrome.helper"));
         assert!(is_browser("com.apple.Safari"));
         assert!(!is_browser("us.zoom.xos"));
-        assert_eq!(app_for_bundle("us.zoom.xos").map(|a| a.id), Some("zoom"));
         assert!(app_for_bundle("com.google.Chrome").is_none());
     }
 

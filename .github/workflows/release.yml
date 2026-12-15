@@ -382,7 +382,7 @@ jobs:
 
           **Linux** (x86_64): **Offrecord_${version}_amd64.deb** for Ubuntu and Debian (\`sudo apt install ./Offrecord_${version}_amd64.deb\`, which installs ffmpeg too), or **Offrecord_${version}_amd64.AppImage** anywhere else (make it executable; install ffmpeg with your package manager).
 
-          The Chrome extension comes with the app: Settings → Chrome extension. Recording calls in desktop apps (Teams, Zoom…) needs macOS 14.2; on Windows and Linux, record calls in Chrome. Offrecord from an earlier release updates itself (Settings → About).
+          The Chrome extension comes with the app: Settings → Chrome extension. Recording calls in desktop apps (Zoom, Teams…) needs macOS 14.2; on Windows and Linux, record calls in Chrome. Offrecord from an earlier release updates itself (Settings → About).
           EOF
           flags=(--draft --verify-tag --title "Offrecord $version" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes)
           if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi

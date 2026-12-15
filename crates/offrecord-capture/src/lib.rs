@@ -1,7 +1,8 @@
-//! Native call detection and recording for desktop call apps (Microsoft
-//! Teams first; Zoom, Webex and Slack are listed in [`apps`]).
+//! Native call detection and recording for desktop call apps: Zoom,
+//! Microsoft Teams, Webex and Slack (listed in [`apps`]).
 //!
 //! - [`detect`]: when to offer recording and when a call ended (pure logic).
+//! - [`window`]: which of the app's windows is the call (pure logic).
 //! - [`CallRecording`]: records the call app's audio (everyone else) and the
 //!   microphone into a staging session that the app finalizes like a
 //!   recording from the browser extension.
@@ -13,6 +14,7 @@ pub mod apps;
 pub mod detect;
 pub mod mixer;
 pub mod recorder;
+pub mod window;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -31,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 pub use apps::{CALL_APPS, CallApp};
 use recorder::{AudioCodec, Clock, Levels, Recorder, RecorderOptions, VideoInput};
+use window::CallWindow;
 
 /// A process that talks to the audio system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -136,6 +139,20 @@ pub fn frontmost_pid() -> Option<i32> {
     platform::frontmost_pid()
 }
 
+impl CallWindow {
+    /// Looks at the windows `app` has open now ([`CallWindow::observe`]).
+    pub fn look(&mut self, app: &CallApp) {
+        let before = self.id();
+        self.observe(
+            platform::host_now_ns() / 1_000_000,
+            &platform::app_windows(app),
+        );
+        if self.id() != before {
+            tracing::debug!(app = app.id, window = self.id(), "call window");
+        }
+    }
+}
+
 /// Brings an app to the front.
 pub fn activate(pid: i32) {
     platform::activate(pid)
@@ -173,6 +190,9 @@ pub struct StartOptions {
     /// Record the call window's video with this ffmpeg H.264 encoder
     /// (`None` = audio only).
     pub video_encoder: Option<String>,
+    /// The call's window ([`CallWindow::id`]); `None` while it has not been
+    /// on screen yet.
+    pub window: Option<u32>,
     /// Transcription language (`None` = auto).
     pub language: Option<String>,
     /// Recorder name for diagnostics, e.g. "Offrecord 0.1.0".
@@ -198,6 +218,7 @@ impl CallRecording {
             app,
             opts.record_mic,
             opts.video_encoder.is_some(),
+            opts.window,
             sink.clone(),
         )?;
         let mic = capture.mic_name();
@@ -295,13 +316,14 @@ impl CallRecording {
             .unwrap_or_default()
     }
 
-    /// Call every second or two: follows device and process changes.
+    /// Call every second or two: follows device and process changes, and the
+    /// call to another window (`None` = keep the last picture).
     /// Returns an error when the recording failed and should be stopped.
-    pub fn maintain(&mut self) -> Option<String> {
+    pub fn maintain(&mut self, window: Option<u32>) -> Option<String> {
         let (Some(capture), Some(recorder)) = (&mut self.capture, &self.recorder) else {
             return None;
         };
-        for event in capture.maintain() {
+        for event in capture.maintain(window) {
             recorder.timeline(event);
         }
         self.mic = capture.mic_name().or(self.mic.take());

@@ -98,7 +98,9 @@ when it has nothing to say); pushes do not trigger it again, a
 - **Call detection stays app-agnostic.** A listed app is in a call while one
   of its processes both records from a microphone and plays audio. Adding an
   app means listing its bundle ids in `offrecord_capture::apps`; no window
-  titles or other app internals that change with updates.
+  titles or other app internals that change with updates. The window to film is
+  followed from the start of the call the same way (`offrecord_capture::window`):
+  never "the newest" or "the front one" at the moment of recording.
 - **Agents connect through their own way in.** Settings → Agents opens an
   extension in Claude Desktop (`claude_extension.rs`), edits the config files
   of Codex (shared with the ChatGPT app) and Cursor and gives Claude Code a

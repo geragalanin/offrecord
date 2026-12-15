@@ -839,9 +839,10 @@ const callsStatus: CallsStatus = {
   detect: true,
   record_mic: true,
   shrink_prompt: false,
-  modes: { zoom: "audio" },
+  modes: { webex: "audio" },
   records_video: true,
   apps: [
+    { id: "zoom", name: "Zoom", short_name: "Zoom", ask: true, installed: true, icon: null },
     {
       id: "microsoft-teams",
       name: "Microsoft Teams",
@@ -850,7 +851,6 @@ const callsStatus: CallsStatus = {
       installed: true,
       icon: null,
     },
-    { id: "zoom", name: "Zoom", short_name: "Zoom", ask: true, installed: true, icon: null },
     { id: "webex", name: "Webex", short_name: "Webex", ask: true, installed: false, icon: null },
     { id: "slack", name: "Slack", short_name: "Slack", ask: false, installed: false, icon: null },
   ],

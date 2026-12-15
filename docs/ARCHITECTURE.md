@@ -12,7 +12,7 @@ model provider, using the user's own API keys.
 | Desktop app (`apps/desktop`) | Tauri v2, Rust + React 19 | Library UI, settings, onboarding, finalization and processing pipeline, installs helper binaries |
 | Extension (`apps/extension`) | Chrome MV3, WXT, TypeScript | Record button on Meet and Teams pages, tab + microphone capture, participant lists, streams chunks to the host |
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
-| Capture (`crates/offrecord-capture`) | Rust, Core Audio and ScreenCaptureKit (macOS) | Notices calls in desktop apps (Teams, Zoom, Webex, Slack) and records them into the same staging format |
+| Capture (`crates/offrecord-capture`) | Rust, Core Audio and ScreenCaptureKit (macOS) | Notices calls in desktop apps (Zoom, Teams, Webex, Slack) and records them into the same staging format |
 | Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, staging (`SessionWriter`), finalization, library scan/import, SQLite index, tags, ffmpeg, extension protocol, native host registration, keychain, providers, attribution, templates, usage, storage |
 | MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Stdio MCP server over the index and library files: reads meetings, changes nothing but tags |
 | CLI (`crates/offrecord-cli`) | Rust | Developer entry point to run the pipeline without the UI |
@@ -363,14 +363,16 @@ video.
 ## Recording flow (desktop call apps)
 
 Calls in desktop apps are noticed and recorded by the app itself, with no
-extension (macOS 14.2+; Microsoft Teams first, Zoom, Webex and Slack are
-listed in `offrecord_capture::apps` and work the same way).
+extension (macOS 14.2+). Zoom, Microsoft Teams, Webex and Slack are listed in
+`offrecord_capture::apps` and work the same way. Webex and Slack have not been
+tested on real calls yet.
 
 1. **Detection.** While Offrecord runs (also hidden in the menu bar), a thread
    in `apps/desktop/src-tauri/src/calls.rs` polls Core Audio's process list
    once a second (`kAudioHardwarePropertyProcessObjectList`,
    `kAudioProcessPropertyIsRunningInput` / `IsRunningOutput`): a call app
-   with a process (or helper, e.g. `com.microsoft.teams2.modulehost`) that
+   with a process (or helper, e.g. `com.microsoft.teams2.modulehost`; Zoom's
+   are all under `us.zoom`) that
    records from a microphone and plays audio for 2 s is in a call. Recording
    alone is not enough: Teams keeps the microphone on its join screen after a
    call ends, but stops playing there. The rule is the same for every app (no
@@ -404,14 +406,21 @@ listed in `offrecord_capture::apps` and work the same way).
 3. **Capture.** A Core Audio process tap (`CATapDescription`, stereo mixdown of
    all the app's processes, private, unmuted) inside a private tap-only
    aggregate device records what the call app plays: everyone else. A HAL
-   IOProc records the microphone the call app uses (or the default input).
+   IOProc records the microphone the call app has open
+   (`kAudioProcessPropertyDevices`, which answers only for the input scope) or
+   the default input, and follows it when the user picks another one in the
+   app. If it can't be opened, the default one is recorded and the call's is
+   tried again after a minute. A virtual device counts only when it is the system's default too: call
+   apps install loopback devices of their own ("Microsoft Teams Audio"), which
+   have the computer's sound and not the user's voice.
    Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
    aligns them by host time, resamples to 48 kHz, fixes drift and gaps, and
    writes stereo PCM (left = microphone, right = call app) into ffmpeg, which
    encodes Opus into a streaming WebM. When the call is recorded with video
    (the app's choice in Settings → Calls, or the prompt's toggle) and Screen
    Recording is allowed, ScreenCaptureKit also
-   captures that one window (never the rest of the screen) as NV12 frames
+   captures the call's window (never the rest of the screen, see
+   [below](#which-window-is-the-call)) as NV12 frames
    fitting 1280×720; a writer thread repeats the latest frame at 15 fps on the
    same host clock as the audio and feeds them to ffmpeg on a second pipe
    (fd 3), which encodes H.264 (VideoToolbox) next to the audio in a streaming
@@ -455,11 +464,57 @@ Microphone, and Screen Recording for video; Settings → Calls shows their statu
 Settings pane. Without Screen Recording the call is recorded as audio and a
 short notice says why when the recording starts.
 
+### Which window is the call
+
+A call app has more windows than the call: Zoom's home window (chats, the
+calendar), Teams' main window, tips on top of the meeting. Filming the wrong
+one loses the video and records something the user never meant to.
+`offrecord_capture::window` decides, from the app's window list
+(`CGWindowListCopyWindowInfo`) read once a second from the moment the call is
+noticed, before anyone presses Record:
+
+- The call's window is the app's front window when the call starts, or the
+  first one that comes up after it in the next 6 s: Zoom connects the audio a
+  second or two before it shows the meeting, over the home window or, if the
+  user likes, on a full screen of its own. A window that closes again within
+  10 s was a splash screen or a dialog, and the search starts over.
+- After that it stays the same window, also when it is minimized, on another
+  desktop or behind the app's other windows, so it doesn't matter when and
+  where the user presses Record. A minimized window sends no frames and the
+  video keeps the last one.
+- When it closes during the call, only a window made since the call started
+  takes its place (the call moved), and only if it opened less than 10 s before
+  or any time after: not the home window and not a chat that was already open.
+  Once the app has hung up nothing does: the call counts as ended 6 s later,
+  and by then Zoom shows its home window, sometimes with a pop-up.
+- If none of the app's windows has been on screen since the call started (it
+  was noticed from another desktop), recording starts with a black picture and
+  the window is filmed as soon as the user goes back to it.
+
+Floating panels, small windows and, where macOS tells, windows without a title
+(tips) don't count. Titles aren't compared, for the reason detection doesn't:
+they are translated and change with updates. The window number says nothing
+either: "the newest window" was the rule until Zoom was tested, and Zoom makes
+its meeting window at launch, before the home window, so in the first meeting
+after a launch the newest window is the home one.
+
+Some cases stay open, because nothing in the window list tells them apart:
+
+- Offrecord starts in the middle of a call: it takes the window in front at that
+  moment.
+- A call is noticed while only the app's home window is on the user's desktop,
+  or the user goes to that desktop in the first 6 s: it takes the home window.
+- The user opens another window of the app in the first 6 s and keeps it open
+  longer than 10 s: it takes that one.
+- An app hides its old call window instead of closing it when a call moves to a
+  new one: the video stays with the old one. Zoom's breakout rooms have not
+  been tried.
+
 ## Video or audio per service
 
 Settings → Calls → **Video or audio** sets, for each service, whether its
-recordings keep the picture: Google Meet, Microsoft Teams (app and Chrome),
-Zoom, Webex, Slack and other Chrome tabs. It is stored in `config.json` →
+recordings keep the picture: Google Meet, Zoom, Microsoft Teams (app and
+Chrome), Webex, Slack and other Chrome tabs. It is stored in `config.json` →
 `calls.modes` (`{"zoom": "audio"}`), keyed by the ids recordings already
 carry as `platform` (call app ids, `google-meet`, `browser-tab`); a service
 that is not listed records video. There is one list for both recorders
@@ -1171,8 +1226,8 @@ next to it, in the system font with digits of equal width
 (`offrecord_capture::steady_status_item`) so the item does not shift every
 second; Windows has no tray labels, so there it shows only in the menu's
 status line, which runs the same time everywhere. While a desktop app is in a
-call the menu offers **Record Teams Call** (or Zoom, Webex…), which becomes
-**Stop Recording Teams Call** while it records, with **Show Recording
+call the menu offers **Record Zoom Call** (or Teams, Webex…), which becomes
+**Stop Recording Zoom Call** while it records, with **Show Recording
 Controls**, an item added only while recording.
 
 ## Releases and updates

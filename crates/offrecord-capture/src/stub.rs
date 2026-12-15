@@ -2,6 +2,7 @@
 
 use crate::apps::CallApp;
 use crate::recorder::BlockSink;
+use crate::window::AppWindow;
 use crate::{AudioProcess, Permission, PermissionKind};
 
 const UNSUPPORTED: &str = "Recording calls from desktop apps is only available on macOS for now.";
@@ -11,6 +12,10 @@ pub fn support() -> Result<(), String> {
 }
 
 pub fn audio_processes() -> Vec<AudioProcess> {
+    Vec::new()
+}
+
+pub fn app_windows(_app: &CallApp) -> Vec<AppWindow> {
     Vec::new()
 }
 
@@ -52,6 +57,7 @@ impl CallCapture {
         _app: &'static CallApp,
         _want_mic: bool,
         _want_video: bool,
+        _window: Option<u32>,
         _sink: BlockSink,
     ) -> Result<Self, String> {
         Err(UNSUPPORTED.into())
@@ -71,7 +77,7 @@ impl CallCapture {
         None
     }
 
-    pub fn maintain(&mut self) -> Vec<serde_json::Value> {
+    pub fn maintain(&mut self, _window: Option<u32>) -> Vec<serde_json::Value> {
         Vec::new()
     }
 }

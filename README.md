@@ -1,11 +1,20 @@
 # Offrecord
 
-Local-first meeting recorder. Record Google Meet and Microsoft Teams calls from
-Chrome, keep every
-file on your own disk, transcribe with your own API keys, and let your AI agents
-read your meetings through MCP.
+Local-first meeting recorder. Record Google Meet, Zoom and Microsoft Teams
+calls, keep every file on your own disk, transcribe with your own API keys, and
+let your AI agents read your meetings through MCP.
 
 > Status: early development (pre-v1). Not ready for everyday use yet.
+
+## What it records
+
+| Calls in | How | Where |
+| --- | --- | --- |
+| Google Meet | Chrome extension | macOS, Windows, Linux |
+| Zoom | The Zoom app, no extension needed | macOS 14.2 or later |
+| Microsoft Teams | The Teams app, or Chrome with the extension | App: macOS 14.2 or later; Chrome: macOS, Windows, Linux |
+| Webex, Slack huddles | Their apps, no extension needed (not tested on real calls yet) | macOS 14.2 or later |
+| Any other Chrome tab | Chrome extension, from its icon in the toolbar | macOS, Windows, Linux |
 
 ## Install
 
@@ -46,9 +55,9 @@ Then add the Chrome extension, which comes with the app: open **Settings →
 Chrome extension** in Offrecord and follow the steps (**Load unpacked** on
 `chrome://extensions`). A Chrome Web Store listing comes later.
 
-Recording calls in desktop apps (such as the Microsoft Teams app) works on
-macOS 14.2 or later. On Windows and Linux, record calls in Chrome
-with the extension; everything else (import, transcription, notes, search,
+Recording calls in desktop apps (Zoom, Microsoft Teams and others) works on
+macOS 14.2 or later. On Windows and Linux, join the call in Chrome and record
+it with the extension; everything else (import, transcription, notes, search,
 MCP) works the same on all three.
 
 Offrecord updates itself: it asks GitHub for new versions at launch and once
@@ -74,7 +83,7 @@ Prefer to build it yourself? No certificate is needed: see
   OpenRouter, or a local model). Auto mode picks the best provider and falls
   back when one fails.
 - **Bot-free.** A Chrome extension records the call tab, and on macOS the app
-  itself offers to record calls in the Microsoft Teams, Zoom, Webex and Slack
+  itself offers to record calls in the Zoom, Microsoft Teams, Webex and Slack
   apps: no bot joins your call.
 - **Speaker-aware.** Diarization (xAI, OpenRouter) plus your own microphone
   track and the call page's participant names tell who said what.
@@ -88,14 +97,17 @@ Prefer to build it yourself? No certificate is needed: see
 ## How it works
 
 ```
-Chrome (Meet / Teams tab) ──tabCapture──▶ Offrecord extension
-        │ native messaging (chunks)
-        ▼
-offrecord-host ──▶ staging folder ──▶ Offrecord app: finalize ▶ transcribe ▶ summarize ▶ index
-                                              │
-                                   your library folder (video, transcript.md, summary.md)
-                                              │
-                                   offrecord-mcp ◀── your AI agents
+Chrome (Meet / Teams tab)          Zoom / Teams app (macOS)
+        │ extension, tabCapture             │ recorded by the Offrecord app
+        ▼ native messaging                  │
+offrecord-host ──▶ staging folder ◀─────────┘
+                         │
+                         ▼
+       Offrecord app: finalize ▶ transcribe ▶ summarize ▶ index
+                         │
+       your library folder (video, transcript.md, summary.md)
+                         │
+       offrecord-mcp ◀── your AI agents
 ```
 
 Start with [docs/getting-started.md](docs/getting-started.md). See
@@ -112,7 +124,7 @@ Start with [docs/getting-started.md](docs/getting-started.md). See
 | `apps/extension` | Chrome MV3 extension (WXT) |
 | `crates/offrecord-core` | Shared library: paths, config, library layout, pipeline, providers |
 | `crates/offrecord-host` | Chrome native messaging host that writes recordings to disk |
-| `crates/offrecord-capture` | Call detection and recording for desktop call apps (Microsoft Teams, Zoom, Webex and Slack; macOS) |
+| `crates/offrecord-capture` | Call detection and recording for desktop call apps (Zoom, Microsoft Teams, Webex and Slack; macOS) |
 | `crates/offrecord-mcp` | MCP server (stdio) exposing your recordings to agents |
 | `crates/offrecord-cli` | Developer CLI for processing recordings without the UI |
 | `packages/protocol` | Message types shared by the extension and the host |

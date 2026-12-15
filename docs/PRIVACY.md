@@ -76,7 +76,7 @@ being recorded, "mic off" stands next to the timer on the call page. On any
 other tab there is no mute button to follow, so the microphone (if you include
 it) is recorded the whole time; the extension says so before you start.
 
-Calls in desktop apps (Microsoft Teams and others) are different: Offrecord
+Calls in desktop apps (Zoom, Microsoft Teams and others) are different: Offrecord
 cannot read the app's mute button, so it records your microphone for the
 whole call, including while you are muted, and says so in the recording
 prompt and in Settings → Calls. Turn off **Record my microphone** there to
@@ -85,8 +85,10 @@ record only the other participants.
 Video of a desktop call contains only the call window, never the rest of your
 screen. Settings → Calls → Video or audio records any service as audio only.
 
-Offrecord only records a desktop call after you click **Record**. Detecting a call reads which apps use the microphone; it records
-nothing.
+Offrecord only records a desktop call after you click **Record**. Detecting a
+call reads which apps use the microphone and, during a call, which windows the
+call app has open (their size, whether they are on screen and have a title, not
+what they show), so that the recording gets the right one; it records nothing.
 
 ## Recording consent
 

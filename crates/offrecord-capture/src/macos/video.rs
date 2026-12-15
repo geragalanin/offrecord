@@ -290,7 +290,9 @@ unsafe impl Send for WindowVideo {}
 impl WindowVideo {
     /// Films the window with this number. With `None` (the call's window has
     /// not been on screen yet), or when it has just been replaced by another
-    /// one, frames are black until [`Self::follow`] gets one.
+    /// one, frames are black until [`Self::follow`] gets one. Fails when the
+    /// window is there and can't be filmed: trying again would give a black
+    /// video that nobody is told about.
     pub fn start(window: Option<u32>) -> Result<Self, String> {
         let window = window.map(find_window).transpose()?.flatten();
         let (width, height) = window.as_ref().map_or(
@@ -299,11 +301,9 @@ impl WindowVideo {
             |w| output_size(unsafe { w.frame() }),
         );
         let frames = FrameSlot::new(width, height);
-        let stream = window.and_then(|w| {
-            Stream::start(&w, width, height, frames.clone())
-                .inspect_err(|e| tracing::warn!("window video, trying again: {e}"))
-                .ok()
-        });
+        let stream = window
+            .map(|w| Stream::start(&w, width, height, frames.clone()))
+            .transpose()?;
         Ok(Self {
             width,
             height,

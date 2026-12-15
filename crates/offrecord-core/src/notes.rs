@@ -250,7 +250,8 @@ async fn summarize(
     usage: &mut Vec<UsageRecord>,
 ) -> Result<Notes, NotesError> {
     let result = run(dir, cfg, template_id, &meeting, usage).await;
-    Meeting::update_or(dir, meeting, |m| {
+    let dir = Meeting::whereabouts(dir, &meeting.id)?;
+    Meeting::update_or(&dir, meeting, |m| {
         m.usage.extend(usage.iter().cloned());
         match &result {
             Ok((notes, info)) => {
@@ -400,9 +401,6 @@ async fn run(
     let (resolved, (notes, served_by, tokens)) =
         outcome.expect("loop returns on the last candidate");
 
-    Meeting::check_there(dir)?;
-    fsutil::write_json_atomic(&dir.join(NOTES_JSON), &notes)?;
-    fsutil::write_atomic(&dir.join(SUMMARY_MD), render_markdown(&notes).as_bytes())?;
     let info = ProviderInfo {
         provider: resolved.provider.id.to_string(),
         model: if served_by.is_empty() {
@@ -422,6 +420,10 @@ async fn run(
         &notes.title,
         &tokens,
     ));
+    // After counting what they cost: the meeting may be gone.
+    let dir = Meeting::whereabouts(dir, &meeting.id)?;
+    fsutil::write_json_atomic(&dir.join(NOTES_JSON), &notes)?;
+    fsutil::write_atomic(&dir.join(SUMMARY_MD), render_markdown(&notes).as_bytes())?;
     Ok((notes, info))
 }
 

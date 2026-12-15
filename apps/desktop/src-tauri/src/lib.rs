@@ -11,6 +11,7 @@ mod pending;
 mod state;
 mod storage;
 mod tray;
+mod unfinished;
 mod updates;
 
 use std::path::PathBuf;
@@ -279,6 +280,7 @@ pub fn run() {
         // Quitting mid-call saves what was recorded.
         if let tauri::RunEvent::Exit = event {
             calls::shutdown(handle);
+            jobs::shutdown(handle);
         }
     });
 }

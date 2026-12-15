@@ -145,10 +145,21 @@ fn delete(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether SQLite finds the whole file in order. Damage can be in a part that
+/// only a search reads.
+fn check(conn: &Connection) -> Result<()> {
+    let answer: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    if answer == "ok" {
+        return Ok(());
+    }
+    let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+    Err(rusqlite::Error::SqliteFailure(code, Some(answer)).into())
+}
+
 /// [`rebuild`] for the index at `path`, which is replaced when it turns out to
 /// be damaged.
 pub fn rebuild_at(path: &Path, conn: &mut Connection, library: &Path) -> Result<usize> {
-    match rebuild(conn, library) {
+    match rebuild(conn, library).and_then(|n| check(conn).map(|()| n)) {
         Err(e) if e.is_damaged() => {
             tracing::warn!("the search index is damaged and starts over: {e}");
             // Closes the file: Windows doesn't delete an open one.
@@ -347,6 +358,8 @@ pub fn rebuild(conn: &mut Connection, library: &Path) -> Result<usize> {
     for dir in scan_library(library) {
         match index_meeting(conn, &dir) {
             Ok(_) => n += 1,
+            // The next meeting would fail as well.
+            Err(e) if e.is_damaged() => return Err(e),
             Err(e) => tracing::warn!(dir = %dir.display(), "skipping: {e}"),
         }
     }
@@ -1121,14 +1134,26 @@ mod tests {
         let mut conn = open(&path).unwrap();
         assert_eq!(rebuild_at(&path, &mut conn, &lib).unwrap(), 1);
 
-        // Damage that shows only when the tables are read.
+        // Damage anywhere else, one page at a time: some of it shows when the
+        // tables are read, some only in a search.
+        conn.pragma_update(None, "wal_checkpoint", "TRUNCATE").ok();
         drop(conn);
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes[4096..].fill(0xff);
-        std::fs::write(&path, bytes).unwrap();
-        let mut conn = open(&path).unwrap();
-        assert_eq!(rebuild_at(&path, &mut conn, &lib).unwrap(), 1);
-        assert_eq!(search(&conn, "hello", 10).unwrap().len(), 1);
+        let whole = std::fs::read(&path).unwrap();
+        for page in 1..whole.len() / 4096 {
+            for suffix in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(tmp.path().join(format!("index.db{suffix}")));
+            }
+            let mut bytes = whole.clone();
+            bytes[page * 4096..(page + 1) * 4096].fill(0xff);
+            std::fs::write(&path, bytes).unwrap();
+            let mut conn = open(&path).unwrap();
+            assert_eq!(
+                rebuild_at(&path, &mut conn, &lib).unwrap(),
+                1,
+                "page {page}"
+            );
+            assert_eq!(search(&conn, "hello", 10).unwrap().len(), 1, "page {page}");
+        }
     }
 
     #[test]

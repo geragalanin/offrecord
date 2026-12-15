@@ -10,8 +10,10 @@ const VIDEO_BITRATE = 1_500_000;
 const AUDIO_BITRATE = 128_000;
 const TIMESLICE_MS = 1000;
 const CLOCK_EVERY_MS = 10_000;
-/** Pieces in a row that can't be read before the recording gives up. */
-const MAX_UNREADABLE = 5;
+/** How often in a row recording may fail, with nothing read in between, before it gives up. */
+const MAX_FAILURES = 5;
+/** How long a recorder has for its last piece. One that failed may have none. */
+const LAST_PIECE_MS = 2000;
 
 export interface RecorderConfig {
   sessionId: string;
@@ -39,7 +41,9 @@ export class TabRecorder {
   private recorder?: MediaRecorder;
   private mimeType = "";
   private segment = 0;
-  private unreadable = 0;
+  private failures = 0;
+  /** The current recorder has given its last piece. */
+  private ended: Promise<void> = Promise.resolve();
   private started = false;
   private stopping = false;
   private stopped = false;
@@ -193,14 +197,10 @@ export class TabRecorder {
     // `start` finds out and fails: there is nothing to save.
     if (!this.started) return;
     clearInterval(this.clockTimer);
-    const recorder = this.recorder;
-    if (recorder && recorder.state !== "inactive") {
-      const done = new Promise<void>((resolve) =>
-        recorder.addEventListener("stop", () => resolve()),
-      );
-      recorder.stop();
-      await done;
-    }
+    if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop();
+    // Also when it was stopped or failed a moment ago: its last piece comes
+    // after that.
+    await Promise.race([this.ended, new Promise((resolve) => setTimeout(resolve, LAST_PIECE_MS))]);
     await this.encodeChain;
     const t = Date.now();
     this.timeline({ kind: "stop", t, reason });
@@ -236,10 +236,9 @@ export class TabRecorder {
         try {
           const base64 = await blobToBase64(data).catch(() => blobToBase64(data));
           this.link.send({ type: "chunk", segment, data: base64 });
-          this.unreadable = 0;
+          this.failures = 0;
         } catch (e) {
           console.error("Offrecord: a piece of the recording is lost", e);
-          this.unreadable++;
           // The file can't be read past the gap.
           if (segment === this.segment) this.nextSegment();
         }
@@ -250,6 +249,7 @@ export class TabRecorder {
       this.nextSegment();
     });
     this.recorder = recorder;
+    this.ended = new Promise((resolve) => recorder.addEventListener("stop", () => resolve()));
     recorder.start(TIMESLICE_MS);
   }
 
@@ -257,7 +257,7 @@ export class TabRecorder {
   private nextSegment(): void {
     if (this.stopping) return;
     try {
-      if (this.unreadable >= MAX_UNREADABLE) throw new Error("too many pieces are lost");
+      if (++this.failures >= MAX_FAILURES) throw new Error("it keeps failing");
       // What it still has comes before anything from the next one.
       if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop();
       this.segment++;

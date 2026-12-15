@@ -60,6 +60,8 @@ export function StorageSettings() {
   const client = useQueryClient();
   const [days, setDays] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<"now" | "auto" | null>(null);
+  /** Another period was chosen, and the rule doesn't know yet. */
+  const [changed, setChanged] = useState(false);
   const [progress, setProgress] = useState<AudioOnlyProgress | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,6 +95,25 @@ export function StorageSettings() {
     };
   }, [client]);
 
+  // With the rule on, another period applies to it too, but not before the
+  // user has seen how many videos that sends to the Trash.
+  const ruleOn = view?.auto_days != null;
+  const older = view?.older_count ?? 0;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `refresh` is new on every render
+  useEffect(() => {
+    if (!changed || counting) return;
+    setChanged(false);
+    if (!ruleOn) return;
+    if (older > 0) {
+      setConfirm("auto");
+      return;
+    }
+    api
+      .setAutoAudioOnly(period, false)
+      .catch((e) => setError(errorText(e)))
+      .finally(refresh);
+  }, [changed, counting, ruleOn, older, period]);
+
   if (!view) {
     return (
       <div className="flex max-w-2xl justify-center py-10">
@@ -122,13 +143,10 @@ export function StorageSettings() {
     refresh();
   };
 
-  const changePeriod = async (value: number) => {
-    setDays(value);
-    if (auto) {
-      // Applies from the next automatic check.
-      await api.setAutoAudioOnly(value, false).catch((e) => setError(errorText(e)));
-      refresh();
-    }
+  const cancel = () => {
+    setConfirm(null);
+    // The rule goes on with its own period.
+    if (auto) setDays(null);
   };
 
   const toggleAuto = async (on: boolean) => {
@@ -190,7 +208,10 @@ export function StorageSettings() {
           >
             <Select
               value={String(period)}
-              onChange={(v) => void changePeriod(Number(v))}
+              onChange={(v) => {
+                setDays(Number(v));
+                setChanged(true);
+              }}
               ariaLabel="Age of recordings"
               options={PERIODS.map((d) => ({
                 value: String(d),
@@ -242,7 +263,7 @@ export function StorageSettings() {
       <Dialog
         open={confirm != null}
         onOpenChange={(open) => {
-          if (!open) setConfirm(null);
+          if (!open) cancel();
         }}
         title={
           confirm === "auto"
@@ -256,9 +277,9 @@ export function StorageSettings() {
         }
         footer={
           <>
-            <Button onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button onClick={cancel}>Cancel</Button>
             <Button variant="primary" onClick={() => void start(confirm ?? "now")}>
-              {confirm === "auto" ? "Turn on" : "Keep audio only"}
+              {confirm === "now" ? "Keep audio only" : auto ? "Change" : "Turn on"}
             </Button>
           </>
         }

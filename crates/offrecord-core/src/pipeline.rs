@@ -41,6 +41,10 @@ pub enum PipelineError {
     NoMedia,
     #[error("every transcription provider failed: {0}")]
     AllFailed(String),
+    /// Transcribed and paid for (the record says what), but the meeting was
+    /// deleted meanwhile.
+    #[error("the meeting's folder was deleted")]
+    Gone(Box<UsageRecord>),
 }
 
 /// How the audio is sent to the provider.
@@ -454,14 +458,17 @@ pub async fn transcribe_meeting(
     })?;
 
     let result = run_transcription(dir, cfg, ff, &mut meeting).await;
-    if let Err(e) = &result {
-        Meeting::update_or(dir, meeting, |m| {
+    if let Err(e) = &result
+        && let Ok(dir) = Meeting::whereabouts(dir, &meeting.id)
+    {
+        Meeting::update_or(&dir, meeting, |m| {
             m.stages
                 .transcribe
                 .set(StageStatus::Failed, Some(e.to_string()));
         })?;
     }
     let _ = std::fs::remove_dir_all(dir.join(".work"));
+    Meeting::clear_old_place(dir);
     result
 }
 
@@ -719,7 +726,45 @@ async fn run_transcription(
     // What the provider says it charged (before the answers are stored).
     let reported = reported_cost(&raws);
 
-    Meeting::check_there(dir)?;
+    // What this cost: what the provider charged when it says (OpenRouter
+    // does, overlaps between parts included), else an estimate from the
+    // audio sent (both tracks in split mode, only the speech when it went
+    // line by line).
+    let place = Meeting::whereabouts(dir, &meeting.id);
+    let duration = |p: &Path| {
+        let now = match (&place, p.strip_prefix(dir)) {
+            (Ok(place), Ok(file)) => place.join(file),
+            _ => p.to_path_buf(),
+        };
+        let probed = ff.probe(&now).ok().and_then(|i| i.duration_ms);
+        probed.or(meeting.duration_ms).unwrap_or(0)
+    };
+    let audio_ms = match (sent_ms, &strategy, &tracks) {
+        (Some(ms), ..) => ms,
+        (None, Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
+        _ => duration(&media_path),
+    };
+    let record = UsageRecord {
+        at: Utc::now(),
+        kind: UsageKind::Transcription,
+        provider: resolved.provider.id.to_string(),
+        model: resolved.model.clone(),
+        meeting_id: Some(meeting.id.clone()),
+        meeting_title: Some(meeting.title.clone()),
+        audio_ms: Some(audio_ms),
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        cost_usd: reported
+            .or_else(|| pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms)),
+        cost_reported: reported.is_some(),
+    };
+    let Ok(place) = place else {
+        return Err(PipelineError::Gone(Box::new(record)));
+    };
+    let dir = place.as_path();
+
     // Keep the provider's raw output so attribution can be redone for free.
     let raw_dir = dir.join("raw");
     let mut raw = json!({
@@ -751,16 +796,6 @@ async fn run_transcription(
     let previous = Transcript::load(dir).ok();
     transcript.save(dir)?;
 
-    // What this cost: what the provider charged when it says (OpenRouter
-    // does, overlaps between parts included), else an estimate from the
-    // audio sent (both tracks in split mode, only the speech when it went
-    // line by line).
-    let duration = |p: &Path| ff.probe(p).ok().and_then(|i| i.duration_ms).unwrap_or(0);
-    let audio_ms = match (sent_ms, &strategy, &tracks) {
-        (Some(ms), ..) => ms,
-        (None, Strategy::Split, Some((mic, remote))) => duration(mic) + duration(remote),
-        _ => duration(&media_path),
-    };
     // Applied to the meeting as it is now: the title, speakers or tags may
     // have been edited during the run.
     let (latest, (record, had_review)) = Meeting::update_or(dir, meeting.clone(), |m| {
@@ -800,20 +835,8 @@ async fn run_transcription(
             m.language = detected.or(m.language.take());
         }
         let record = UsageRecord {
-            at: Utc::now(),
-            kind: UsageKind::Transcription,
-            provider: resolved.provider.id.to_string(),
-            model: resolved.model.clone(),
-            meeting_id: Some(m.id.clone()),
             meeting_title: Some(m.title.clone()),
-            audio_ms: Some(audio_ms),
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            cost_usd: reported
-                .or_else(|| pricing::stt_cost(resolved.provider.id, &resolved.model, audio_ms)),
-            cost_reported: reported.is_some(),
+            ..record
         };
         m.usage.push(record.clone());
         m.transcription = Some(ProviderInfo {

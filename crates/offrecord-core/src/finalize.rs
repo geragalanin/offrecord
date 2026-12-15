@@ -114,8 +114,10 @@ fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
 
 /// Fills a pause without packets with silence. A player may skip it (Apple's
 /// does), and the sound then runs ahead of the picture; in the tracks, what is
-/// said after it would get times that are too early.
-const FILL_GAPS: &str = "aresample=async=1:min_hard_comp=0.1";
+/// said after it would get times that are too early. Only from 0.3 s on: the
+/// filter also drops sound to catch up when times go back, as they do after
+/// packets that were stamped late in a burst, and up to that it leaves them.
+const FILL_GAPS: &str = "aresample=async=1:min_hard_comp=0.3";
 
 /// Finalizes one staged session into `library`. On success the staging
 /// directory is removed and the new meeting folder is returned. On failure a
@@ -152,6 +154,11 @@ pub fn finalize_session(
         // A tab closed while the recording was starting, or Chrome quit.
         Err(FinalizeError::NotStarted(_) | FinalizeError::Empty(_)) if !session.has_media() => {
             tracing::info!(session = %session.id, "nothing was recorded");
+            // A recorder that comes back would begin the session anew, and
+            // never get the rest of it in.
+            if let Some(root) = session.dir.parent() {
+                let _ = mark_finalized(root, &session.id, session.progress.completed);
+            }
             fs::remove_dir_all(&session.dir)?;
         }
         Err(e) => {

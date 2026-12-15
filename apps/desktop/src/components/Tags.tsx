@@ -120,7 +120,10 @@ function TagPicker({
       open={open}
       onOpenChange={(v) => {
         setOpen(v);
-        if (!v) setQuery("");
+        if (!v) {
+          setQuery("");
+          setActive(-1);
+        }
       }}
     >
       <Popover.Trigger asChild>

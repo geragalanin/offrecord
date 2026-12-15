@@ -24,8 +24,19 @@ class FakeRecorder extends EventTarget {
   }
   stop() {
     this.state = "inactive";
-    this.give("last");
-    this.dispatchEvent(new Event("stop"));
+    this.end();
+  }
+  /** As in Chrome: the last piece and the end come a moment later. */
+  private end() {
+    setTimeout(() => {
+      this.give("last");
+      this.dispatchEvent(new Event("stop"));
+    });
+  }
+  fail() {
+    this.state = "inactive";
+    this.dispatchEvent(new Event("error"));
+    this.end();
   }
   give(data: string) {
     this.dispatchEvent(Object.assign(new Event("dataavailable"), { data: new Blob([data]) }));
@@ -170,9 +181,28 @@ describe("a recording in which Chrome fails", () => {
     await recorder.start();
     last().give("one");
     FakeRecorder.broken = true;
-    last().dispatchEvent(new Event("error"));
+    last().fail();
     await settle();
+    expect(chunks()).toEqual([
+      [0, "one"],
+      [0, "last"],
+    ]);
     expect(sent.at(-1)).toMatchObject({ type: "stop", reason: "error" });
+    expect(onStopped).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops and says so when every new recorder fails", async () => {
+    const recorder = newRecorder();
+    await recorder.start();
+    last().give("one");
+    await settle();
+    blobToBase64.mockRejectedValue(new Error("empty"));
+    for (let i = 0; i < 10 && !recorder.isStopped; i++) {
+      last().fail();
+      await settle();
+    }
+    expect(FakeRecorder.all.length).toBeLessThanOrEqual(5);
+    expect(onError).toHaveBeenCalledWith(RECORDER_FAILED_MESSAGE);
     expect(onStopped).toHaveBeenCalledTimes(1);
   });
 });

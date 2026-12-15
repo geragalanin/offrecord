@@ -33,6 +33,7 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
   config.json                  library path, provider/model choices, theme, budget (no secrets)
   usage.jsonl                  one line per billed AI request (see "Usage and costs")
   index.db                     SQLite index (WAL, FTS5) — rebuildable cache
+  queue.json                   jobs that wait or run, for the next launch
   staging/<id>/                recordings in progress, written by offrecord-host (Chrome)
                                or the app's call recorder (desktop calls)
   staging/.finalized/<id>      sessions moved into the library in the last day
@@ -134,9 +135,10 @@ Rules:
     be the lock: every save replaces it. The lock file stays empty and is
     never deleted, so sync tools copy it once, and the library watcher
     doesn't look at it.
-  - A job that ends after its meeting's folder was renamed or deleted saves
-    nothing (`Meeting::check_there`): the folder would come back with one file
-    in it, next to the real one.
+  - A job whose meeting's folder was renamed meanwhile finds it by the id in
+    `meeting.json` and saves there (`Meeting::whereabouts`). If it was deleted,
+    nothing is saved but what the job cost: the folder would come back with one
+    file in it.
   - The lock is held for one load and save, never during a provider request or
     an ffmpeg run. Jobs do the slow part first and then apply the result to
     the meeting as it is by then. Changes to speakers (merging, separating,
@@ -153,12 +155,14 @@ Rules:
     a moment ago can look held for a few milliseconds. A lock also doesn't reach another
     computer through a synced folder; there the sync tool decides which copy
     wins.
-- Processing state lives in `meeting.json`, so it survives an index rebuild. A
-  stage also says whether a job waits for it (`queued`): the next launch goes
-  on with the stage that was running when the app ended and with those that
-  were waiting, such as the rest of a pile of imports. A stage that was running
-  at the end of three launches in a row fails instead, because it may be what
-  makes the app crash, and each try pays for its requests again.
+- Processing state lives in `meeting.json`, so it survives an index rebuild.
+  The jobs that wait or run are in `queue.json` in the app's own folder
+  (`unfinished.rs`), and the next launch goes on with them, such as with the
+  rest of a pile of imports. Not in `meeting.json`: another computer with the
+  same synced library would do, and pay for, the same work. A stage that was
+  running each time the app ended without quitting, three times in a row, fails
+  instead: it may be what makes the app crash, and each try pays for its
+  requests again.
 - Importing copies (or moves) the file as it is, with two exceptions. If
   either fails, the file is imported as it was; only a full disk fails the
   import. Files are imported one after another (`imports.rs` in the app);
@@ -231,8 +235,7 @@ Rules:
     own only the meetings. A library can be a folder such as Documents, which
     has other things in it.
 - The app rebuilds the index at launch (a damaged one is deleted and starts
-  over) and then checks the library folder
-  every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
+  over) and then checks the library folder every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
   that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
   has another modification time, also an older one: a sync tool may bring the
   transcript after `meeting.json`), were renamed or were deleted outside the app
@@ -341,10 +344,15 @@ microphone is recorded the whole time and the popup says so.
    for the lock, because a lock freed a moment ago can look held (a child
    process that is starting keeps the open lock file until it starts its
    program, and checks of a session's state take the lock briefly).
-   - Pauses without packets are filled with silence in all three sound files.
-     Apple's player skips them, and the sound would run ahead of the picture.
+   - Pauses of 0.3 s and more without packets are filled with silence in all
+     three sound files. Apple's player skips them, and the sound would run
+     ahead of the picture. Not shorter ones: the same filter drops sound whose
+     times go back, after a few packets that came late.
    - A session without any media (the tab was closed while the recording was
-     starting) is deleted: trying again can't help.
+     starting) is deleted: trying again can't help. It leaves a mark like a
+     saved one, so that a recorder which comes back after a long break at the
+     very beginning stops and says so, instead of sending the rest of a session
+     that nobody knows.
    - A session that is in the library is never saved again, also when its
      folder could not be deleted: the mark in `.finalized/` stays as long as
      the folder does.

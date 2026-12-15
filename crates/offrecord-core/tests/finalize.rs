@@ -304,6 +304,9 @@ fn a_recording_without_any_media_leaves_nothing_behind() {
         let session = StagedSession::read(&staging.join(id)).unwrap();
         assert!(finalize_session(&ff, &session, &tmp.path().join("library")).is_err());
         assert!(!staging.join(id).exists(), "{id}");
+        // A recorder that comes back is told, and doesn't begin anew.
+        let again = SessionWriter::open(&staging, id).err().unwrap();
+        assert!(AlreadySaved::from_io(&again).is_some());
     }
 }
 

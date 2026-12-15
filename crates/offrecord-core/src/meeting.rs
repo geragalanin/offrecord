@@ -74,11 +74,8 @@ pub struct Stage {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
-    /// A job for it waits for its turn, so a later launch can make up for it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub queued: bool,
-    /// How many launches went on with it because the one before ended while
-    /// it was running.
+    /// How many launches went on with it because the one before ended in the
+    /// middle of it, and not because the user quit.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub resumes: u8,
 }
@@ -103,17 +100,17 @@ impl Stage {
         self.status = status;
         self.error = error;
         self.updated_at = Some(Utc::now());
-        self.queued = false;
         if status != StageStatus::Running {
             self.resumes = 0;
         }
     }
 
-    /// Whether a launch has to work on this stage: the app ended while it was
-    /// running or waiting. One that was running too often fails instead.
+    /// Whether a launch may go on with this stage after the app ended without
+    /// quitting. One that was running each time fails instead; one that only
+    /// waited for its turn has nothing to do with it.
     pub fn resume(&mut self) -> bool {
         if self.status != StageStatus::Running {
-            return self.queued;
+            return true;
         }
         if self.resumes >= MAX_RESUMES {
             let error = "Offrecord closed while it worked on this, several times in a row.";
@@ -587,6 +584,31 @@ impl Meeting {
         ))
     }
 
+    /// Where the meeting's folder is now: `dir`, or its new place in the
+    /// library after it was renamed there (found by `id`), so that a job that
+    /// took minutes, and money, saves its result all the same.
+    pub fn whereabouts(dir: &Path, id: &str) -> io::Result<PathBuf> {
+        let gone = match Self::check_there(dir) {
+            Ok(()) => return Ok(dir.to_path_buf()),
+            Err(e) => e,
+        };
+        dir.parent()
+            .and_then(Path::parent)
+            .map(crate::index::scan_library)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|d| Self::load(d).is_ok_and(|m| m.id == id))
+            .ok_or(gone)
+    }
+
+    /// Removes what a job left in `dir` when the meeting isn't there any more.
+    pub fn clear_old_place(dir: &Path) {
+        if Self::check_there(dir).is_err() {
+            // Only when it is empty: anything else is not the job's.
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+
     fn update_from<T>(
         dir: &Path,
         last_known: Option<Self>,
@@ -696,8 +718,6 @@ mod tests {
     #[test]
     fn a_stage_that_ends_the_app_is_not_resumed_forever() {
         let mut stage = Stage::default();
-        assert!(!stage.resume(), "nothing was asked for");
-        stage.queued = true;
         for _ in 0..5 {
             assert!(stage.resume(), "waiting is not its fault");
         }
@@ -705,7 +725,7 @@ mod tests {
             // The job marks it when it starts, and the pipeline again.
             stage.set(StageStatus::Running, None);
             stage.set(StageStatus::Running, None);
-            assert!(!stage.queued && stage.resume());
+            assert!(stage.resume());
         }
         assert!(!stage.resume());
         assert_eq!(stage.status, StageStatus::Failed);
@@ -715,7 +735,7 @@ mod tests {
         stage.set(StageStatus::Done, None);
         assert_eq!(stage.resumes, 0);
         let json = serde_json::to_string(&stage).unwrap();
-        assert!(!json.contains("queued") && !json.contains("resumes"));
+        assert!(!json.contains("resumes"));
     }
 
     fn saved_meeting() -> (tempfile::TempDir, Meeting) {
@@ -800,6 +820,16 @@ mod tests {
         }
         assert!(!dir.join(MEETING_FILE).exists());
         assert_eq!(Meeting::load(&renamed).unwrap().title, "Done");
+
+        // The job finds it by its id, and puts its things away.
+        let now = Meeting::whereabouts(&dir, &known.id).unwrap();
+        assert_eq!(now, renamed);
+        std::fs::remove_dir(dir.join(".work")).unwrap();
+        Meeting::clear_old_place(&dir);
+        Meeting::clear_old_place(&renamed);
+        assert!(!dir.exists() && renamed.exists());
+        std::fs::remove_dir_all(&renamed).unwrap();
+        assert!(Meeting::whereabouts(&dir, &known.id).is_err());
     }
 
     #[test]

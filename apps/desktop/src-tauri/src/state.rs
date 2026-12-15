@@ -11,6 +11,7 @@ use offrecord_core::{paths, providers};
 use tokio::sync::mpsc;
 
 use crate::jobs::Job;
+use crate::unfinished::Unfinished;
 
 pub struct AppState {
     pub config: RwLock<Config>,
@@ -24,6 +25,8 @@ pub struct AppState {
     /// Of those, meetings whose job is reading names from the video (so the
     /// page doesn't take a queued one for notes being written).
     pub naming_queued: Mutex<BTreeSet<String>>,
+    /// The jobs behind `busy`, for the next launch.
+    pub unfinished: Mutex<Unfinished>,
     /// Held for reading by everything that works in the library folder for
     /// longer than one edit (jobs, imports, keeping audio only), and for
     /// writing while the folder is changed. Work that comes during a move
@@ -60,6 +63,7 @@ impl AppState {
             queued_sessions: Mutex::new(BTreeSet::new()),
             busy: Mutex::new(BTreeSet::new()),
             naming_queued: Mutex::new(BTreeSet::new()),
+            unfinished: Mutex::new(Unfinished::open(paths::app_data_dir().join("queue.json"))),
             library_use: Arc::default(),
             extension_dir,
         })

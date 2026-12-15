@@ -1262,9 +1262,11 @@ pub async fn name_speakers(
         let work = dir.join(".work-names");
         let result = run(dir, cfg, ff, &meeting, &work, mode, &mut usage).await;
         let _ = std::fs::remove_dir_all(&work);
+        Meeting::clear_old_place(dir);
+        let dir = Meeting::whereabouts(dir, &meeting.id)?;
         // The paid reading is recorded even when meeting.json is unreadable
         // just now (a sync tool replacing it).
-        Meeting::update_or(dir, meeting, |m| {
+        Meeting::update_or(&dir, meeting, |m| {
             m.usage.extend(usage.iter().cloned());
             match &result {
                 Ok((outcome, info)) => {
@@ -1392,6 +1394,8 @@ async fn run(
     let sightings = together(read, &listed);
     let found = voices::found(&transcript, &Frames::new(&asked, &sightings, &known), &skip);
 
+    let place = Meeting::whereabouts(dir, &meeting.id)?;
+    let dir = place.as_path();
     fsutil::write_json_atomic(
         &dir.join(RAW_FILE),
         &json!({

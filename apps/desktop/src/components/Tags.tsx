@@ -109,6 +109,9 @@ function TagPicker({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Keys that pick text while composing (Japanese, Chinese) are not for the
+    // list; Safari sends the last Enter after the composition, with keyCode 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((i) => Math.min(i + 1, rows.length - 1));

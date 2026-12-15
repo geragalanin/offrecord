@@ -65,7 +65,7 @@ function field(bare: boolean | undefined) {
     "selectable w-full text-[13px] text-fg outline-none placeholder:text-fg-subtle",
     bare
       ? "bg-transparent"
-      : "rounded-md border border-border bg-bg ring-0 ring-fg/10 transition-[border-color,box-shadow] duration-150 ease-out hover:border-border-strong focus:border-fg-subtle focus:ring-3",
+      : "rounded-md border border-border bg-bg ring-0 ring-field-ring transition-[border-color,box-shadow] duration-150 ease-out hover:border-border-strong focus:border-fg-subtle focus:ring-3",
   );
 }
 
@@ -73,7 +73,9 @@ export const Input = forwardRef<
   HTMLInputElement,
   InputHTMLAttributes<HTMLInputElement> & { bare?: boolean }
 >(({ className, bare, ...rest }, ref) => (
-  <input ref={ref} className={clsx(field(bare), "h-8 px-2.5", className)} {...rest} />
+  // Sizes a caller passes win only where no default competes (clsx doesn't
+  // merge Tailwind classes), so a bare field takes its size from the caller.
+  <input ref={ref} className={clsx(field(bare), !bare && "h-8 px-2.5", className)} {...rest} />
 ));
 Input.displayName = "Input";
 
@@ -81,7 +83,7 @@ export function Textarea(
   props: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { bare?: boolean },
 ) {
   const { className, bare, ...rest } = props;
-  return <textarea className={clsx(field(bare), "px-2.5 py-2", className)} {...rest} />;
+  return <textarea className={clsx(field(bare), !bare && "px-2.5 py-2", className)} {...rest} />;
 }
 
 export function Spinner({ className }: { className?: string }) {
@@ -159,7 +161,7 @@ export function Select({
       <S.Trigger
         aria-label={ariaLabel}
         className={clsx(
-          "inline-flex h-8 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg outline-none hover:bg-subtle",
+          "inline-flex h-8 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg hover:bg-subtle",
           className,
         )}
       >

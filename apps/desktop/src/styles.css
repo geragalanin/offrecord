@@ -23,6 +23,8 @@
   --danger: #c42f35;
   --success: #12a150;
   --focus: #18181b;
+  /* Text fields' focus ring: --fg at 10%, spelled out for WebKit without color-mix. */
+  --field-ring: rgb(24 24 27 / 0.1);
   color-scheme: light;
 }
 
@@ -42,6 +44,7 @@
   --danger: #f06464;
   --success: #3ecf8e;
   --focus: #ededef;
+  --field-ring: rgb(237 237 239 / 0.1);
   color-scheme: dark;
 }
 
@@ -60,6 +63,7 @@
   --color-record: var(--record);
   --color-danger: var(--danger);
   --color-success: var(--success);
+  --color-field-ring: var(--field-ring);
   /* Inter covers Latin, Cyrillic, Greek and Vietnamese; other scripts fall
      back to the platform fonts. */
   --font-sans:

@@ -271,9 +271,12 @@ microphone is recorded the whole time and the popup says so.
    can't tell a finalized session from a new one. Not fatal when the session
    ended with a stop (its ack was lost on the way), so the extension finishes
    as saved; fatal when it was saved as interrupted, since later data has
-   nowhere to go. Any other non-fatal error that answers a `hello` makes the
-   extension try again with backoff, most often because the app is
-   finalizing that session and holds its lock.
+   nowhere to go. While the app finalizes the session and holds its lock,
+   `hello` gets `session_busy`, which the extension retries with backoff for
+   as long as it lasts. Any other non-fatal error that answers a `hello` (no
+   access to the staging folder, a damaged session) is retried five times in
+   a row, about 10 s, then the recording stops with that error: the host
+   won't do better later, and the user should know.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins

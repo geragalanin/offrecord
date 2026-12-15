@@ -53,6 +53,7 @@ export type ErrorCode =
   | "not_started"
   | "already_completed"
   | "already_saved"
+  | "session_busy"
   | "io"
   | "low_disk_space";
 

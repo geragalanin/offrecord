@@ -156,6 +156,51 @@ describe("NativeLink", () => {
     vi.useRealTimers();
   });
 
+  it("gives up when the host keeps failing to open the session", async () => {
+    vi.useFakeTimers();
+    const ports: FakePort[] = [];
+    const onFatal = vi.fn();
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => {
+        const p = new FakePort();
+        ports.push(p);
+        return p;
+      },
+      onFatal,
+      retryDelaysMs: [10],
+      maxHelloErrors: 3,
+    });
+    link.connect();
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    const io = { type: "error", code: "io", message: "Permission denied", fatal: false } as const;
+    // Busy for as long as the app finalizes: not counted.
+    for (let i = 0; i < 10; i++) {
+      ports.at(-1)?.receive({ type: "error", code: "session_busy", message: "busy", fatal: false });
+      vi.advanceTimersByTime(10);
+    }
+    // A connection that became ready starts the count again.
+    ports.at(-1)?.receive(io);
+    vi.advanceTimersByTime(10);
+    ports.at(-1)?.receive(ready(1));
+    ports.at(-1)?.drop();
+    vi.advanceTimersByTime(10);
+    for (let i = 0; i < 2; i++) {
+      ports.at(-1)?.receive(io);
+      vi.advanceTimersByTime(10);
+    }
+    expect(onFatal).not.toHaveBeenCalled();
+    ports.at(-1)?.receive(io);
+    expect(onFatal).toHaveBeenCalledWith(
+      "The Offrecord app can't save the recording: Permission denied",
+    );
+    const count = ports.length;
+    vi.advanceTimersByTime(1000);
+    expect(ports).toHaveLength(count);
+    await expect(link.drain(30_000)).resolves.toBe(false);
+    vi.useRealTimers();
+  });
+
   it("reports fatal host errors", () => {
     const port = new FakePort();
     const onFatal = vi.fn();

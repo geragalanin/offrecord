@@ -24,6 +24,12 @@ export interface NativeLinkOptions {
   /** Bytes of unacknowledged data allowed in memory before giving up. */
   maxQueuedBytes?: number;
   retryDelaysMs?: number[];
+  /**
+   * Answers to `hello` in a row that may be errors before the recording
+   * stops, except `session_busy`. A host that can't open the session (no
+   * access to the staging folder, a damaged session) won't do better later.
+   */
+  maxHelloErrors?: number;
 }
 
 interface Queued {
@@ -47,6 +53,7 @@ export class NativeLink {
   private queue: Queued[] = [];
   private queuedBytes = 0;
   private attempt = 0;
+  private helloErrors = 0;
   private drainWaiters: (() => void)[] = [];
   private readonly maxQueuedBytes: number;
   private readonly retryDelaysMs: number[];
@@ -103,7 +110,8 @@ export class NativeLink {
 
   /** Resolves when every queued message is acknowledged, or after `timeoutMs`. */
   drain(timeoutMs: number): Promise<boolean> {
-    if (this.queue.length === 0) return Promise.resolve(true);
+    // Nothing more will be delivered once closed.
+    if (this.queue.length === 0 || this.closed) return Promise.resolve(this.queue.length === 0);
     return new Promise((resolve) => {
       const timer = setTimeout(() => resolve(this.queue.length === 0), timeoutMs);
       this.drainWaiters.push(() => {
@@ -124,6 +132,7 @@ export class NativeLink {
     switch (msg.type) {
       case "ready": {
         this.attempt = 0;
+        this.helloErrors = 0;
         this.dropThrough(msg.next_seq - 1);
         this.ready = true;
         this.opts.onConnectionChange?.(true);
@@ -146,6 +155,13 @@ export class NativeLink {
           if (msg.fatal) this.opts.onFatal(msg.message);
         } else if (msg.fatal) {
           this.opts.onFatal(msg.message);
+        } else if (
+          !this.ready &&
+          msg.code !== "session_busy" &&
+          ++this.helloErrors >= (this.opts.maxHelloErrors ?? 5)
+        ) {
+          this.close();
+          this.opts.onFatal(`The Offrecord app can't save the recording: ${msg.message}`);
         } else if (!this.ready || msg.code === "sequence_gap" || msg.code === "no_session") {
           // Re-sync: a fresh hello makes the host report its next_seq again.
           // Before `ready` the error answers the hello: the host couldn't

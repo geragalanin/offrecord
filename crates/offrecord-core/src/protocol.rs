@@ -120,6 +120,10 @@ pub enum ErrorCode {
     /// fatal: everything was saved, including the stop. Fatal: the app saved
     /// it after the recorder went silent, so later data has nowhere to go.
     AlreadySaved,
+    /// `hello` for a session another process holds, most often the app
+    /// finalizing it. Not fatal and worth retrying for as long as it lasts:
+    /// once the app is done, `hello` gets `already_saved`.
+    SessionBusy,
     Io,
     LowDiskSpace,
 }

@@ -388,10 +388,13 @@ pub fn spawn_library_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         let mut last: Option<(PathBuf, index::LibrarySnapshot)> = None;
+        // The library is on a disk that isn't connected.
+        let mut is_away = false;
         loop {
             tick.tick().await;
             let Some(library) = app.state::<AppState>().library() else {
                 last = None;
+                is_away = app.state::<AppState>().config().library_dir.is_some();
                 continue;
             };
             let scan = library.clone();
@@ -415,20 +418,21 @@ pub fn spawn_library_watcher(app: AppHandle) {
                 _ => None,
             };
             let is_new = last.as_ref().is_none_or(|(dir, _)| *dir != library);
+            let is_back = std::mem::take(&mut is_away);
             if is_new || changes.is_some() {
                 let app2 = app.clone();
                 let _ = tauri::async_runtime::spawn_blocking(move || {
                     let state = app2.state::<AppState>();
-                    let is_changed = changes.is_some();
-                    if let Some(changes) = changes {
+                    let is_changed = is_back || changes.is_some();
+                    if is_back {
+                        // Whatever happened to it meanwhile.
+                        state.rebuild_index();
+                    } else if let Some(changes) = changes {
                         state.apply_library_changes(&changes);
                     }
                     // Jobs that could not be queued at launch: the library's
                     // disk was not there, or a meeting could not be read.
                     if !state.unfinished.lock().expect("lock").left().0.is_empty() {
-                        if is_new {
-                            state.rebuild_index();
-                        }
                         resume_interrupted(&state);
                     }
                     if is_changed {
@@ -477,6 +481,34 @@ pub fn prune_review_frames(state: &AppState) {
 /// A stage that says it is running for longer than any job takes.
 const ABANDONED_AFTER: chrono::Duration = chrono::Duration::hours(6);
 
+/// Where the meeting of a job from the last launch is.
+#[derive(Debug)]
+enum Left {
+    There(PathBuf, Box<Meeting>),
+    /// Its folder is there, and its meeting.json can't be read just now: a
+    /// sync tool is still bringing it.
+    Unreadable,
+    /// Deleted, or in another library.
+    Gone,
+}
+
+/// Looks in the folder that the index knows, or else in the one that the job
+/// had: a meeting that couldn't be read while the library was indexed isn't in
+/// the index, also when it can be read by now.
+fn find_left(known: Option<PathBuf>, had: Option<&Path>, id: &str) -> Left {
+    let is_indexed = known.is_some();
+    let Some(dir) = known.or_else(|| had.map(Path::to_path_buf)) else {
+        return Left::Gone;
+    };
+    match Meeting::load(&dir) {
+        Ok(m) if m.id == id => Left::There(dir, Box::new(m)),
+        // The index is behind: the library just changed.
+        _ if is_indexed => Left::Unreadable,
+        Err(_) if dir.join("meeting.json").is_file() => Left::Unreadable,
+        _ => Left::Gone,
+    }
+}
+
 /// Goes on with what the last launch left: the jobs it had, waiting or
 /// running, and stages that are left "running" without one, by a version that
 /// kept no list or long ago. A recent one that isn't on the list is being
@@ -490,7 +522,7 @@ pub fn resume_interrupted(state: &AppState) {
         let unfinished = state.unfinished.lock().expect("lock");
         (unfinished.left(), unfinished.is_known())
     };
-    let forget = |id: &str| state.unfinished.lock().expect("lock").remove(id);
+    let forget = |id: &str| state.unfinished.lock().expect("lock").forget_left(id);
     // A stage that was running each time the app ended without quitting may be
     // what ended it. `None`: the meeting can't be read just now.
     let may_go_on = |dir: &Path, stage: fn(&mut Meeting) -> &mut Stage| {
@@ -505,39 +537,43 @@ pub fn resume_interrupted(state: &AppState) {
         let Some(id) = job.meeting().map(String::from) else {
             continue;
         };
+        had_job.insert(id.clone());
+        // Something else works on it since the launch ("Keep audio only").
+        // Trying now would count as another crash.
+        if state.busy.lock().expect("lock").contains(&id) {
+            continue;
+        }
         let row = index::get_meeting(&state.index.lock().expect("index lock"), &id);
-        let row = match row {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                // Its meeting.json is there and can't be read: a sync tool is
-                // still bringing it. Tried again when the library changes
-                // (`spawn_library_watcher`).
-                let is_there = job.dir().is_some_and(|dir| {
-                    dir.join("meeting.json").is_file() && Meeting::load(dir).is_err()
-                });
-                if is_there {
-                    tracing::warn!(meeting = %id, "a waiting job stays: meeting.json can't be read");
-                    had_job.insert(id);
-                } else {
-                    // Deleted, or in another library.
-                    forget(&id);
-                }
-                continue;
-            }
+        let known = match row {
+            Ok(row) => row.map(|row| PathBuf::from(row.dir)),
             Err(e) => {
                 tracing::warn!(meeting = %id, "a waiting job stays: {e}");
-                had_job.insert(id);
                 continue;
             }
         };
-        let dir = PathBuf::from(row.dir);
+        let is_indexed = known.is_some();
+        let (dir, meeting) = match find_left(known, job.dir(), &id) {
+            Left::There(dir, meeting) => (dir, meeting),
+            // Tried again when the library changes (`spawn_library_watcher`).
+            Left::Unreadable => {
+                tracing::warn!(meeting = %id, "a waiting job stays: meeting.json can't be read");
+                continue;
+            }
+            Left::Gone => {
+                forget(&id);
+                continue;
+            }
+        };
+        if !is_indexed {
+            state.reindex(&dir);
+        }
         // Waiting for a transcription resets the stage. If it says otherwise,
         // the app ended between the result and the list, or the user skipped it.
         let is_over = matches!(job, Job::Transcribe { .. })
-            && Meeting::load(&dir).is_ok_and(|m| {
-                let status = m.stages.transcribe.status;
-                matches!(status, StageStatus::Done | StageStatus::Skipped)
-            });
+            && matches!(
+                meeting.stages.transcribe.status,
+                StageStatus::Done | StageStatus::Skipped
+            );
         let stage: fn(&mut Meeting) -> &mut Stage = match &job {
             Job::Transcribe { .. } => |m| &mut m.stages.transcribe,
             Job::NameSpeakers { .. } => |m| &mut m.stages.speakers,
@@ -555,7 +591,6 @@ pub fn resume_interrupted(state: &AppState) {
             Some(false) => forget(&id),
             None => {}
         }
-        had_job.insert(id);
     }
     for dir in index::scan_library(&library) {
         let Ok(m) = Meeting::load(&dir) else {
@@ -635,4 +670,45 @@ pub fn within_budget(config: &Config) -> bool {
         );
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use offrecord_core::meeting::Source;
+
+    #[test]
+    fn a_job_of_the_last_launch_waits_for_its_meeting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("call");
+        let meeting = Meeting::new("Call", Source::Recorded, chrono::Utc::now());
+        let id = meeting.id.clone();
+        let find = |known: Option<&Path>, had: &Path| {
+            find_left(known.map(Path::to_path_buf), Some(had), &id)
+        };
+
+        // Deleted, or never in this library.
+        assert!(matches!(find(None, &dir), Left::Gone));
+        // A sync tool is still writing it.
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("meeting.json");
+        std::fs::write(&file, "{\"id\": \"").unwrap();
+        assert!(matches!(find(None, &dir), Left::Unreadable));
+        assert!(matches!(find(Some(&dir), &dir), Left::Unreadable));
+        // Complete since the library was indexed: it goes on, although the
+        // index doesn't know the meeting.
+        meeting.save(&dir).unwrap();
+        assert!(matches!(find(None, &dir), Left::There(at, _) if at == dir));
+
+        // Renamed since the job was queued, and another took the old name.
+        let renamed = tmp.path().join("renamed");
+        std::fs::rename(&dir, &renamed).unwrap();
+        Meeting::new("Other", Source::Recorded, chrono::Utc::now())
+            .save(&dir)
+            .unwrap();
+        assert!(matches!(find(Some(&renamed), &dir), Left::There(at, _) if at == renamed));
+        assert!(matches!(find(None, &dir), Left::Gone));
+        // The index is behind the library: asked again once it has caught up.
+        assert!(matches!(find(Some(&dir), &dir), Left::Unreadable));
+    }
 }

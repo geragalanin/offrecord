@@ -71,6 +71,13 @@ impl Unfinished {
         self.save(false);
     }
 
+    /// A job of the last launch isn't needed any more. One that was queued for
+    /// the same meeting since stays.
+    pub fn forget_left(&mut self, id: &str) {
+        self.left.jobs.retain(|job| job.meeting() != Some(id));
+        self.save(false);
+    }
+
     /// The meeting's job is done, or not wanted any more. A meeting has one at
     /// a time.
     pub fn remove(&mut self, id: &str) {
@@ -139,6 +146,11 @@ mod tests {
         third.add(&transcribe("b"));
         third.remove("b");
         third.remove("c");
+        // Forgetting what was left doesn't touch what was queued since.
+        third.add(&transcribe("f"));
+        third.forget_left("f");
+        assert_eq!(Unfinished::open(file.clone()).left().0.len(), 2);
+        third.remove("f");
         third.quit();
         assert_eq!(Unfinished::open(file).left(), (vec![names], true));
     }

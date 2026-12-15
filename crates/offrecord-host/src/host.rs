@@ -20,7 +20,8 @@ pub struct Host {
     /// Video or audio only per service, reported in `status`.
     modes: BTreeMap<String, RecordingMode>,
     session: Option<SessionWriter>,
-    /// The session a `stop` completed and released, for the log.
+    /// The session a `stop` completed and released on this connection: later
+    /// messages are acknowledged, and the log still names it.
     finished: Option<String>,
     chunks_since_check: u64,
     completed_now: bool,
@@ -37,6 +38,17 @@ fn error(
         message: message.into(),
         seq,
         fatal,
+    }
+}
+
+/// Answer to a message that comes after the recording completed: a mute
+/// toggled while the extension waits for the stop's ack. There is nothing left
+/// to change. An error would make the extension reconnect (`no_session`) and
+/// open the session again while the app finalizes it, or show the user an
+/// error (`already_completed`).
+fn after_stop(seq: Option<u64>) -> HostMessage {
+    HostMessage::Ack {
+        seq: seq.unwrap_or(0),
     }
 }
 
@@ -140,6 +152,7 @@ impl Host {
         }
         // Release any previous session before opening another one.
         self.session = None;
+        self.finished = None;
 
         // A previous host process may still be exiting and holding the lock.
         let mut attempt = 0;
@@ -187,16 +200,16 @@ impl Host {
         let seq = msg.seq();
         let Some(session) = self.session.as_mut() else {
             if self.finished.is_some() {
-                // A mute toggled while the extension waits for the stop's
-                // ack. The recording is complete, so there is nothing to
-                // change; `no_session` would make the extension reconnect and
-                // open the session again while the app finalizes it.
-                return HostMessage::Ack {
-                    seq: seq.unwrap_or(0),
-                };
+                return after_stop(seq);
             }
             return error(ErrorCode::NoSession, "send hello first", seq, false);
         };
+        let is_stop = matches!(msg, ClientMessage::Stop { .. });
+        if session.is_completed() && !is_stop {
+            // The same mute, resent after a reconnect to the completed
+            // session.
+            return after_stop(seq);
+        }
 
         if matches!(msg, ClientMessage::Chunk { .. }) {
             self.chunks_since_check += 1;
@@ -214,7 +227,6 @@ impl Host {
             }
         }
 
-        let is_stop = matches!(msg, ClientMessage::Stop { .. });
         match session.apply(&msg) {
             Ok(applied) => {
                 if is_stop && applied == Applied::New {
@@ -331,13 +343,43 @@ mod tests {
         assert_eq!(h.session_id(), Some(ID));
         // A mute after the stop is acknowledged, not answered with
         // `no_session`, which would make the extension reconnect.
-        assert_eq!(
-            send(
-                &mut h,
-                r#"{"type":"timeline","seq":4,"event":{"kind":"mute","muted":true}}"#
-            ),
-            HostMessage::Ack { seq: 4 }
+        let mute = r#"{"type":"timeline","seq":4,"event":{"kind":"mute","muted":true}}"#;
+        assert_eq!(send(&mut h, mute), HostMessage::Ack { seq: 4 });
+        drop(_finalizing);
+
+        // The same mute, resent to the completed session after a reconnect.
+        let mut h2 = Host::new(staging.clone(), None);
+        let ready = send(
+            &mut h2,
+            &format!(r#"{{"type":"hello","protocol":1,"session_id":"{ID}"}}"#),
         );
+        assert!(matches!(
+            ready,
+            HostMessage::Ready {
+                completed: true,
+                ..
+            }
+        ));
+        assert_eq!(send(&mut h2, mute), HostMessage::Ack { seq: 4 });
+        drop(h2);
+
+        // A new hello forgets the finished session: if it fails, later
+        // messages are refused, not acknowledged and dropped.
+        let other = "01jf3k9w2x7c4v5b6n8m0q1r2t";
+        let held = SessionWriter::open(&staging, other).unwrap();
+        let refused = send(
+            &mut h,
+            &format!(r#"{{"type":"hello","protocol":1,"session_id":"{other}"}}"#),
+        );
+        assert!(matches!(refused, HostMessage::Error { .. }));
+        drop(held);
+        assert!(matches!(
+            send(&mut h, &start_json(1)),
+            HostMessage::Error {
+                code: ErrorCode::NoSession,
+                ..
+            }
+        ));
         drop(h);
 
         let s = StagedSession::read(&staging.join(ID)).unwrap();

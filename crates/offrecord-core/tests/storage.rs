@@ -3,10 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
-use chrono::{Duration, Utc};
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{Media, MediaKind, Meeting, Source};
 use offrecord_core::storage::{self, AudioOnlyError};
+use offrecord_core::time::{SignedDuration, Timestamp};
 
 fn ffmpeg() -> Option<Ffmpeg> {
     let ff = Ffmpeg::locate().ok()?;
@@ -63,7 +63,7 @@ fn video_meeting_with(
     let mut m = Meeting::new(
         name,
         Source::Recorded,
-        Utc::now() - Duration::days(days_ago),
+        Timestamp::now() - SignedDuration::from_hours(24 * days_ago),
     );
     m.media = Some(Media {
         kind: MediaKind::Video,

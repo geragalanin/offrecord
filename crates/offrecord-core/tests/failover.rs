@@ -3,13 +3,13 @@
 use std::path::Path;
 use std::process::Command;
 
-use chrono::Utc;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{Media, MediaKind, Meeting, Source, StageStatus};
 use offrecord_core::notes::summarize_meeting;
 use offrecord_core::pipeline::{PipelineError, transcribe_meeting};
 use offrecord_core::secrets;
+use offrecord_core::time::Timestamp;
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -33,7 +33,7 @@ fn audio_meeting(ff: &Ffmpeg, dir: &Path) {
         .unwrap()
         .success();
     assert!(ok);
-    let mut m = Meeting::new("Imported call", Source::Imported, Utc::now());
+    let mut m = Meeting::new("Imported call", Source::Imported, Timestamp::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
         file: "a.m4a".into(),
@@ -269,7 +269,7 @@ async fn empty_notes_are_asked_for_again() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
-    Meeting::new("Imported call", Source::Imported, Utc::now())
+    Meeting::new("Imported call", Source::Imported, Timestamp::now())
         .save(&dir)
         .unwrap();
     offrecord_core::transcript::Transcript {
@@ -321,7 +321,7 @@ async fn empty_notes_that_never_fill_in_still_count() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
-    Meeting::new("Imported call", Source::Imported, Utc::now())
+    Meeting::new("Imported call", Source::Imported, Timestamp::now())
         .save(&dir)
         .unwrap();
     offrecord_core::transcript::Transcript {
@@ -396,7 +396,7 @@ async fn a_paid_transcription_counts_when_the_meeting_file_is_unreadable() {
 /// A meeting with one line of transcript.
 fn transcribed_meeting(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    Meeting::new("Imported call", Source::Imported, Utc::now())
+    Meeting::new("Imported call", Source::Imported, Timestamp::now())
         .save(dir)
         .unwrap();
     offrecord_core::transcript::Transcript {

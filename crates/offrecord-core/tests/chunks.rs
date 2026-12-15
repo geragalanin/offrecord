@@ -4,13 +4,13 @@
 use std::path::Path;
 use std::process::Command;
 
-use chrono::Utc;
 use offrecord_core::audio::{self, UploadLimits};
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{Media, MediaKind, Meeting, Source};
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::secrets;
+use offrecord_core::time::Timestamp;
 use offrecord_core::transcript::Transcript;
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -117,7 +117,7 @@ async fn a_part_turned_down_as_too_long_is_halved_and_retried() {
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
     speechlike(&ff, &dir.join("a.m4a"), 180);
-    let mut m = Meeting::new("Long call", Source::Imported, Utc::now());
+    let mut m = Meeting::new("Long call", Source::Imported, Timestamp::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
         file: "a.m4a".into(),
@@ -183,7 +183,7 @@ async fn parts_are_sent_at_the_same_time() {
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
     speechlike(&ff, &dir.join("a.m4a"), 900);
-    let mut m = Meeting::new("Long call", Source::Imported, Utc::now());
+    let mut m = Meeting::new("Long call", Source::Imported, Timestamp::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
         file: "a.m4a".into(),
@@ -233,7 +233,7 @@ async fn a_short_recording_is_sent_again_after_a_timeout() {
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
     speechlike(&ff, &dir.join("a.m4a"), 10);
-    let mut m = Meeting::new("Short call", Source::Imported, Utc::now());
+    let mut m = Meeting::new("Short call", Source::Imported, Timestamp::now());
     m.media = Some(Media {
         kind: MediaKind::Audio,
         file: "a.m4a".into(),

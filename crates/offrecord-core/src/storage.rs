@@ -11,12 +11,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::index;
 use crate::meeting::{Media, MediaKind, Meeting, VideoRemoved};
+use crate::time::Timestamp;
 
 /// Bitrate used when the video's sound is not AAC and has to be re-encoded.
 const REENCODE_KBPS: u64 = 96;
@@ -180,7 +180,7 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
             height: None,
         });
         m.video_removed = Some(VideoRemoved {
-            at: Utc::now(),
+            at: Timestamp::now(),
             file: video_file,
             bytes: video_bytes,
         });
@@ -252,7 +252,7 @@ pub struct VideoMeeting {
     /// when it was imported if that was later. Its age counts from here, so
     /// a call from last year imported today keeps its video as long as one
     /// recorded today.
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
     pub video_bytes: u64,
 }
 
@@ -338,7 +338,7 @@ mod tests {
         fs::create_dir_all(dir.path().join(".work")).unwrap();
         fs::write(dir.path().join(".work/upload.opus"), [0u8; 50]).unwrap();
         fs::write(dir.path().join(".audio.m4a.part"), [0u8; 7]).unwrap();
-        let mut m = Meeting::new("M", Source::Recorded, Utc::now());
+        let mut m = Meeting::new("M", Source::Recorded, Timestamp::now());
         let media = |kind, file: &str| {
             Some(Media {
                 kind,
@@ -366,8 +366,8 @@ mod tests {
     #[test]
     fn an_old_call_imported_today_is_new_to_the_library() {
         let lib = tempfile::tempdir().unwrap();
-        let now = Utc::now();
-        let days = |n| now - chrono::Duration::days(n);
+        let now = Timestamp::now();
+        let days = |n: i64| now - jiff::SignedDuration::from_hours(24 * n);
         let add = |m: &Meeting| {
             let dir = meeting_folder_path(lib.path(), m.started_at, &m.title);
             fs::create_dir_all(&dir).unwrap();

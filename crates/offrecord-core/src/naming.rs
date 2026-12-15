@@ -36,7 +36,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -50,6 +49,7 @@ use crate::meeting::{
 };
 use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, Resolved, llm_candidates};
+use crate::time::Timestamp;
 use crate::transcript::{self, Segment, Transcript, format_timestamp};
 use crate::usage::{UsageKind, UsageRecord};
 use crate::voices::{self, Found, Frames, Known};
@@ -1422,7 +1422,7 @@ async fn run(
         } else {
             served_by
         },
-        at: Utc::now(),
+        at: Timestamp::now(),
         template: None,
         failed,
     };
@@ -1816,7 +1816,7 @@ pub fn apply_review(
         meeting.participants = review.participants;
     }
     meeting.naming = Some(ProviderInfo {
-        at: Utc::now(),
+        at: Timestamp::now(),
         ..review.info
     });
     Some((named, merged))
@@ -1829,7 +1829,7 @@ fn naming_usage(
     tokens: &TokenUsage,
 ) -> UsageRecord {
     UsageRecord {
-        at: Utc::now(),
+        at: Timestamp::now(),
         kind: UsageKind::SpeakerNames,
         provider: provider.to_string(),
         model: model.to_string(),
@@ -2055,7 +2055,7 @@ mod tests {
     }
 
     fn meeting(names: &[(&str, &str)]) -> Meeting {
-        let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+        let mut m = Meeting::new("Sync", Source::Recorded, Timestamp::now());
         for (id, name) in names {
             m.speakers
                 .insert(id.to_string(), Speaker::new(*name, false));
@@ -2172,7 +2172,7 @@ mod tests {
             info: ProviderInfo {
                 provider: "openai".into(),
                 model: "m".into(),
-                at: Utc::now(),
+                at: Timestamp::now(),
                 template: None,
                 failed: vec![],
             },

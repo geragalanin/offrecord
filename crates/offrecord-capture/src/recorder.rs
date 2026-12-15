@@ -493,7 +493,7 @@ impl Recorder {
         };
         let error = failed(mixed).or(failed(filmed)).or(failed(written));
 
-        let ended_at_ms = chrono::Utc::now().timestamp_millis();
+        let ended_at_ms = offrecord_core::time::now_ms();
         let reason = match &error {
             Some(_) => "error",
             None => reason,

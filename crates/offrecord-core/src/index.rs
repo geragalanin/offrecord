@@ -263,7 +263,7 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
                 .ok()
                 .and_then(|v| v.as_str().map(String::from)),
             meeting.platform,
-            meeting.started_at.timestamp_millis(),
+            meeting.started_at.as_millisecond(),
             meeting.duration_ms.map(|d| d as i64),
             meeting.media.as_ref().map(|m| {
                 serde_json::to_value(m.kind)
@@ -815,11 +815,11 @@ pub fn lines_around(
 mod tests {
     use super::*;
     use crate::meeting::{Source, Speaker};
+    use crate::time::Timestamp;
     use crate::transcript::{SCHEMA_VERSION as T_SCHEMA, Segment};
-    use chrono::Utc;
 
     fn make_meeting(library: &Path, title: &str, texts: &[&str]) -> PathBuf {
-        let mut m = Meeting::new(title, Source::Recorded, Utc::now());
+        let mut m = Meeting::new(title, Source::Recorded, Timestamp::now());
         m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let dir = library.join("2026").join(&m.id);
         std::fs::create_dir_all(&dir).unwrap();

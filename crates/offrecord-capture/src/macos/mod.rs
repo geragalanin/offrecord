@@ -266,7 +266,7 @@ impl CallCapture {
                     tracing::info!(device = %m.name, "microphone changed");
                     events.push(serde_json::json!({
                         "kind": "mic_device",
-                        "t": chrono::Utc::now().timestamp_millis(),
+                        "t": offrecord_core::time::now_ms(),
                         "name": m.name,
                     }));
                 }

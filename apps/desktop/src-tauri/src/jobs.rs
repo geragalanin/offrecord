@@ -14,6 +14,7 @@ use offrecord_core::naming::{self, name_speakers};
 use offrecord_core::notes::summarize_meeting;
 use offrecord_core::pipeline::{PipelineError, transcribe_meeting};
 use offrecord_core::staging::{SessionState, StagedSession, list_sessions};
+use offrecord_core::time::{SignedDuration, Timestamp};
 use offrecord_core::usage;
 use offrecord_core::{paths, providers, secrets};
 use serde::{Deserialize, Serialize};
@@ -348,7 +349,7 @@ pub fn spawn_staging_watcher(app: AppHandle) {
                     .iter()
                     .filter_map(|s| s.session.as_ref().map(|f| f.info.started_at_ms))
                     .min()
-                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                    .unwrap_or_else(offrecord_core::time::now_ms);
                 crate::tray::set_recording(&app, recording.then_some(since));
             }
             // The library shows staged sessions as cards until they are
@@ -479,7 +480,7 @@ pub fn prune_review_frames(state: &AppState) {
 }
 
 /// A stage that says it is running for longer than any job takes.
-const ABANDONED_AFTER: chrono::Duration = chrono::Duration::hours(6);
+const ABANDONED_AFTER: SignedDuration = SignedDuration::from_hours(6);
 
 /// Where the meeting of a job from the last launch is.
 #[derive(Debug)]
@@ -604,7 +605,7 @@ pub fn resume_interrupted(state: &AppState) {
         }
         let id = m.id.clone();
         let running = |s: &Stage| {
-            let since = s.updated_at.map(|at| chrono::Utc::now() - at);
+            let since = s.updated_at.map(|at| Timestamp::now() - at);
             s.status == StageStatus::Running
                 && (!is_known || since.is_none_or(|age| age > ABANDONED_AFTER))
         };
@@ -660,9 +661,9 @@ pub fn within_budget(config: &Config) -> bool {
     if !config.pause_when_over_budget {
         return true;
     }
-    let now = chrono::Local::now();
+    let now = offrecord_core::time::now_local();
     let spent =
-        usage::summarize(&usage::read(), usage::Period::ThisMonth.start(now), now).this_month_usd;
+        usage::summarize(&usage::read(), usage::Period::ThisMonth.start(&now), &now).this_month_usd;
     let ok = spent < budget;
     if !ok {
         tracing::info!(
@@ -683,7 +684,7 @@ mod tests {
     fn a_job_of_the_last_launch_waits_for_its_meeting() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("call");
-        let meeting = Meeting::new("Call", Source::Recorded, chrono::Utc::now());
+        let meeting = Meeting::new("Call", Source::Recorded, Timestamp::now());
         let id = meeting.id.clone();
         let find = |known: Option<&Path>, had: &Path| {
             find_left(known.map(Path::to_path_buf), Some(had), &id)
@@ -705,7 +706,7 @@ mod tests {
         // Renamed since the job was queued, and another took the old name.
         let renamed = tmp.path().join("renamed");
         std::fs::rename(&dir, &renamed).unwrap();
-        Meeting::new("Other", Source::Recorded, chrono::Utc::now())
+        Meeting::new("Other", Source::Recorded, Timestamp::now())
             .save(&dir)
             .unwrap();
         assert!(matches!(find(Some(&renamed), &dir), Left::There(at, _) if at == renamed));

@@ -1,7 +1,9 @@
 //! List prices used to estimate what each request cost. Providers bill from
 //! their own records; these numbers only power Offrecord's estimates.
 
-use chrono::{Datelike as _, NaiveDate, Utc};
+use jiff::civil::Date;
+
+use crate::time::{TimeZone, Timestamp};
 
 /// When the prices below were last checked.
 pub const PRICES_AS_OF: &str = "2026-12";
@@ -46,10 +48,14 @@ const fn cached_reads(input: f64, output: f64, read: f64) -> LlmPrice {
 
 /// Price for a notes model now, if known. Local servers are free.
 pub fn llm_price(provider: &str, model: &str) -> Option<LlmPrice> {
-    llm_price_on(provider, model, Utc::now().date_naive())
+    llm_price_on(
+        provider,
+        model,
+        Timestamp::now().to_zoned_datetime(TimeZone::UTC).date(),
+    )
 }
 
-fn llm_price_on(provider: &str, model: &str, day: NaiveDate) -> Option<LlmPrice> {
+fn llm_price_on(provider: &str, model: &str, day: Date) -> Option<LlmPrice> {
     if matches!(provider, "ollama" | "lmstudio") {
         return Some(price(0.0, 0.0));
     }
@@ -158,7 +164,7 @@ mod tests {
         assert_eq!(llm_cost("ollama", "llama3.3", &u), Some(0.0));
         assert_eq!(llm_cost("gemini", "unknown-model", &u), None);
         let on = |y, m, d| {
-            let day = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+            let day = jiff::civil::date(y, m, d);
             llm_price_on("gemini", "gemini-3.8-flash", day)
                 .unwrap()
                 .output

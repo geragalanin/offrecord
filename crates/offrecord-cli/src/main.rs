@@ -10,6 +10,7 @@ use offrecord_core::finalize::finalize_session;
 use offrecord_core::import::{ImportMode, import_file};
 use offrecord_core::meeting::Meeting;
 use offrecord_core::staging::{SessionState, list_sessions};
+use offrecord_core::time::{self, Timestamp};
 use offrecord_core::{convert, index, native_host, paths, pipeline, providers, secrets};
 
 #[derive(Parser)]
@@ -406,12 +407,8 @@ async fn main() -> Result<()> {
         Command::List => {
             let conn = index::open(&paths::index_db())?;
             for m in index::list_meetings(&conn, &index::ListFilter::default())? {
-                let started = chrono::DateTime::from_timestamp_millis(m.started_at_ms)
-                    .map(|t| {
-                        t.with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M")
-                            .to_string()
-                    })
+                let started = Timestamp::from_millisecond(m.started_at_ms)
+                    .map(|t| time::local(t).strftime("%Y-%m-%d %H:%M").to_string())
                     .unwrap_or_default();
                 println!(
                     "{started}  {:<9} transcript:{:<8} {}  [{}]",

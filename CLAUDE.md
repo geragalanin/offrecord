@@ -56,20 +56,18 @@ reviewed and leaves the decision to the user. Work from another session's
 branch goes the same way: that session updates its branch from `main` and
 opens the PR.
 
-A pull request is not ready, and is not reported as ready to merge, until
-its review comments are handled. Codex (`chatgpt-codex-connector[bot]`)
-reviews a pull request a few minutes after it is opened (it reacts with 👍
-when it has nothing to say); pushes do not trigger it again, a
-`@codex review` comment does. People review too.
+A pull request is not ready, and is not reported as ready to merge, until it
+has had an independent review and its review comments are handled. No review
+bot runs here: an agent that did not write the code reviews the final diff.
+People review too.
 
-1. After opening a PR, or after asking `@codex review` (step 5), wait for CI
-   and the reviews, then read everything, with `gh api --paginate` (without
-   it only the first 30 items come back):
+1. After opening a PR, have that agent review the whole diff against `main`.
+   Give it the diff and the goal, not your own conclusions. Wait for CI, then
+   read what people wrote, with `gh api --paginate` (without it only the first
+   30 items come back):
    `repos/geragalanin/offrecord/pulls/<n>/comments` (inline),
    `repos/geragalanin/offrecord/pulls/<n>/reviews` (summaries) and
    `repos/geragalanin/offrecord/issues/<n>/comments` (the conversation).
-   Codex's 👍 is a reaction: `repos/geragalanin/offrecord/issues/<n>/reactions`,
-   or on the `@codex review` comment.
 2. Check each claim before acting on it: reproduce it, run it against the
    real service or a test. Reviewers are sometimes right for one case and
    wrong for another.
@@ -79,9 +77,11 @@ when it has nothing to say); pushes do not trigger it again, a
    or why nothing changed, with the evidence. Then resolve the thread
    (GraphQL `resolveReviewThread`; thread ids from
    `pullRequest { reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } }`).
-5. After pushing fixes, ask Codex for another pass (`@codex review`) and
-   repeat until it has nothing left.
-6. Only then say the PR is ready, and say what was not verified.
+5. After pushing fixes, have the fixes reviewed once more: they can bring
+   problems of their own. Don't loop until a review finds nothing; what is
+   still open goes to the user with the reason.
+6. Only then say the PR is ready, and say what the review found and what was
+   not verified.
 
 ## Patterns
 

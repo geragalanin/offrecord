@@ -146,8 +146,11 @@ export class NativeLink {
           if (msg.fatal) this.opts.onFatal(msg.message);
         } else if (msg.fatal) {
           this.opts.onFatal(msg.message);
-        } else if (msg.code === "sequence_gap" || msg.code === "no_session") {
+        } else if (!this.ready || msg.code === "sequence_gap" || msg.code === "no_session") {
           // Re-sync: a fresh hello makes the host report its next_seq again.
+          // Before `ready` the error answers the hello: the host couldn't
+          // open the session yet (the app may be finalizing it), and this
+          // connection would never become ready.
           port.disconnect();
           this.port = null;
           this.scheduleReconnect(msg.message);

@@ -130,6 +130,32 @@ describe("NativeLink", () => {
     expect(link.pending).toBe(0);
   });
 
+  it("tries again when the host can't open the session yet", () => {
+    vi.useFakeTimers();
+    const ports: FakePort[] = [];
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => {
+        const p = new FakePort();
+        ports.push(p);
+        return p;
+      },
+      onFatal: vi.fn(),
+      retryDelaysMs: [10],
+    });
+    link.connect();
+    ports[0]?.receive({
+      type: "error",
+      code: "io",
+      message: "session is open elsewhere",
+      fatal: false,
+    });
+    vi.advanceTimersByTime(10);
+    expect(ports).toHaveLength(2);
+    expect(ports[1]?.sent.map((m) => m.type)).toEqual(["hello"]);
+    vi.useRealTimers();
+  });
+
   it("reports fatal host errors", () => {
     const port = new FakePort();
     const onFatal = vi.fn();

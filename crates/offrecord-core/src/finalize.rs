@@ -129,7 +129,8 @@ pub fn finalize_session(
     match &result {
         Ok(_) => {
             if let Some(root) = session.dir.parent() {
-                let completed = session.state == SessionState::Completed;
+                // Not the state: the CLI also finalizes failed sessions.
+                let completed = session.progress.completed;
                 if let Err(e) = mark_finalized(root, &session.id, completed) {
                     tracing::warn!(session = %session.id, "cannot mark the session saved: {e}");
                 }

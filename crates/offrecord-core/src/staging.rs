@@ -155,7 +155,6 @@ impl SessionWriter {
         if let Some(saved) = finalized(staging_root, session_id) {
             return Err(io::Error::other(saved));
         }
-        let existed = dir.exists();
         fs::create_dir_all(&dir)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -172,7 +171,9 @@ impl SessionWriter {
         // the lock: it marks it before removing the folder, and holds the
         // lock until then.
         if let Some(saved) = finalized(staging_root, session_id) {
-            if !existed {
+            // Created here, after the app removed it: nothing is in it but
+            // the lock file. A folder with progress is never removed.
+            if !dir.join(PROGRESS_FILE).exists() {
                 let _ = fs::remove_dir_all(&dir);
             }
             return Err(io::Error::other(saved));
@@ -460,10 +461,13 @@ pub struct AlreadySaved {
 
 impl std::fmt::Display for AlreadySaved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Shown to the user by the extension when not completed.
         if self.completed {
-            f.write_str("the recording is already saved")
+            f.write_str("This recording is already saved.")
         } else {
-            f.write_str("the app already saved this recording without its end")
+            f.write_str(
+                "The app saved this recording when the connection was lost. The rest couldn't be added.",
+            )
         }
     }
 }

@@ -23,11 +23,11 @@ updates:
       cargo-minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
-    # `tauri build` refuses a crate and an npm package that differ in their
-    # major or minor version, and a pull request updates only one of the two:
-    # those versions are raised by hand, on both sides at once. A patch of a
-    # plugin can still bring a newer Tauri along; tauri-versions.test.ts
-    # notices. Security updates are not held back.
+    # A crate and an npm package of Tauri's have to share their major and minor
+    # version, and a pull request updates only one of the two: those versions
+    # are raised by hand, on both sides at once. A patch of a plugin can still
+    # bring a newer Tauri along; tauri-versions.test.ts notices. Security
+    # updates are not held back.
     ignore:
       - dependency-name: "tauri*"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]

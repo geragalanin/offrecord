@@ -130,8 +130,8 @@ when it has nothing to say); pushes do not trigger it again, a
   speaker keeps one id (the user matched by the microphone track); a model
   that returns text without times gets one line of speech per request
   (`offrecord_core::speech`). No per-provider branches in the pipeline.
-- **Tauri's crates and npm packages move together.** `tauri build` refuses
-  different minor versions, so Dependabot leaves them alone: raise both sides
+- **Tauri's crates and npm packages move together.** They have to share their
+  major and minor version, so Dependabot leaves those alone: raise both sides
   in one pull request (`docs/development.md`, "Dependency updates").
 - **Pure logic apart from I/O, unit-tested:** the detection state machine,
   the mixer, cut planning, stitching, attribution.

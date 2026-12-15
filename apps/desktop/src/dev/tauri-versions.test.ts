@@ -2,9 +2,9 @@ import { expect, it } from "vitest";
 import bunLock from "../../../../bun.lock?raw";
 import cargoLock from "../../../../Cargo.lock?raw";
 
-// `tauri build` refuses a crate and an npm package of Tauri's that differ in
-// their major or minor version, and CI doesn't run it on a pull request:
-// without this test the difference would show up only in a release.
+// A crate and an npm package of Tauri's have to share their major and minor
+// version. `tauri build` is meant to check that, but it asks `npm list`, which
+// finds nothing in a Bun workspace: this test is the only check there is.
 it("has the same versions of Tauri in Rust and in npm", () => {
   const crates = new Map<string, string>();
   for (const [, name = "", version = ""] of cargoLock.matchAll(

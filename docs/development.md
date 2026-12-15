@@ -94,15 +94,16 @@ call no speakers. `?stt=openai-first` has another key too.
 
 Dependabot (`.github/dependabot.yml`) opens pull requests once a week: one for
 the routine minor and patch updates of crates, one for those of npm packages,
-one for GitHub Actions and one for the `objc2` crates. Breaking versions come
-one by one. They are all reviewed and merged like any other pull request.
+one for GitHub Actions and one for the `objc2` crates. Other breaking versions
+come one by one. They are all reviewed and merged like any other pull request.
 
-- **Tauri's minor and major versions are raised by hand.** `tauri build`
-  stops when a crate and its npm package (`tauri` and `@tauri-apps/api`,
-  `tauri-plugin-dialog` and `@tauri-apps/plugin-dialog`...) differ in them,
-  and Dependabot updates Rust and npm in separate pull requests. Raise both
-  sides in one. `bun run test` compares the two lockfiles, so a mismatch
-  fails CI and not a release.
+- **Tauri's minor and major versions are raised by hand.** A crate and its npm
+  package (`tauri` and `@tauri-apps/api`, `tauri-plugin-dialog` and
+  `@tauri-apps/plugin-dialog`...) have to share them, and Dependabot updates
+  Rust and npm in separate pull requests. Raise both sides in one.
+  `bun run test` compares the two lockfiles. `tauri build` has a check of its
+  own, but it doesn't see the npm packages in a Bun workspace, so it would let
+  a mismatch into a release.
 - **Rust updates are checked on macOS too**, unlike other pull requests: the
   code that records calls compiles only there. Try a recording as well when
   the `objc2` crates change.
@@ -110,14 +111,16 @@ one by one. They are all reviewed and merged like any other pull request.
   alerts and security updates are switched on in the repository's Settings →
   Advanced Security. Dependabot has no security updates for Bun, and alerts
   don't cover actions pinned to a commit, as in `release.yml`.
-- **The Dependency audit job in CI** fails when `Cargo.lock`, or the npm
-  packages under `dependencies` and what they bring, have a known
-  vulnerability; put build tools under `devDependencies`. `cargo update -p
-  <crate>` or `bun update <package>` usually fixes it. When there is no fix
-  yet and the vulnerability doesn't affect Offrecord, ignore that one advisory
-  and say why next to it: in `.cargo/audit.toml` (`[advisories] ignore`) or
-  with `--ignore <GHSA id>` in `ci.yml`. To run the npm part yourself, use a
-  current Bun: 1.3.7 ignores `--prod` and reports build tools too.
+- **The Dependency audit job in CI** fails when `Cargo.lock` has a known
+  vulnerability, or the npm packages under `dependencies` and what they bring
+  have a moderate or worse one; put build tools under `devDependencies`.
+  `cargo update -p <crate>` or `bun update <package>` usually fixes it. When
+  there is no fix yet and the vulnerability doesn't affect Offrecord, ignore
+  that one advisory and say why next to it: in `.cargo/audit.toml`
+  (`[advisories] ignore`) or with `--ignore <GHSA id>` in `ci.yml`. Use a
+  current Bun for both commands: 1.3.7 ignores `bun audit --prod` and reports
+  build tools too, and its `bun update` adds a package that came with another
+  one to `package.json`.
 - **`dtolnay/rust-toolchain` in `release.yml`** is pinned to a commit of a
   branch without versions, which Dependabot can't follow. Update it by hand.
 

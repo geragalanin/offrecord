@@ -83,9 +83,8 @@ People review too.
 6. After the last push, wait for CI and read new comments again. Only then say
    the PR is ready. Say what the reviews found, what is still open and why,
    which fixes nobody reviewed and what was not verified.
-7. After the merge, delete the pull request's branch on GitHub and its local
-   copy, without asking. Check first that its last commit is in `origin/main`,
-   and delete it with
+7. After the merge, delete the pull request's branch on GitHub without asking.
+   Check first that its last commit is in `origin/main`, and delete it with
    `git push --force-with-lease=refs/heads/<branch>:<sha> origin :refs/heads/<branch>`,
    so that a commit pushed meanwhile keeps the branch.
 

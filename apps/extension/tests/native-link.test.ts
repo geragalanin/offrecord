@@ -239,6 +239,30 @@ describe("NativeLink", () => {
     expect(link.hasReceived).toBe(true);
   });
 
+  it("counts media the host committed although its ack was lost", () => {
+    vi.useFakeTimers();
+    const ports: FakePort[] = [];
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => {
+        const p = new FakePort();
+        ports.push(p);
+        return p;
+      },
+      onFatal: vi.fn(),
+      retryDelaysMs: [10],
+    });
+    link.connect();
+    ports[0]?.receive(ready(1));
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    ports[0]?.drop();
+    vi.advanceTimersByTime(10);
+    expect(link.hasReceived).toBe(false);
+    ports[1]?.receive(ready(2));
+    expect(link.hasReceived).toBe(true);
+    vi.useRealTimers();
+  });
+
   it("reports a full queue once", () => {
     const onFatal = vi.fn();
     const link = new NativeLink({

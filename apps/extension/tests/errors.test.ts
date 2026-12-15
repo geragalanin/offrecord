@@ -26,7 +26,7 @@ describe("capture errors", () => {
 describe("the message after a recording ends", () => {
   it("gives plain causes for the host's errors, never its own text", () => {
     expect(hostErrorMessage("io")).toBe(
-      "The Offrecord app ran into a problem saving the recording, so the recording stopped.",
+      "Saving failed in the Offrecord app, so the recording stopped.",
     );
     expect(hostErrorMessage("protocol_mismatch")).toBe(
       "The extension and the Offrecord app are different versions. Restart your browser, then record again.",
@@ -38,7 +38,10 @@ describe("the message after a recording ends", () => {
 
   it("says whether any of it was saved, before what to do", () => {
     expect(notSavedMessage(hostErrorMessage("io"), true)).toBe(
-      "The Offrecord app ran into a problem saving the recording, so the recording stopped. Part of it may not have been saved.",
+      "Saving failed in the Offrecord app, so the recording stopped. Part of the recording may not have been saved.",
+    );
+    expect(notSavedMessage(hostErrorMessage("protocol_mismatch"), true)).toBe(
+      "The extension and the Offrecord app are different versions. Part of the recording may not have been saved. Restart your browser, then record again.",
     );
     expect(notSavedMessage(hostErrorMessage("protocol_mismatch"), false)).toBe(
       "The extension and the Offrecord app are different versions. Nothing was saved. Restart your browser, then record again.",
@@ -52,6 +55,9 @@ describe("the message after a recording ends", () => {
   it("says a recording that stopped on an error was saved", () => {
     expect(savedMessage(hostErrorMessage("low_disk_space"))).toBe(
       "The disk is almost full, so the recording stopped. What was recorded until then was saved. Free up space to record again.",
+    );
+    expect(savedMessage(hostErrorMessage("io"))).toBe(
+      "Saving failed in the Offrecord app, so the recording stopped. What was recorded until then was saved.",
     );
     expect(savedMessage(SAVED_WITHOUT_END_MESSAGE)).toBe(SAVED_WITHOUT_END_MESSAGE);
   });

@@ -38,7 +38,7 @@ export const SAVED_WITHOUT_END_MESSAGE =
 export function hostErrorMessage(code: ErrorCode): string {
   switch (code) {
     case "io":
-      return "The Offrecord app ran into a problem saving the recording, so the recording stopped.";
+      return "Saving failed in the Offrecord app, so the recording stopped.";
     case "low_disk_space":
       return "The disk is almost full, so the recording stopped. Free up space to record again.";
     case "protocol_mismatch":
@@ -50,7 +50,10 @@ export function hostErrorMessage(code: ErrorCode): string {
   }
 }
 
-/** Puts `sentence` after the cause's first sentence, before what to do. */
+/**
+ * Puts `sentence` after the cause's first sentence, before what to do. The
+ * causes above have ". " only between sentences: no abbreviations.
+ */
 function afterCause(cause: string, sentence: string): string {
   const end = cause.indexOf(". ");
   return end < 0
@@ -66,7 +69,10 @@ export function notSavedMessage(cause: string | undefined, received: boolean): s
   if (!cause) {
     return received ? NOT_SAVED_MESSAGE : "The recording wasn't saved. Check the Offrecord app.";
   }
-  return afterCause(cause, received ? "Part of it may not have been saved." : "Nothing was saved.");
+  return afterCause(
+    cause,
+    received ? "Part of the recording may not have been saved." : "Nothing was saved.",
+  );
 }
 
 /** The message for a recording that was saved although it stopped on an error. */

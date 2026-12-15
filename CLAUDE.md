@@ -45,6 +45,7 @@ bun run build:extension
 
 Run them on the Mac before every push: CI checks pull requests on Linux
 and Windows only, and macOS after a merge to main (or from Run workflow).
+Dependabot's Rust updates are the exception: CI checks them on macOS too.
 
 ## Pull requests and review comments
 
@@ -129,6 +130,9 @@ when it has nothing to say); pushes do not trigger it again, a
   speaker keeps one id (the user matched by the microphone track); a model
   that returns text without times gets one line of speech per request
   (`offrecord_core::speech`). No per-provider branches in the pipeline.
+- **Tauri's crates and npm packages move together.** `tauri build` refuses
+  different minor versions, so Dependabot leaves them alone: raise both sides
+  in one pull request (`docs/development.md`, "Dependency updates").
 - **Pure logic apart from I/O, unit-tested:** the detection state machine,
   the mixer, cut planning, stitching, attribution.
 - **Tauri:** commands that touch windows while holding app state are

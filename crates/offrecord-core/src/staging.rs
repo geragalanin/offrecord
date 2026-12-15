@@ -25,6 +25,13 @@ pub const LOCK_FILE: &str = "lock";
 pub const TIMELINE_FILE: &str = "timeline.jsonl";
 pub const HINTS_FILE: &str = "speaker-hints.jsonl";
 pub const FINALIZE_ERROR_FILE: &str = "finalize-error.txt";
+/// Folder in the staging root with a small file per session the app moved
+/// into the library. A recorder that reconnects after that finds the file
+/// instead of a missing folder, which it would take for a new session.
+pub const FINALIZED_DIR: &str = ".finalized";
+/// How long those files are kept: a reconnect comes within seconds or
+/// minutes.
+const FINALIZED_KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long a disconnected, unfinished session may stay silent before it is
 /// treated as interrupted (the extension may still reconnect within this time).
@@ -145,6 +152,10 @@ impl SessionWriter {
             ));
         }
         let dir = staging_root.join(session_id);
+        if let Some(saved) = finalized(staging_root, session_id) {
+            return Err(io::Error::other(saved));
+        }
+        let existed = dir.exists();
         fs::create_dir_all(&dir)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -157,6 +168,15 @@ impl SessionWriter {
             }
             fs::TryLockError::Error(e) => e,
         })?;
+        // The app may have finalized the session between the check above and
+        // the lock: it marks it before removing the folder, and holds the
+        // lock until then.
+        if let Some(saved) = finalized(staging_root, session_id) {
+            if !existed {
+                let _ = fs::remove_dir_all(&dir);
+            }
+            return Err(io::Error::other(saved));
+        }
 
         let progress_path = dir.join(PROGRESS_FILE);
         let resumed = progress_path.exists();
@@ -429,6 +449,67 @@ fn is_locked(dir: &Path) -> io::Result<bool> {
     }
 }
 
+/// A session the app already moved into the library: `SessionWriter::open`
+/// fails with this (inside an `io::Error`) rather than start it again empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlreadySaved {
+    /// The recording ended with a stop. When false, the app saved it after
+    /// the recorder went silent, without what came later.
+    pub completed: bool,
+}
+
+impl std::fmt::Display for AlreadySaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.completed {
+            f.write_str("the recording is already saved")
+        } else {
+            f.write_str("the app already saved this recording without its end")
+        }
+    }
+}
+
+impl std::error::Error for AlreadySaved {}
+
+impl AlreadySaved {
+    /// The [`AlreadySaved`] inside an error from `SessionWriter::open`.
+    pub fn from_io(e: &io::Error) -> Option<Self> {
+        e.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+/// Records that a session was moved into the library, before its folder is
+/// removed. Files older than a day are removed here too.
+pub fn mark_finalized(staging_root: &Path, session_id: &str, completed: bool) -> io::Result<()> {
+    let dir = staging_root.join(FINALIZED_DIR);
+    fs::create_dir_all(&dir)?;
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > FINALIZED_KEPT_FOR);
+            if old {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let state: &[u8] = if completed {
+        b"completed"
+    } else {
+        b"interrupted"
+    };
+    fsutil::write_atomic(&dir.join(session_id), state)
+}
+
+fn finalized(staging_root: &Path, session_id: &str) -> Option<AlreadySaved> {
+    let state = fs::read(staging_root.join(FINALIZED_DIR).join(session_id)).ok()?;
+    Some(AlreadySaved {
+        completed: state == b"completed",
+    })
+}
+
 /// All session directories under the staging root, oldest first.
 pub fn list_sessions(staging_root: &Path) -> io::Result<Vec<StagedSession>> {
     let mut out = Vec::new();
@@ -439,7 +520,7 @@ pub fn list_sessions(staging_root: &Path) -> io::Result<Vec<StagedSession>> {
     };
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        if !entry.file_type()?.is_dir() || entry.file_name() == FINALIZED_DIR {
             continue;
         }
         match StagedSession::read(&entry.path()) {
@@ -585,6 +666,33 @@ mod tests {
             });
             session.lock().unwrap();
         });
+    }
+
+    #[test]
+    fn a_saved_session_is_not_started_again() {
+        let root = tempfile::tempdir().unwrap();
+        mark_finalized(root.path(), ID, false).unwrap();
+        let err = SessionWriter::open(root.path(), ID).err().unwrap();
+        assert_eq!(
+            AlreadySaved::from_io(&err),
+            Some(AlreadySaved { completed: false })
+        );
+        assert!(!root.path().join(ID).exists());
+        assert!(list_sessions(root.path()).unwrap().is_empty());
+
+        // Marks are kept for a day; others start as usual.
+        let old = root.path().join(FINALIZED_DIR).join(ID);
+        let day_ago = std::time::SystemTime::now() - FINALIZED_KEPT_FOR - Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
+        let other = "01jf3k9w2x7c4v5b6n8m0q1r2t";
+        mark_finalized(root.path(), other, true).unwrap();
+        assert!(!old.exists());
+        SessionWriter::open(root.path(), ID).unwrap();
     }
 
     #[test]

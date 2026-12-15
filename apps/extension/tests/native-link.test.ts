@@ -78,6 +78,58 @@ describe("NativeLink", () => {
     vi.useRealTimers();
   });
 
+  it("finishes when the app already saved the recording", async () => {
+    vi.useFakeTimers();
+    const ports: FakePort[] = [];
+    const onFatal = vi.fn();
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => {
+        const p = new FakePort();
+        ports.push(p);
+        return p;
+      },
+      onFatal,
+      retryDelaysMs: [10],
+    });
+    link.connect();
+    ports[0]?.receive(ready(1));
+    link.send({ type: "stop", ended_at_ms: 1, reason: "user" });
+    const drained = link.drain(30_000);
+    // The stop's ack is lost, and the app finalizes before the reconnect.
+    ports[0]?.drop();
+    vi.advanceTimersByTime(10);
+    ports[1]?.receive({
+      type: "error",
+      code: "already_saved",
+      message: "the recording is already saved",
+      fatal: false,
+    });
+    await expect(drained).resolves.toBe(true);
+    expect(onFatal).not.toHaveBeenCalled();
+    link.send({ type: "timeline", event: { kind: "mute", t: 1, muted: true } });
+    expect(link.pending).toBe(0);
+    vi.advanceTimersByTime(1000);
+    expect(ports).toHaveLength(2);
+    vi.useRealTimers();
+  });
+
+  it("stops when the app saved the recording without its end", () => {
+    const port = new FakePort();
+    const onFatal = vi.fn();
+    const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
+    link.connect();
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    port.receive({
+      type: "error",
+      code: "already_saved",
+      message: "saved without its end",
+      fatal: true,
+    });
+    expect(onFatal).toHaveBeenCalledWith("saved without its end");
+    expect(link.pending).toBe(0);
+  });
+
   it("reports fatal host errors", () => {
     const port = new FakePort();
     const onFatal = vi.fn();

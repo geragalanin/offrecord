@@ -116,6 +116,10 @@ pub enum ErrorCode {
     SequenceGap,
     NotStarted,
     AlreadyCompleted,
+    /// `hello` for a session the app already moved into the library. Not
+    /// fatal: everything was saved, including the stop. Fatal: the app saved
+    /// it after the recorder went silent, so later data has nowhere to go.
+    AlreadySaved,
     Io,
     LowDiskSpace,
 }

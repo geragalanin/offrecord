@@ -254,22 +254,40 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// A field that may be `null`. Without this, serde reads `null` the same as a
+/// field that was left out.
+fn given<'de, D, T>(value: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(value).map(Some)
+}
+
 /// Partial config update from the settings screen.
 #[derive(Deserialize, Default)]
+#[serde(default)]
 pub struct ConfigPatch {
     theme: Option<Theme>,
     auto_transcribe: Option<bool>,
     auto_summarize: Option<bool>,
     name_speakers_from_video: Option<bool>,
-    /// `null` = Auto.
+    // `null` = Auto, the default or none; a field left out stays as it is.
+    #[serde(deserialize_with = "given")]
     transcription_provider: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
     transcription_model: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
     transcription_language: Option<Option<String>>,
     transcription_fallback: Option<bool>,
+    #[serde(deserialize_with = "given")]
     summary_provider: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
     summary_model: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
     summary_base_url: Option<Option<String>>,
     summary_template: Option<String>,
+    #[serde(deserialize_with = "given")]
     summary_language: Option<Option<String>>,
     summary_fallback: Option<bool>,
     check_for_updates: Option<bool>,
@@ -1173,4 +1191,23 @@ pub fn set_budget(
     config.monthly_budget_usd = budget_usd.filter(|b| b.is_finite() && *b > 0.0);
     config.pause_when_over_budget = pause;
     config.save().map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_in_a_settings_patch_is_a_choice() {
+        let patch: ConfigPatch = serde_json::from_value(serde_json::json!({
+            "transcription_provider": null,
+            "transcription_language": "ru",
+            "summary_fallback": false,
+        }))
+        .unwrap();
+        assert_eq!(patch.transcription_provider, Some(None), "back to Auto");
+        assert_eq!(patch.transcription_language, Some(Some("ru".into())));
+        assert_eq!(patch.summary_provider, None, "left as it is");
+        assert_eq!(patch.summary_fallback, Some(false));
+    }
 }

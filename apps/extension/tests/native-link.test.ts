@@ -1,5 +1,6 @@
 import type { HostMessage } from "@offrecord/protocol";
 import { describe, expect, it, vi } from "vitest";
+import { hostErrorMessage } from "@/lib/errors";
 import { NativeLink, type PortLike } from "@/lib/native-link";
 
 class FakePort implements PortLike {
@@ -191,7 +192,7 @@ describe("NativeLink", () => {
     }
     expect(onFatal).not.toHaveBeenCalled();
     ports.at(-1)?.receive(io);
-    expect(onFatal).toHaveBeenCalledWith("Permission denied");
+    expect(onFatal).toHaveBeenCalledWith(hostErrorMessage("io"));
     const count = ports.length;
     vi.advanceTimersByTime(1000);
     expect(ports).toHaveLength(count);
@@ -205,6 +206,8 @@ describe("NativeLink", () => {
     const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
     link.connect();
     port.receive({ type: "error", code: "low_disk_space", message: "full", fatal: true });
-    expect(onFatal).toHaveBeenCalledWith("full");
+    expect(onFatal).toHaveBeenCalledWith(
+      "Less than 500 MB of disk space is left, so the recording stopped. Free up space to record again.",
+    );
   });
 });

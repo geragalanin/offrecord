@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { captureErrorMessage, isTabInUse, stoppedMessage, TAB_IN_USE_MESSAGE } from "@/lib/errors";
+import {
+  captureErrorMessage,
+  hostErrorMessage,
+  isTabInUse,
+  NOT_SAVED_MESSAGE,
+  stoppedMessage,
+  TAB_IN_USE_MESSAGE,
+} from "@/lib/errors";
 
 describe("capture errors", () => {
   it("explains that another recorder holds the tab", () => {
@@ -14,16 +21,17 @@ describe("capture errors", () => {
 });
 
 describe("the message after a recording ends", () => {
-  it("gives the reason when part may be missing", () => {
-    expect(stoppedMessage(false, "Permission denied (os error 13)")).toBe(
-      "Part of the recording may not have been saved (Permission denied (os error 13)). Check the Offrecord app.",
+  it("is plain text for the host's errors, never its own", () => {
+    expect(hostErrorMessage("io")).toBe(
+      "The Offrecord app can't write the recording to disk. It may not have been saved in full.",
     );
-    expect(stoppedMessage(false, "The disk is full.")).toBe(
-      "Part of the recording may not have been saved (The disk is full). Check the Offrecord app.",
-    );
-    expect(stoppedMessage(false)).toBe(
-      "Part of the recording may not have been saved. Check the Offrecord app.",
-    );
+    expect(hostErrorMessage("protocol_mismatch")).toMatch(/^The extension and the Offrecord app/);
+    expect(hostErrorMessage("not_started")).toBe(NOT_SAVED_MESSAGE);
+  });
+
+  it("says when part may be missing", () => {
+    expect(stoppedMessage(false, hostErrorMessage("io"))).toBe(hostErrorMessage("io"));
+    expect(stoppedMessage(false)).toBe(NOT_SAVED_MESSAGE);
   });
 
   it("keeps the error of a saved recording as it is", () => {

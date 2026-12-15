@@ -1,3 +1,5 @@
+import type { ErrorCode } from "@offrecord/protocol";
+
 /** Shown when another extension or app is already capturing the tab. */
 export const TAB_IN_USE_MESSAGE =
   "Another recorder (for example, Bluedot) is already recording this tab. Stop it there, then try again.";
@@ -15,13 +17,33 @@ export function captureErrorMessage(message: string): string {
   return isTabInUse(message) ? TAB_IN_USE_MESSAGE : message;
 }
 
+/** Shown when a recording may have lost data and there is nothing better to say. */
+export const NOT_SAVED_MESSAGE =
+  "Part of the recording may not have been saved. Check the Offrecord app.";
+
+/** Shown when the app stops taking the recording while it is still going. */
+export const NOT_RECEIVING_MESSAGE =
+  "The Offrecord app is not receiving the recording. It may not have been saved in full.";
+
 /**
- * What the popup shows after a recording ended. A recording that may have
- * lost data says so, with the reason when there is one: the error alone
- * would leave out what it means, and the notice alone what to fix.
+ * Plain text for a fatal error from the app's native host. The host's own
+ * text is for the log: it can be a file system or parser error ("EOF while
+ * parsing a value at line 1 column 0") that tells the user nothing.
  */
+export function hostErrorMessage(code: ErrorCode): string {
+  switch (code) {
+    case "io":
+      return "The Offrecord app can't write the recording to disk. It may not have been saved in full.";
+    case "low_disk_space":
+      return "Less than 500 MB of disk space is left, so the recording stopped. Free up space to record again.";
+    case "protocol_mismatch":
+      return "The extension and the Offrecord app don't match. Update both, then record again.";
+    default:
+      return NOT_SAVED_MESSAGE;
+  }
+}
+
+/** What the popup shows after a recording ended. */
 export function stoppedMessage(saved: boolean, error?: string): string | undefined {
-  if (saved) return error;
-  const why = error ? ` (${error.replace(/\.$/, "")})` : "";
-  return `Part of the recording may not have been saved${why}. Check the Offrecord app.`;
+  return saved ? error : (error ?? NOT_SAVED_MESSAGE);
 }

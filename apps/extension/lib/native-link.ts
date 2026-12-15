@@ -1,4 +1,10 @@
-import { type HostMessage, PROTOCOL_VERSION, type SequencedMessage } from "@offrecord/protocol";
+import {
+  type ErrorCode,
+  type HostMessage,
+  PROTOCOL_VERSION,
+  type SequencedMessage,
+} from "@offrecord/protocol";
+import { hostErrorMessage, NOT_RECEIVING_MESSAGE } from "@/lib/errors";
 
 type Unsequenced = SequencedMessage extends infer M
   ? M extends SequencedMessage
@@ -103,7 +109,7 @@ export class NativeLink {
     this.queue.push({ message: full, bytes });
     this.queuedBytes += bytes;
     if (this.queuedBytes > this.maxQueuedBytes) {
-      this.opts.onFatal("The Offrecord app is not receiving the recording.");
+      this.opts.onFatal(NOT_RECEIVING_MESSAGE);
       return;
     }
     if (this.ready) this.port?.postMessage(full);
@@ -153,16 +159,17 @@ export class NativeLink {
           port.disconnect();
           this.port = null;
           this.dropThrough(Number.POSITIVE_INFINITY);
+          // The host's text here is written for the user.
           if (msg.fatal) this.opts.onFatal(msg.message);
         } else if (msg.fatal) {
-          this.opts.onFatal(msg.message);
+          this.fatal(msg.code, msg.message);
         } else if (
           !this.ready &&
           msg.code !== "session_busy" &&
           ++this.helloErrors >= (this.opts.maxHelloErrors ?? 5)
         ) {
           this.close();
-          this.opts.onFatal(msg.message);
+          this.fatal(msg.code, msg.message);
         } else if (!this.ready || msg.code === "sequence_gap" || msg.code === "no_session") {
           // Re-sync: a fresh hello makes the host report its next_seq again.
           // Before `ready` the error answers the hello: the host couldn't
@@ -188,6 +195,11 @@ export class NativeLink {
       this.drainWaiters = [];
       for (const w of waiters) w();
     }
+  }
+
+  private fatal(code: ErrorCode, message: string): void {
+    console.warn(`Offrecord: the native host failed (${code}): ${message}`);
+    this.opts.onFatal(hostErrorMessage(code));
   }
 
   private scheduleReconnect(reason: string): void {

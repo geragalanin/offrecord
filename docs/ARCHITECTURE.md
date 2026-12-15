@@ -275,9 +275,12 @@ microphone is recorded the whole time and the popup says so.
    `hello` gets `session_busy`, which the extension retries with backoff for
    as long as it lasts. Any other non-fatal error that answers a `hello` (no
    access to the staging folder, a damaged session) is retried, and the fifth
-   one without a ready connection in between (10 to 20 s, with the backoff)
-   stops the recording: the host won't do better later. The popup then says
-   that part of the recording may not have been saved, and why.
+   one without a ready connection in between (about 10 to 20 s, longer while
+   the app holds the session) stops the recording: the host won't do better
+   later. The popup shows plain text for known host error codes (`io`,
+   `low_disk_space`, `protocol_mismatch`) and a general notice for the rest;
+   the host's own text, often a file system or parser error, goes to the
+   extension's console.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins

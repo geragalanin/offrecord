@@ -37,12 +37,14 @@ updates:
     schedule:
       interval: weekly
     groups:
-      # On their own: TypeScript, because the workspaces are on different
-      # majors and Dependabot would raise them all to the newest, and WXT,
-      # which is below 1.0 and may break in a minor version.
+      # On their own: Biome, because a patch can format code differently, and
+      # the lint check then fails until someone runs `bun run format`;
+      # TypeScript, because the workspaces are on different majors and
+      # Dependabot would raise them all to the newest; and WXT, which is below
+      # 1.0 and may break in a minor version.
       npm-minor-and-patch:
         patterns: ["*"]
-        exclude-patterns: [typescript, wxt]
+        exclude-patterns: ["@biomejs/biome", typescript, wxt]
         update-types: [minor, patch]
     ignore:
       - dependency-name: "@tauri-apps/*"

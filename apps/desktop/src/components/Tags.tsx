@@ -61,8 +61,7 @@ function TagChip({
 }
 
 type PickerRow =
-  | { kind: "tag"; name: string; count: number; on: boolean }
-  | { kind: "new"; name: string };
+  { kind: "tag"; name: string; count: number; on: boolean } | { kind: "new"; name: string };
 
 /**
  * Finds a tag of the library or creates one. Choosing a tag the meeting has

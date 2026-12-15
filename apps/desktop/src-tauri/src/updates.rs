@@ -147,7 +147,7 @@ impl Updates {
 }
 
 fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    offrecord_core::time::now_ms()
 }
 
 pub fn setup(app: &AppHandle) {

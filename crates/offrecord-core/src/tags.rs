@@ -134,7 +134,7 @@ fn retag_one(dir: &Path, from: &str, to: Option<&str>) -> std::io::Result<bool> 
 mod tests {
     use super::*;
     use crate::meeting::Source;
-    use chrono::Utc;
+    use crate::time::Timestamp;
 
     fn list(tags: &[&str]) -> Vec<String> {
         tags.iter().map(|t| t.to_string()).collect()
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn edits_one_meeting() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut m = Meeting::new("M", Source::Recorded, Utc::now());
+        let mut m = Meeting::new("M", Source::Recorded, Timestamp::now());
         m.tags = list(&["Acme"]);
         m.save(tmp.path()).unwrap();
         let written = || {
@@ -236,7 +236,7 @@ mod tests {
             .iter()
             .enumerate()
         {
-            let mut m = Meeting::new(format!("M{i}"), Source::Recorded, Utc::now());
+            let mut m = Meeting::new(format!("M{i}"), Source::Recorded, Timestamp::now());
             m.tags = list(tags);
             let dir = tmp.path().join(format!("m{i}"));
             std::fs::create_dir_all(&dir).unwrap();

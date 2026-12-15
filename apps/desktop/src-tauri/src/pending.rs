@@ -5,10 +5,10 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use offrecord_core::finalize::title_from_page;
 use offrecord_core::protocol::RecordingMode;
 use offrecord_core::staging::{SessionState, StagedSession};
+use offrecord_core::time::{self, Timestamp};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -42,7 +42,7 @@ pub fn pending_recordings(
     sessions: &[StagedSession],
     queued: &BTreeSet<String>,
 ) -> Vec<PendingRecording> {
-    let mut out: Vec<PendingRecording> = sessions
+    let mut out: Vec<(i64, PendingRecording)> = sessions
         .iter()
         .filter_map(|s| {
             let state = match s.state {
@@ -54,10 +54,10 @@ pub fn pending_recordings(
             let info = &s.session.as_ref()?.info;
             let ended_ms = match (&s.progress.stop, state) {
                 (Some(stop), _) => Some(stop.ended_at_ms),
-                (None, PendingState::Processing) => Some(s.progress.updated_at.timestamp_millis()),
+                (None, PendingState::Processing) => Some(s.progress.updated_at.as_millisecond()),
                 (None, PendingState::Recording) => None,
             };
-            Some(PendingRecording {
+            let card = PendingRecording {
                 id: s.id.clone(),
                 title: title_from_page(
                     &info.platform,
@@ -65,9 +65,9 @@ pub fn pending_recordings(
                     info.meeting_code.as_deref(),
                 ),
                 platform: info.platform.clone(),
-                started_at: DateTime::<Utc>::from_timestamp_millis(info.started_at_ms)
-                    .unwrap_or_default()
-                    .to_rfc3339(),
+                started_at: time::to_rfc3339(
+                    Timestamp::from_millisecond(info.started_at_ms).unwrap_or_default(),
+                ),
                 duration_ms: ended_ms
                     .map(|end| end.saturating_sub(info.started_at_ms).max(0) as u64),
                 media_kind: match info.mode {
@@ -75,11 +75,13 @@ pub fn pending_recordings(
                     RecordingMode::Audio => "audio",
                 },
                 state,
-            })
+            };
+            Some((info.started_at_ms, card))
         })
         .collect();
-    out.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-    out
+    // By the time, not the text: `…:52Z` would sort after `…:52.754Z`.
+    out.sort_by_key(|(ms, _)| std::cmp::Reverse(*ms));
+    out.into_iter().map(|(_, card)| card).collect()
 }
 
 #[cfg(test)]
@@ -99,7 +101,7 @@ mod tests {
             dir: PathBuf::from("/tmp").join(id),
             session: started.then(|| SessionFile {
                 session_id: id.into(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 info: StartInfo {
                     platform: "microsoft-teams".into(),
                     meeting_url: None,
@@ -151,6 +153,27 @@ mod tests {
         assert_eq!(cards[1].duration_ms, Some(3_373_253));
         assert_eq!(cards[1].title, "Weekly sync");
         assert_eq!(cards[1].media_kind, "audio");
+    }
+
+    #[test]
+    fn newest_first_within_one_second() {
+        let started = |id: &str, ms: i64| {
+            let mut s = session(id, SessionState::Recording, None, true);
+            s.session.as_mut().unwrap().info.started_at_ms = ms;
+            s
+        };
+        // 09:04:52 and 09:04:52.754: as text the whole second sorts after.
+        let whole = START_MS - START_MS % 1000;
+        let sessions = [
+            started("whole", whole),
+            started("later", START_MS),
+            started("earlier", whole - 1),
+        ];
+        let cards = pending_recordings(&sessions, &BTreeSet::new());
+        let order: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(order, ["later", "whole", "earlier"]);
+        assert_eq!(cards[1].started_at, "2026-12-08T09:04:52Z");
+        assert_eq!(cards[0].started_at, "2026-12-08T09:04:52.754Z");
     }
 
     #[test]

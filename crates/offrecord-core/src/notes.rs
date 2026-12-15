@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -14,6 +13,7 @@ use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
 use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, llm_candidates};
 use crate::templates::{self, DEFAULT_TEMPLATE, Template};
+use crate::time::Timestamp;
 use crate::transcript::{Transcript, format_timestamp, speaker_name};
 use crate::usage::{UsageKind, UsageRecord};
 use crate::{fsutil, secrets};
@@ -128,7 +128,7 @@ pub fn transcript_for_model(meeting: &Meeting, transcript: &Transcript) -> Strin
     let _ = writeln!(
         out,
         "Date: {}",
-        meeting.started_at.format("%Y-%m-%d %H:%M UTC")
+        meeting.started_at.strftime("%Y-%m-%d %H:%M UTC")
     );
     if !meeting.participants.is_empty() {
         let names: Vec<&str> = meeting
@@ -278,7 +278,7 @@ fn notes_usage(
     tokens: &TokenUsage,
 ) -> UsageRecord {
     UsageRecord {
-        at: Utc::now(),
+        at: Timestamp::now(),
         kind: UsageKind::Notes,
         provider: provider.to_string(),
         model: model.to_string(),
@@ -404,7 +404,7 @@ async fn run(
         } else {
             served_by
         },
-        at: Utc::now(),
+        at: Timestamp::now(),
         template: Some(template.id),
         failed,
     };
@@ -421,6 +421,25 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::meeting::Source;
+
+    #[test]
+    fn the_model_gets_the_date_in_utc() {
+        let at: Timestamp = "2026-12-08T23:59:59.999Z".parse().unwrap();
+        let m = Meeting::new("Sync", Source::Recorded, at);
+        let t = Transcript {
+            schema_version: crate::transcript::SCHEMA_VERSION,
+            language: None,
+            provider: "openai".into(),
+            model: "m".into(),
+            segments: vec![],
+        };
+        let text = transcript_for_model(&m, &t);
+        assert!(
+            text.starts_with("Meeting: Sync\nDate: 2026-12-08 23:59 UTC\n"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn empty_notes_are_recognized() {

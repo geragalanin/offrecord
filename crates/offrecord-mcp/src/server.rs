@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::fmt::temporal::DateTimePrinter;
+use jiff::tz::TimeZone;
 use offrecord_core::config::Config;
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{Meeting, StageStatus};
@@ -263,8 +266,11 @@ pub struct RecordingFiles {
     pub metadata_json: String,
 }
 
-fn rfc3339(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+/// `2026-12-08T09:04:52Z`: agents get whole seconds.
+fn rfc3339(t: Timestamp) -> String {
+    DateTimePrinter::new()
+        .precision(Some(0))
+        .timestamp_to_string(&t)
 }
 
 fn minutes(ms: Option<u64>) -> Option<u32> {
@@ -315,17 +321,19 @@ fn limit(asked: Option<u32>, default: u32, max: u32) -> usize {
     asked.filter(|&n| n > 0).unwrap_or(default).min(max) as usize
 }
 
+/// Midnight UTC of a `YYYY-MM-DD` date, or of the day after it for the end
+/// of a range.
 fn date_ms(s: &str, end_of_day: bool) -> Result<i64, String> {
-    let d = NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+    let d = Date::strptime("%Y-%m-%d", s.trim())
         .map_err(|_| format!("`{s}` is not a YYYY-MM-DD date"))?;
     let d = if end_of_day {
-        d.succ_opt().unwrap_or(d)
+        d.tomorrow().unwrap_or(d)
     } else {
         d
     };
-    Ok(Utc
-        .from_utc_datetime(&d.and_hms_opt(0, 0, 0).expect("valid time"))
-        .timestamp_millis())
+    d.to_zoned_datetime(TimeZone::UTC)
+        .map(|t| t.timestamp().as_millisecond())
+        .map_err(|_| format!("`{s}` is out of range"))
 }
 
 impl OffrecordServer {
@@ -357,7 +365,7 @@ impl OffrecordServer {
             server: std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
-            last_seen_ms: Utc::now().timestamp_millis(),
+            last_seen_ms: offrecord_core::time::now_ms(),
         };
         if let Err(e) = mcp_clients::record(&mcp_clients::dir(), &seen) {
             tracing::warn!("couldn't record the MCP client: {e}");
@@ -627,7 +635,7 @@ impl OffrecordServer {
                 .into_iter()
                 .filter_map(|d| Meeting::load(&d).ok().map(|m| (m, d)))
                 .filter(|(m, _)| {
-                    let t = m.started_at.timestamp_millis();
+                    let t = m.started_at.as_millisecond();
                     from_ms.is_none_or(|f| t >= f)
                         && to_ms.is_none_or(|e| t < e)
                         && source.as_deref().is_none_or(|s| s == self::source(m))
@@ -824,9 +832,7 @@ impl OffrecordServer {
             let hit = SearchHit {
                 meeting_id: h.meeting_id,
                 meeting_title: h.title,
-                meeting_started_at: Utc
-                    .timestamp_millis_opt(h.started_at_ms)
-                    .single()
+                meeting_started_at: Timestamp::from_millisecond(h.started_at_ms)
                     .map(rfc3339)
                     .unwrap_or_default(),
                 at: h.start_ms.map(|ms| format_timestamp(ms.max(0) as u64)),
@@ -989,13 +995,29 @@ mod tests {
     use offrecord_core::meeting::{Source, Speaker};
     use offrecord_core::transcript::{SCHEMA_VERSION, Segment};
 
+    fn utc(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn dates_are_utc_days() {
+        let ms = |s: &str| utc(s).as_millisecond();
+        assert_eq!(date_ms("2026-12-08", false), Ok(ms("2026-12-08T00:00Z")));
+        assert_eq!(date_ms("2026-12-31", true), Ok(ms("2027-01-01T00:00Z")));
+        // What chrono took before: spaces around, one-digit month and day.
+        assert_eq!(date_ms(" 2026-1-5 ", false), Ok(ms("2026-01-05T00:00Z")));
+        for wrong in ["2026-13-01", "2026-02-30", "2026/12/08", "20261208", ""] {
+            assert!(date_ms(wrong, false).is_err(), "{wrong}");
+        }
+    }
+
     fn fixture() -> (tempfile::TempDir, OffrecordServer, String) {
         let tmp = tempfile::tempdir().unwrap();
         let lib = tmp.path().join("lib");
         let mut m = Meeting::new(
             "Budget review",
             Source::Recorded,
-            Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap(),
+            utc("2026-12-01T10:00:00Z"),
         );
         m.duration_ms = Some(125_000);
         m.tags = vec!["Acme".into()];
@@ -1067,14 +1089,14 @@ mod tests {
     async fn an_import_tells_when_it_was_recorded_and_when_added() {
         let (tmp, server, recorded) = fixture();
         let lib = tmp.path().join("lib");
-        let added = Utc.with_ymd_and_hms(2026, 12, 10, 9, 0, 0).unwrap();
+        let added = utc("2026-12-10T09:00:00Z");
         let mut m = Meeting::new("Old call", Source::Imported, added);
         m.import = Some(offrecord_core::meeting::ImportInfo {
             original_path: "/tmp/old call.mp4".into(),
             imported_at: added,
             mode: "copy".into(),
         });
-        let recorded_at = Utc.with_ymd_and_hms(2025, 3, 4, 15, 30, 0).unwrap();
+        let recorded_at = utc("2025-03-04T15:30:00Z");
         m.set_started_at(recorded_at).unwrap();
         // The folder keeps the date it was imported with.
         let dir = lib.join("2026").join("2026-12-10 09.00 Old call");
@@ -1247,7 +1269,7 @@ mod tests {
         let mut m = Meeting::new(
             "Планирование",
             Source::Recorded,
-            Utc.with_ymd_and_hms(2026, 12, 2, 10, 0, 0).unwrap(),
+            utc("2026-12-02T10:00:00Z"),
         );
         m.speakers.insert("s1".into(), Speaker::new("Anna", false));
         let dir = lib.join("2026").join("2026-12-02 10.00 Long");
@@ -1405,11 +1427,7 @@ mod tests {
     /// Adds a meeting with these lines; without any, it has no transcript yet.
     fn add_meeting(tmp: &tempfile::TempDir, title: &str, lines: &[(u64, u64, &str)]) -> String {
         let lib = tmp.path().join("lib");
-        let m = Meeting::new(
-            title,
-            Source::Recorded,
-            Utc.with_ymd_and_hms(2026, 12, 3, 10, 0, 0).unwrap(),
-        );
+        let m = Meeting::new(title, Source::Recorded, utc("2026-12-03T10:00:00Z"));
         let dir = lib.join("2026").join(format!("2026-12-03 10.00 {title}"));
         std::fs::create_dir_all(&dir).unwrap();
         m.save(&dir).unwrap();
@@ -1595,7 +1613,7 @@ mod tests {
         // A meeting whose meeting.json broke after it was indexed is reported,
         // and the others are still changed and re-indexed.
         let tmp_index = server.index_path.clone().unwrap();
-        let mut broken = Meeting::new("Broken", Source::Imported, Utc::now());
+        let mut broken = Meeting::new("Broken", Source::Imported, Timestamp::now());
         broken.tags = vec!["Acme".into()];
         let broken_dir = dir.parent().unwrap().join("broken");
         std::fs::create_dir_all(&broken_dir).unwrap();

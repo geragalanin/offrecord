@@ -5,10 +5,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chrono::Utc;
 use offrecord_core::import;
 use offrecord_core::naming;
 use offrecord_core::storage::{self, Estimate, LibraryUsage, VideoMeeting};
+use offrecord_core::time::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -95,7 +95,7 @@ pub async fn keep_audio_only(app: AppHandle, id: String) -> CmdResult<KeptAudio>
 }
 
 fn older_than(library: &Path, days: u32) -> Vec<VideoMeeting> {
-    let cutoff = Utc::now() - chrono::Duration::days(i64::from(days));
+    let cutoff = Timestamp::now() - SignedDuration::from_hours(24 * i64::from(days));
     storage::video_meetings(library)
         .into_iter()
         .filter(|v| v.since < cutoff)

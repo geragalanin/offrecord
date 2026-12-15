@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
@@ -14,6 +13,7 @@ use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::storage::{MeetingSize, meeting_size};
 use offrecord_core::templates::{self, Template};
+use offrecord_core::time::{self, Timestamp, ZonedDateTime};
 use offrecord_core::transcript::Transcript;
 use offrecord_core::{fsutil, naming, paths, relocate, secrets, speakers, stt, tags};
 use serde::{Deserialize, Serialize};
@@ -461,8 +461,8 @@ pub struct MeetingCard {
 }
 
 fn rfc3339_ms(ms: i64) -> String {
-    DateTime::<Utc>::from_timestamp_millis(ms)
-        .map(|t| t.to_rfc3339())
+    Timestamp::from_millisecond(ms)
+        .map(time::to_rfc3339)
         .unwrap_or_default()
 }
 
@@ -583,9 +583,9 @@ pub fn rename_meeting(app: AppHandle, id: String, title: String) -> CmdResult<()
 #[tauri::command]
 pub fn set_meeting_date(app: AppHandle, id: String, started_at: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    let at = DateTime::parse_from_rfc3339(&started_at)
-        .map_err(|_| "That is not a date.".to_string())?
-        .to_utc();
+    let at: Timestamp = started_at
+        .parse()
+        .map_err(|_| "That is not a date.".to_string())?;
     let dir = meeting_dir(&state, &id)?;
     Meeting::update(&dir, |m| m.set_started_at(at))
         .map_err(err)?
@@ -1172,10 +1172,10 @@ pub fn usage_summary(
     period: offrecord_core::usage::Period,
 ) -> UsageView {
     use offrecord_core::usage;
-    let now = chrono::Local::now();
+    let now = ZonedDateTime::now();
     let config = state.config();
     UsageView {
-        summary: usage::summarize(&usage::read(), period.start(now), now),
+        summary: usage::summarize(&usage::read(), period.start(&now), &now),
         budget_usd: config.monthly_budget_usd,
         pause_when_over_budget: config.pause_when_over_budget,
         prices_as_of: offrecord_core::pricing::PRICES_AS_OF,

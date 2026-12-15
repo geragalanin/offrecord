@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use chrono::Utc;
 use offrecord_core::meeting::{Meeting, Source};
+use offrecord_core::time::Timestamp;
 
 const DIR: &str = "OFFRECORD_TEST_MEETING_DIR";
 const WRITER: &str = "OFFRECORD_TEST_WRITER";
@@ -28,7 +28,7 @@ fn writer_process() {
 #[test]
 fn processes_changing_one_meeting_lose_nothing() {
     let tmp = tempfile::tempdir().unwrap();
-    let m = Meeting::new("M", Source::Recorded, Utc::now());
+    let m = Meeting::new("M", Source::Recorded, Timestamp::now());
     m.save(tmp.path()).unwrap();
 
     let writers: Vec<_> = (0..3)

@@ -621,10 +621,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -3157,7 +3155,6 @@ version = "0.1.0-rc.5"
 dependencies = [
  "base64 0.23.1",
  "block2",
- "chrono",
  "dispatch2",
  "fs4",
  "libc",
@@ -3188,7 +3185,6 @@ name = "offrecord-cli"
 version = "0.1.0-rc.5"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
  "offrecord-core",
  "rpassword",
@@ -3204,9 +3200,9 @@ version = "0.1.0-rc.5"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.23.1",
- "chrono",
  "dirs 7.0.0",
  "futures-util",
+ "jiff 1.1.0",
  "keyring-core",
  "reqwest",
  "rusqlite",
@@ -3229,7 +3225,6 @@ version = "0.1.0-rc.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "chrono",
  "dirs 7.0.0",
  "indexmap 2.14.2",
  "offrecord-capture",
@@ -3271,7 +3266,7 @@ name = "offrecord-mcp"
 version = "0.1.0-rc.5"
 dependencies = [
  "anyhow",
- "chrono",
+ "jiff 1.1.0",
  "offrecord-core",
  "rmcp",
  "schemars 1.2.3",
@@ -3868,12 +3863,11 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.12.1"
+version = "3.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd5a841e76c67fd1268613d8117baaf6b021019b07bc152b2dca77865865fc2d"
+checksum = "1bc956cc52c2f4e749a22e0f8f88749ced0622a9743ea897dedc1ecf182c5036"
 dependencies = [
  "base64 0.23.1",
- "chrono",
  "futures",
  "indexmap 2.14.2",
  "jiff 1.1.0",
@@ -3885,7 +3879,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -3897,9 +3890,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp-macros"
-version = "3.12.1"
+version = "3.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "770b1a7541a18229dcd4a79c60ef01b0ac44b6559cc93bb1b379df1eaf6cffa4"
+checksum = "2db4246be2b9c4c8bfd529716053cdd6de80d682c3b0a9bd5624d74022d05d7b"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -4114,7 +4107,6 @@ version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
- "chrono",
  "dyn-clone",
  "ref-cast",
  "schemars_derive 1.2.3",

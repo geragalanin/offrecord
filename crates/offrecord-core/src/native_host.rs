@@ -161,7 +161,7 @@ fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
             let aside = to.with_file_name(format!(
                 ".{name}.{}.{}.old",
                 std::process::id(),
-                chrono::Utc::now().timestamp_millis()
+                crate::time::now_ms()
             ));
             fs::rename(to, &aside)?;
             fs::rename(from, to)

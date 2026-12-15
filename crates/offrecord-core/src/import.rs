@@ -6,12 +6,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Utc};
-
 use crate::convert::{self, ConvertError};
 use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo};
 use crate::library::{INCOMING_DIR, incoming_dir, meeting_folder_path};
 use crate::meeting::{ImportInfo, Media, MediaKind, Meeting, Source, Stage};
+use crate::time::{self, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportMode {
@@ -48,11 +47,12 @@ pub const MEDIA_EXTENSIONS: &[&str] = &[
 
 /// When the file was last written to. Not when it was created: a recorder
 /// creates it at the start of the recording.
-fn file_time(path: &Path) -> DateTime<Utc> {
+fn file_time(path: &Path) -> Timestamp {
     fs::metadata(path)
-        .and_then(|m| m.modified())
-        .map(DateTime::<Utc>::from)
-        .unwrap_or_else(|_| Utc::now())
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| Timestamp::try_from(t).ok())
+        .unwrap_or_else(Timestamp::now)
 }
 
 fn move_or_copy(src: &Path, dst: &Path, mode: ImportMode) -> io::Result<()> {
@@ -150,8 +150,8 @@ fn bring_in(
 
 /// The file was last written to when the recording ended (or was downloaded);
 /// with its length, that is the best guess for when the meeting started.
-fn started_at(ended: DateTime<Utc>, probe: &ProbeInfo) -> DateTime<Utc> {
-    ended - chrono::Duration::milliseconds(probe.duration_ms.unwrap_or(0) as i64)
+fn started_at(ended: Timestamp, probe: &ProbeInfo) -> Timestamp {
+    time::minus_ms(ended, probe.duration_ms.unwrap_or(0))
 }
 
 /// Begins the name of the work folder when the original stays where it is.
@@ -258,7 +258,7 @@ pub fn import_file(
         meeting.title_is_custom = true;
         meeting.import = Some(ImportInfo {
             original_path: src.display().to_string(),
-            imported_at: Utc::now(),
+            imported_at: Timestamp::now(),
             mode: match mode {
                 ImportMode::Copy => "copy".into(),
                 ImportMode::Move => "move".into(),
@@ -457,7 +457,7 @@ mod tests {
         let ms = m.duration_ms.unwrap();
         assert!((2900..3300).contains(&ms), "{ms} ms");
         let length = m.ended_at.unwrap() - m.started_at;
-        assert_eq!(length.num_milliseconds(), ms as i64);
+        assert_eq!(length.as_millis(), i128::from(ms));
     }
 
     #[test]
@@ -826,10 +826,10 @@ mod tests {
         drop(file);
         let dir = import_file(&ff, &tmp.path().join("lib"), &src, ImportMode::Copy, None).unwrap();
         let m = Meeting::load(&dir).unwrap();
-        let off = (m.ended_at.unwrap() - DateTime::<Utc>::from(end)).abs();
-        assert!(off < chrono::Duration::seconds(2), "off by {off}");
+        let off = (m.ended_at.unwrap() - Timestamp::try_from(end).unwrap()).abs();
+        assert!(off < jiff::SignedDuration::from_secs(2), "off by {off}");
         let length = m.ended_at.unwrap() - m.started_at;
-        assert_eq!(length.num_milliseconds(), m.duration_ms.unwrap() as i64);
+        assert_eq!(length.as_millis(), i128::from(m.duration_ms.unwrap()));
     }
 
     // Only on Unix can the time of a folder be set without extra crates.

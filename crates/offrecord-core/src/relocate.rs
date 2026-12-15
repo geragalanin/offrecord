@@ -419,7 +419,7 @@ mod tests {
         fs::create_dir_all(dir.join("tracks")).unwrap();
         fs::write(dir.join("video.mp4"), name.repeat(1000)).unwrap();
         fs::write(dir.join("tracks/mic.opus"), "mic").unwrap();
-        Meeting::new(name, Source::Recorded, chrono::Utc::now())
+        Meeting::new(name, Source::Recorded, crate::time::Timestamp::now())
             .save(&dir)
             .unwrap();
         item

@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
+use jiff::ToSpan;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
+use crate::time::{Timestamp, ZonedDateTime};
 
 pub const USAGE_FILE: &str = "usage.jsonl";
 
@@ -26,7 +28,8 @@ pub enum UsageKind {
 /// One billed request (or a group of parts sent for one meeting).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageRecord {
-    pub at: DateTime<Utc>,
+    #[serde(with = "crate::time::rfc3339")]
+    pub at: Timestamp,
     pub kind: UsageKind,
     pub provider: String,
     pub model: String,
@@ -103,23 +106,28 @@ pub enum Period {
 }
 
 impl Period {
-    /// Start of the period (inclusive) in UTC; `None` for all time.
-    pub fn start(self, now: DateTime<Local>) -> Option<DateTime<Utc>> {
-        let midnight = |d: NaiveDate| {
-            Local
-                .from_local_datetime(&d.and_hms_opt(0, 0, 0).expect("valid"))
-                .earliest()
-                .map(|t| t.with_timezone(&Utc))
+    /// Start of the period (inclusive); `None` for all time. Days are those
+    /// of `now`'s time zone: the period starts when its first day does,
+    /// which after a change of the clocks is not a multiple of 24 hours ago.
+    pub fn start(self, now: &ZonedDateTime) -> Option<Timestamp> {
+        let today = now.date();
+        let first = match self {
+            Self::Last7Days => today.checked_sub(6.days()).ok()?,
+            Self::Last30Days => today.checked_sub(29.days()).ok()?,
+            Self::ThisMonth => today.first_of_month(),
+            Self::ThisYear => today.first_of_year(),
+            Self::All => return None,
         };
-        let today = now.date_naive();
-        match self {
-            Self::Last7Days => midnight(today - chrono::Days::new(6)),
-            Self::Last30Days => midnight(today - chrono::Days::new(29)),
-            Self::ThisMonth => midnight(today.with_day(1).expect("day 1")),
-            Self::ThisYear => midnight(NaiveDate::from_ymd_opt(today.year(), 1, 1).expect("jan 1")),
-            Self::All => None,
-        }
+        start_of(first, now)
     }
+}
+
+/// When `day` begins in `now`'s time zone: at midnight; where the clocks
+/// skip midnight, when they stop skipping, and where they pass it twice, the
+/// first time.
+fn start_of(day: Date, now: &ZonedDateTime) -> Option<Timestamp> {
+    let day = day.to_zoned_datetime(now.time_zone().clone()).ok()?;
+    Some(day.timestamp())
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -136,7 +144,8 @@ pub struct ProviderTotal {
 pub struct MeetingTotal {
     pub meeting_id: String,
     pub title: String,
-    pub last_at: Option<DateTime<Utc>>,
+    #[serde(with = "crate::time::rfc3339::option")]
+    pub last_at: Option<Timestamp>,
     pub transcription_usd: f64,
     pub notes_usd: f64,
 }
@@ -168,10 +177,11 @@ pub struct Summary {
 /// Aggregates records from `since` (inclusive) until now.
 pub fn summarize(
     records: &[UsageRecord],
-    since: Option<DateTime<Utc>>,
-    now: DateTime<Local>,
+    since: Option<Timestamp>,
+    now: &ZonedDateTime,
 ) -> Summary {
     let month_start = Period::ThisMonth.start(now);
+    let tz = now.time_zone();
     let mut s = Summary::default();
     let mut providers: BTreeMap<String, ProviderTotal> = BTreeMap::new();
     let mut meetings: BTreeMap<String, MeetingTotal> = BTreeMap::new();
@@ -228,7 +238,7 @@ pub fn summarize(
                 UsageKind::Notes | UsageKind::SpeakerNames => m.notes_usd += cost,
             }
         }
-        let day = r.at.with_timezone(&Local).format("%Y-%m-%d").to_string();
+        let day = tz.to_datetime(r.at).date().strftime("%Y-%m-%d").to_string();
         *days.entry(day).or_insert(0.0) += cost;
     }
 
@@ -248,7 +258,10 @@ pub fn summarize(
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
+    use crate::time::TimeZone;
 
     fn rec(
         days_ago: i64,
@@ -258,7 +271,7 @@ mod tests {
         meeting: &str,
     ) -> UsageRecord {
         UsageRecord {
-            at: Utc::now() - chrono::Duration::days(days_ago),
+            at: Timestamp::now() - SignedDuration::from_hours(24 * days_ago),
             kind,
             provider: provider.into(),
             model: "m".into(),
@@ -289,8 +302,8 @@ mod tests {
         let read = read_from(&path);
         assert_eq!(read, records);
 
-        let now = Local::now();
-        let week = summarize(&read, Period::Last7Days.start(now), now);
+        let now = ZonedDateTime::now();
+        let week = summarize(&read, Period::Last7Days.start(&now), &now);
         assert!((week.total_usd - 0.15).abs() < 1e-9);
         assert!((week.transcription_usd - 0.10).abs() < 1e-9);
         assert_eq!(week.unpriced_requests, 1);
@@ -299,7 +312,7 @@ mod tests {
         assert_eq!(week.audio_ms, 3_600_000);
         assert_eq!(week.tokens, 2400);
 
-        let all = summarize(&read, None, now);
+        let all = summarize(&read, None, &now);
         assert!((all.total_usd - 0.51).abs() < 1e-9);
         assert_eq!(all.meetings, 3);
         assert_eq!(all.by_meeting[0].meeting_id, "a", "newest first");
@@ -308,5 +321,130 @@ mod tests {
     #[test]
     fn missing_log_is_empty() {
         assert!(read_from(Path::new("/nonexistent/usage.jsonl")).is_empty());
+    }
+
+    #[test]
+    fn reads_a_log_written_before_jiff() {
+        // Times as chrono wrote them: a fraction of 0, 3, 6 or 9 digits,
+        // `Z` or `+00:00`. A line that doesn't parse is skipped, so each must
+        // count.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(USAGE_FILE);
+        let lines = [
+            r#"{"at":"2026-11-02T09:15:00Z","kind":"transcription","provider":"openai","model":"m","audio_ms":60000,"cost_usd":0.01}"#,
+            r#"{"at":"2026-11-02T09:16:00.120Z","kind":"notes","provider":"anthropic","model":"m","cost_usd":0.02}"#,
+            r#"{"at":"2026-11-02T09:17:00.123456Z","kind":"speaker_names","provider":"anthropic","model":"m","cost_usd":0.03,"cost_reported":true}"#,
+            r#"{"at":"2026-11-02T09:18:00.123456789Z","kind":"notes","provider":"gemini","model":"m","cost_usd":null}"#,
+            r#"{"at":"2026-11-02T09:19:00.500+00:00","kind":"notes","provider":"gemini","model":"m","cost_usd":0.04}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let read = read_from(&path);
+        assert_eq!(read.len(), lines.len());
+        assert_eq!(read[2].at, "2026-11-02T09:17:00.123456Z".parse().unwrap());
+        assert_eq!(read[4].at, "2026-11-02T09:19:00.500Z".parse().unwrap());
+
+        // Appending keeps the old lines as they are and writes the new one
+        // as chrono would have.
+        let mut more = read[1].clone();
+        more.at = "2026-11-03T10:00:00.250Z".parse().unwrap();
+        append_to(&path, &[more]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(&(lines.join("\n") + "\n")));
+        assert!(
+            text.contains(r#""at":"2026-11-03T10:00:00.250Z""#),
+            "{text}"
+        );
+        assert_eq!(read_from(&path).len(), lines.len() + 1);
+    }
+
+    fn at(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    /// `now` given as a local time in a POSIX time zone, which needs no
+    /// time zone database.
+    fn local(posix: &str, now: &str) -> ZonedDateTime {
+        let tz = TimeZone::posix(posix).unwrap();
+        now.parse::<jiff::civil::DateTime>()
+            .unwrap()
+            .to_zoned_datetime(tz)
+            .unwrap()
+    }
+
+    const NEW_YORK: &str = "EST5EDT,M3.2.0,M11.1.0";
+
+    #[test]
+    fn periods_start_at_local_midnight() {
+        let now = local(NEW_YORK, "2026-12-15T21:30");
+        assert_eq!(Period::Last7Days.start(&now), Some(at("2026-12-09T05:00Z")));
+        assert_eq!(
+            Period::Last30Days.start(&now),
+            Some(at("2026-11-16T05:00Z"))
+        );
+        assert_eq!(Period::ThisMonth.start(&now), Some(at("2026-12-01T05:00Z")));
+        assert_eq!(Period::ThisYear.start(&now), Some(at("2026-01-01T05:00Z")));
+        assert_eq!(Period::All.start(&now), None);
+        // Already next year in UTC, still this year here.
+        let late = local(NEW_YORK, "2026-12-31T23:30");
+        assert_eq!(Period::ThisYear.start(&late), Some(at("2026-01-01T05:00Z")));
+        assert_eq!(
+            Period::ThisMonth.start(&late),
+            Some(at("2026-12-01T05:00Z"))
+        );
+    }
+
+    #[test]
+    fn days_are_calendar_days_across_a_change_of_the_clocks() {
+        // The clocks went forward on March 8: six days back from the 10th is
+        // midnight of the 4th in winter time, not 144 hours before midnight.
+        let now = local(NEW_YORK, "2026-03-10T12:00");
+        assert_eq!(Period::Last7Days.start(&now), Some(at("2026-03-04T05:00Z")));
+        let now = local(NEW_YORK, "2026-11-03T12:00");
+        assert_eq!(Period::Last7Days.start(&now), Some(at("2026-10-28T04:00Z")));
+        assert_eq!(Period::ThisMonth.start(&now), Some(at("2026-11-01T04:00Z")));
+    }
+
+    #[test]
+    fn a_day_without_midnight_starts_when_the_clocks_jump() {
+        // Chile: 2026-09-06 begins at 01:00, the clocks skip midnight.
+        let now = local("<-04>4<-03>,M9.1.6/24,M4.1.6/24", "2026-09-12T12:00");
+        assert_eq!(Period::Last7Days.start(&now), Some(at("2026-09-06T04:00Z")));
+    }
+
+    #[test]
+    fn a_day_with_two_midnights_starts_at_the_first() {
+        // Cuba: on 2026-11-01 the clocks go back from 01:00 to midnight.
+        let now = local("CST5CDT,M3.2.0/0,M11.1.0/1", "2026-11-07T12:00");
+        assert_eq!(Period::Last7Days.start(&now), Some(at("2026-11-01T04:00Z")));
+    }
+
+    #[test]
+    fn days_and_the_month_are_local() {
+        let berlin = "CET-1CEST,M3.5.0,M10.5.0/3";
+        let spent = |at_utc: &str, cost: f64| UsageRecord {
+            at: at(at_utc),
+            ..rec(0, UsageKind::Notes, "anthropic", Some(cost), "a")
+        };
+        let records = [
+            // February 28, 23:30 in Berlin.
+            spent("2026-02-28T22:30Z", 1.0),
+            // March 1, 00:30 in Berlin, still February in UTC.
+            spent("2026-02-28T23:30Z", 2.0),
+            spent("2026-03-01T12:00:00.123456Z", 4.0),
+        ];
+        let now = local(berlin, "2026-03-01T18:00");
+        let s = summarize(&records, Period::Last7Days.start(&now), &now);
+        assert!((s.this_month_usd - 6.0).abs() < 1e-9);
+        let days: Vec<_> = s.by_day.iter().map(|d| (d.date.as_str(), d.usd)).collect();
+        assert_eq!(days, [("2026-02-28", 1.0), ("2026-03-01", 6.0)]);
+        assert_eq!(
+            s.by_meeting[0].last_at,
+            Some(at("2026-03-01T12:00:00.123456Z"))
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(
+            json["by_meeting"][0]["last_at"],
+            "2026-03-01T12:00:00.123456Z"
+        );
     }
 }

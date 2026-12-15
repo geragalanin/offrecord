@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::process::Command;
 
-use chrono::Utc;
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{
@@ -12,6 +11,7 @@ use offrecord_core::meeting::{
 use offrecord_core::naming::{Choice, Mode, RAW_FILE, apply_review, name_speakers, wants_names};
 use offrecord_core::pipeline::transcribe_meeting;
 use offrecord_core::secrets;
+use offrecord_core::time::Timestamp;
 use offrecord_core::transcript::{SCHEMA_VERSION, Segment, Transcript};
 use offrecord_core::usage::UsageKind;
 use serde_json::json;
@@ -53,7 +53,7 @@ fn video_meeting(ff: &Ffmpeg, dir: &Path) {
         .unwrap()
         .success();
     assert!(ok);
-    let mut m = Meeting::new("Weekly sync", Source::Recorded, Utc::now());
+    let mut m = Meeting::new("Weekly sync", Source::Recorded, Timestamp::now());
     m.platform = Some("google-meet".into());
     m.media = Some(Media {
         kind: MediaKind::Video,
@@ -134,7 +134,7 @@ async fn speakers_are_named_and_joined_from_the_video() {
 
     // An older reading still waits for review.
     let old: NamesReview = serde_json::from_value(json!({
-        "info": {"provider": "openai", "model": "m", "at": Utc::now()},
+        "info": {"provider": "openai", "model": "m", "at": offrecord_core::time::to_rfc3339(Timestamp::now())},
         "frames_read": 1,
         "changes": [{"kind": "rename", "speaker": "s1", "name": "Vera Sokolova"}]
     }))
@@ -505,7 +505,7 @@ async fn a_meeting_without_video_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();
-    Meeting::new("Phone call", Source::Imported, Utc::now())
+    Meeting::new("Phone call", Source::Imported, Timestamp::now())
         .save(&dir)
         .unwrap();
     let (result, records) = name_speakers(&dir, &Config::default(), &ff, &Mode::Apply).await;

@@ -34,6 +34,7 @@ pub mod storage;
 pub mod stt;
 pub mod tags;
 pub mod templates;
+pub mod time;
 pub mod transcript;
 pub mod usage;
 mod voices;

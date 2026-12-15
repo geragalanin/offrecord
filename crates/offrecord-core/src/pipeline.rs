@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use chrono::Utc;
 use futures_util::{StreamExt, stream};
 use serde_json::json;
 
@@ -21,6 +20,7 @@ use crate::providers::{ResolveError, stt_candidates};
 use crate::speech::{self, Line};
 use crate::stitch::{PartTranscript, stitch};
 use crate::stt::{Capabilities, SttError, SttRequest, SttResult, Transcriber};
+use crate::time::Timestamp;
 use crate::transcript::{self, Segment, Transcript};
 use crate::usage::{UsageKind, UsageRecord};
 use crate::{secrets, speakers};
@@ -802,7 +802,7 @@ async fn run_transcription(
             m.language = detected.or(m.language.take());
         }
         let record = UsageRecord {
-            at: Utc::now(),
+            at: Timestamp::now(),
             kind: UsageKind::Transcription,
             provider: resolved.provider.id.to_string(),
             model: resolved.model.clone(),
@@ -821,7 +821,7 @@ async fn run_transcription(
         m.transcription = Some(ProviderInfo {
             provider: resolved.provider.id.to_string(),
             model: resolved.model,
-            at: Utc::now(),
+            at: Timestamp::now(),
             template: None,
             failed,
         });

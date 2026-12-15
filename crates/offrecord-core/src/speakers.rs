@@ -11,11 +11,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Utc;
-
 use crate::attribution::{ME, REMOTE};
 use crate::meeting::{ChosenBy, Meeting, Participant, Speaker, SpeakerMerge, VoiceSplit};
 use crate::naming::typed_by_user;
+use crate::time::Timestamp;
 use crate::transcript::{Segment, Transcript};
 
 /// Gives the lines of `from` (`None`: lines without a speaker) to `into`,
@@ -47,7 +46,7 @@ pub fn merge(
         into: into.to_string(),
         speaker: gone,
         by,
-        at: Utc::now(),
+        at: Timestamp::now(),
     });
     moved
 }
@@ -273,7 +272,7 @@ mod tests {
     }
 
     fn meeting(names: &[(&str, &str)]) -> Meeting {
-        let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+        let mut m = Meeting::new("Sync", Source::Recorded, Timestamp::now());
         for (id, name) in names {
             m.speakers
                 .insert(id.to_string(), Speaker::new(*name, false));
@@ -291,7 +290,7 @@ mod tests {
         };
         // s3 was merged into s2, the user's, before the video split it: s3's
         // line and one of its own are somebody else's.
-        let mut m = Meeting::new("Sync", Source::Recorded, Utc::now());
+        let mut m = Meeting::new("Sync", Source::Recorded, Timestamp::now());
         for id in ["s1", "s2", "s3", "s4"] {
             m.speakers.insert(id.into(), Speaker::new(id, id == "s3"));
         }

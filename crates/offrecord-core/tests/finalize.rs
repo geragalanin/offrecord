@@ -197,10 +197,7 @@ fn run_case(mp4: bool) {
     // A recorder that reconnects now is told it was saved, and the session
     // isn't started again empty.
     let again = SessionWriter::open(&staging, ID).err().unwrap();
-    assert_eq!(
-        AlreadySaved::from_io(&again),
-        Some(AlreadySaved { completed: true })
-    );
+    assert_eq!(AlreadySaved::from_io(&again), Some(AlreadySaved::Completed));
     assert!(!staging.join(ID).exists());
     let name = dir.file_name().unwrap().to_string_lossy().to_string();
     assert!(name.ends_with("Design review"), "{name}");
@@ -306,7 +303,7 @@ fn a_recording_without_any_media_leaves_nothing_behind() {
         assert!(!staging.join(id).exists(), "{id}");
         // A recorder that comes back is told, and doesn't begin anew.
         let again = SessionWriter::open(&staging, id).err().unwrap();
-        assert!(AlreadySaved::from_io(&again).is_some());
+        assert_eq!(AlreadySaved::from_io(&again), Some(AlreadySaved::Empty));
     }
 }
 

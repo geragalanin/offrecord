@@ -23,43 +23,60 @@ struct Saved {
 #[derive(Debug)]
 pub struct Unfinished {
     file: PathBuf,
-    /// What the last launch left, until it is taken.
+    /// What the last launch left. A job stays here until it is queued again or
+    /// not needed any more, so that a crash in between, or a library on a disk
+    /// that isn't connected yet, doesn't lose it.
     left: Saved,
+    /// There was a list at launch, so every job of this computer is known.
+    is_known: bool,
     jobs: Vec<Job>,
 }
 
 impl Unfinished {
     pub fn open(file: PathBuf) -> Self {
-        let left = match fsutil::read_json(&file) {
-            Ok(saved) => saved,
+        let (left, is_known) = match fsutil::read_json(&file) {
+            Ok(saved) => (saved, true),
             Err(e) => {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     tracing::warn!("the waiting jobs can't be read: {e}");
                 }
-                Saved::default()
+                (Saved::default(), false)
             }
         };
         Self {
             file,
             left,
+            is_known,
             jobs: Vec::new(),
         }
     }
 
-    /// The jobs of the last launch, and whether it quit as it should.
-    pub fn take_left(&mut self) -> (Vec<Job>, bool) {
-        let left = std::mem::take(&mut self.left);
-        (left.jobs, left.quit)
+    /// The jobs of the last launch that are still to be queued, and whether it
+    /// quit as it should.
+    pub fn left(&self) -> (Vec<Job>, bool) {
+        (self.left.jobs.clone(), self.left.quit)
+    }
+
+    /// Whether the last launch kept a list, also an empty one.
+    pub fn is_known(&self) -> bool {
+        self.is_known
     }
 
     pub fn add(&mut self, job: &Job) {
+        // In place of one the last launch left for the same meeting.
+        self.left
+            .jobs
+            .retain(|left| left.meeting() != job.meeting());
         self.jobs.push(job.clone());
         self.save(false);
     }
 
-    /// The meeting's job is done. A meeting has one at a time.
+    /// The meeting's job is done, or not wanted any more. A meeting has one at
+    /// a time.
     pub fn remove(&mut self, id: &str) {
-        self.jobs.retain(|job| job.meeting() != Some(id));
+        for jobs in [&mut self.jobs, &mut self.left.jobs] {
+            jobs.retain(|job| job.meeting() != Some(id));
+        }
         self.save(false);
     }
 
@@ -70,7 +87,6 @@ impl Unfinished {
     fn save(&self, quit: bool) {
         let saved = Saved {
             quit,
-            // Those not taken yet are still to be done.
             jobs: self.left.jobs.iter().chain(&self.jobs).cloned().collect(),
         };
         if let Err(e) = fsutil::write_json_atomic(&self.file, &saved) {
@@ -103,22 +119,27 @@ mod tests {
             run: NamingRun::AfterTranscript { notes: true },
         };
         let mut first = Unfinished::open(file.clone());
-        assert_eq!(first.take_left(), (vec![], false));
+        assert!(!first.is_known());
         for job in [&transcribe("a"), &transcribe("b"), &notes, &names] {
             first.add(job);
         }
         first.remove("a");
 
-        let mut crashed = Unfinished::open(file.clone());
-        let left = vec![transcribe("b"), notes, names];
-        // One that is added before the rest is taken doesn't replace it.
-        crashed.add(&transcribe("e"));
-        assert_eq!(Unfinished::open(file.clone()).take_left().0.len(), 4);
-        assert_eq!(crashed.take_left(), (left, false));
-        crashed.quit();
-        assert_eq!(
-            Unfinished::open(file).take_left(),
-            (vec![transcribe("e")], true)
-        );
+        let mut second = Unfinished::open(file.clone());
+        assert!(second.is_known());
+        let left = vec![transcribe("b"), notes.clone(), names.clone()];
+        assert_eq!(second.left(), (left, false));
+        // Queued again one by one: a crash in the middle loses none.
+        second.add(&transcribe("b"));
+        assert_eq!(second.left().0, [notes.clone(), names.clone()]);
+        let mut third = Unfinished::open(file.clone());
+        assert_eq!(third.left().0.len(), 3);
+        // Done by hand before anything was queued again (the library's disk
+        // was not there at launch): it isn't left over.
+        third.add(&transcribe("b"));
+        third.remove("b");
+        third.remove("c");
+        third.quit();
+        assert_eq!(Unfinished::open(file).left(), (vec![names], true));
     }
 }

@@ -196,7 +196,7 @@ describe("a recording in which Chrome fails", () => {
     await recorder.start();
     last().give("one");
     await settle();
-    blobToBase64.mockRejectedValue(new Error("empty"));
+    // Each still hands over a last piece that can be read.
     for (let i = 0; i < 10 && !recorder.isStopped; i++) {
       last().fail();
       await settle();

@@ -34,6 +34,8 @@ const LOCK_STUCK_FOR: Duration = Duration::from_secs(60);
 /// it until it runs its program, so a lock freed a moment ago can still look
 /// held for a few milliseconds.
 const LOCK_GRACE: Duration = Duration::from_millis(200);
+/// What a job says whose meeting is nowhere any more.
+const GONE: &str = "the meeting's folder was moved or deleted";
 /// Current schema version of `meeting.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -578,27 +580,29 @@ impl Meeting {
         if dir.join(LOCK_FILE).exists() || dir.join(MEETING_FILE).exists() {
             return Ok(());
         }
-        Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the meeting's folder was moved or deleted",
-        ))
+        Err(io::Error::new(io::ErrorKind::NotFound, GONE))
     }
 
     /// Where the meeting's folder is now: `dir`, or its new place in the
     /// library after it was renamed there (found by `id`), so that a job that
     /// took minutes, and money, saves its result all the same.
     pub fn whereabouts(dir: &Path, id: &str) -> io::Result<PathBuf> {
-        let gone = match Self::check_there(dir) {
-            Ok(()) => return Ok(dir.to_path_buf()),
-            Err(e) => e,
-        };
+        match Self::load(dir) {
+            Ok(m) if m.id == id => return Ok(dir.to_path_buf()),
+            // Another meeting has taken the old name.
+            Ok(_) => {}
+            // Only being replaced by a sync tool.
+            Err(_) if Self::check_there(dir).is_ok() => return Ok(dir.to_path_buf()),
+            Err(_) => {}
+        }
+        let gone = || io::Error::new(io::ErrorKind::NotFound, GONE);
         dir.parent()
             .and_then(Path::parent)
             .map(crate::index::scan_library)
             .unwrap_or_default()
             .into_iter()
             .find(|d| Self::load(d).is_ok_and(|m| m.id == id))
-            .ok_or(gone)
+            .ok_or_else(gone)
     }
 
     /// Removes what a job left in `dir` when the meeting isn't there any more.
@@ -828,6 +832,12 @@ mod tests {
         Meeting::clear_old_place(&dir);
         Meeting::clear_old_place(&renamed);
         assert!(!dir.exists() && renamed.exists());
+        // Another meeting that took the old name is left alone.
+        let other = Meeting::new("Call", Source::Recorded, Utc::now());
+        other.save(&dir).unwrap();
+        assert_eq!(Meeting::whereabouts(&dir, &known.id).unwrap(), renamed);
+        assert_eq!(Meeting::whereabouts(&dir, &other.id).unwrap(), dir);
+        std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&renamed).unwrap();
         assert!(Meeting::whereabouts(&dir, &known.id).is_err());
     }

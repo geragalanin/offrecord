@@ -236,7 +236,8 @@ export class TabRecorder {
         try {
           const base64 = await blobToBase64(data).catch(() => blobToBase64(data));
           this.link.send({ type: "chunk", segment, data: base64 });
-          this.failures = 0;
+          // Not for the last piece of a recorder that has just failed.
+          if (segment === this.segment) this.failures = 0;
         } catch (e) {
           console.error("Offrecord: a piece of the recording is lost", e);
           // The file can't be read past the gap.

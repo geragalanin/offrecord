@@ -158,8 +158,10 @@ Rules:
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
   The jobs that wait or run are in `queue.json` in the app's own folder
   (`unfinished.rs`), and the next launch goes on with them, such as with the
-  rest of a pile of imports. Not in `meeting.json`: another computer with the
-  same synced library would do, and pay for, the same work. A stage that was
+  rest of a pile of imports, or as soon as the library's disk is there. Not in
+  `meeting.json`: another computer with the same synced library would do, and
+  pay for, the same work. For the same reason a stage that is running without
+  being on the list is left alone for six hours. A stage that was
   running each time the app ended without quitting, three times in a row, fails
   instead: it may be what makes the app crash, and each try pays for its
   requests again.
@@ -349,10 +351,10 @@ microphone is recorded the whole time and the popup says so.
      ahead of the picture. Not shorter ones: the same filter drops sound whose
      times go back, after a few packets that came late.
    - A session without any media (the tab was closed while the recording was
-     starting) is deleted: trying again can't help. It leaves a mark like a
-     saved one, so that a recorder which comes back after a long break at the
-     very beginning stops and says so, instead of sending the rest of a session
-     that nobody knows.
+     starting) is deleted: trying again can't help. It leaves a mark too, so
+     that a recorder which comes back after a long break at the very beginning
+     stops and says that nothing was saved (`no_session`, fatal), instead of
+     sending the rest of a session that nobody knows.
    - A session that is in the library is never saved again, also when its
      folder could not be deleted: the mark in `.finalized/` stays as long as
      the folder does.

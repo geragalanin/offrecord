@@ -16,7 +16,8 @@ use crate::library::{incoming_dir, meeting_folder_path};
 use crate::meeting::{Media, MediaKind, Meeting, RecordingInfo, Source, Stage, Tracks};
 use crate::protocol::RecordingMode;
 use crate::staging::{
-    FINALIZE_ERROR_FILE, HINTS_FILE, SessionState, StagedSession, TIMELINE_FILE, mark_finalized,
+    AlreadySaved, FINALIZE_ERROR_FILE, HINTS_FILE, SessionState, StagedSession, TIMELINE_FILE,
+    mark_finalized,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -138,8 +139,12 @@ pub fn finalize_session(
         Ok(_) => {
             if let Some(root) = session.dir.parent() {
                 // Not the state: the CLI also finalizes failed sessions.
-                let completed = session.progress.completed;
-                if let Err(e) = mark_finalized(root, &session.id, completed) {
+                let ended = if session.progress.completed {
+                    AlreadySaved::Completed
+                } else {
+                    AlreadySaved::Interrupted
+                };
+                if let Err(e) = mark_finalized(root, &session.id, ended) {
                     tracing::warn!(session = %session.id, "cannot mark the session saved: {e}");
                 }
             }
@@ -157,7 +162,7 @@ pub fn finalize_session(
             // A recorder that comes back would begin the session anew, and
             // never get the rest of it in.
             if let Some(root) = session.dir.parent() {
-                let _ = mark_finalized(root, &session.id, session.progress.completed);
+                let _ = mark_finalized(root, &session.id, AlreadySaved::Empty);
             }
             fs::remove_dir_all(&session.dir)?;
         }

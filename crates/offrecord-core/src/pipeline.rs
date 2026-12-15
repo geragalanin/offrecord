@@ -458,17 +458,19 @@ pub async fn transcribe_meeting(
     })?;
 
     let result = run_transcription(dir, cfg, ff, &mut meeting).await;
-    if let Err(e) = &result
-        && let Ok(dir) = Meeting::whereabouts(dir, &meeting.id)
-    {
-        Meeting::update_or(&dir, meeting, |m| {
-            m.stages
-                .transcribe
-                .set(StageStatus::Failed, Some(e.to_string()));
-        })?;
-    }
     let _ = std::fs::remove_dir_all(dir.join(".work"));
     Meeting::clear_old_place(dir);
+    if let Ok(dir) = Meeting::whereabouts(dir, &meeting.id) {
+        // They went along when the folder was renamed.
+        let _ = std::fs::remove_dir_all(dir.join(".work"));
+        if let Err(e) = &result {
+            Meeting::update_or(&dir, meeting, |m| {
+                m.stages
+                    .transcribe
+                    .set(StageStatus::Failed, Some(e.to_string()));
+            })?;
+        }
+    }
     result
 }
 

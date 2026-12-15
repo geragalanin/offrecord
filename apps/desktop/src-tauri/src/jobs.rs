@@ -385,6 +385,18 @@ pub fn spawn_library_watcher(app: AppHandle) {
                 last = None;
                 continue;
             };
+            // The library's disk was not there at launch.
+            if !app
+                .state::<AppState>()
+                .unfinished
+                .lock()
+                .expect("lock")
+                .left()
+                .0
+                .is_empty()
+            {
+                resume_interrupted(&app.state::<AppState>());
+            }
             let scan = library.clone();
             let Ok(now) =
                 tauri::async_runtime::spawn_blocking(move || index::LibrarySnapshot::take(&scan))
@@ -444,14 +456,23 @@ pub fn prune_review_frames(state: &AppState) {
     }
 }
 
+/// A stage that says it is running for longer than any job takes.
+const ABANDONED_AFTER: chrono::Duration = chrono::Duration::hours(6);
+
 /// Goes on with what the last launch left: the jobs it had, waiting or
-/// running, and stages that are left "running" without one (by a version that
-/// kept no list, or by the CLI).
+/// running, and stages that are left "running" without one, by a version that
+/// kept no list or long ago. A recent one that isn't on the list is being
+/// worked on by somebody else: the CLI, or another computer with the same
+/// synced library.
 pub fn resume_interrupted(state: &AppState) {
     let Some(library) = state.library() else {
         return;
     };
-    let (left, quit) = state.unfinished.lock().expect("lock").take_left();
+    let ((left, quit), is_known) = {
+        let unfinished = state.unfinished.lock().expect("lock");
+        (unfinished.left(), unfinished.is_known())
+    };
+    let forget = |id: &str| state.unfinished.lock().expect("lock").remove(id);
     // A stage that was running each time the app ended without quitting may be
     // what ended it.
     let may_go_on = |dir: &Path, stage: fn(&mut Meeting) -> &mut Stage| {
@@ -469,18 +490,29 @@ pub fn resume_interrupted(state: &AppState) {
         };
         let row = index::get_meeting(&state.index.lock().expect("index lock"), &id);
         let Ok(Some(row)) = row else {
-            continue; // deleted, or in another library
+            // Deleted, or in another library.
+            forget(&id);
+            continue;
         };
         let dir = PathBuf::from(row.dir);
+        // Waiting for a transcription resets the stage. If it says otherwise,
+        // the app ended between the result and the list, or the user skipped it.
+        let is_over = matches!(job, Job::Transcribe { .. })
+            && Meeting::load(&dir).is_ok_and(|m| {
+                let status = m.stages.transcribe.status;
+                matches!(status, StageStatus::Done | StageStatus::Skipped)
+            });
         let stage: fn(&mut Meeting) -> &mut Stage = match &job {
             Job::Transcribe { .. } => |m| &mut m.stages.transcribe,
             Job::NameSpeakers { .. } => |m| &mut m.stages.speakers,
             _ => |m| &mut m.stages.summarize,
         };
-        had_job.insert(id);
-        if quit || may_go_on(&dir, stage) {
+        if !is_over && (quit || may_go_on(&dir, stage)) {
             enqueue(state, job.at(dir));
+        } else {
+            forget(&id);
         }
+        had_job.insert(id);
     }
     for dir in index::scan_library(&library) {
         let Ok(m) = Meeting::load(&dir) else {
@@ -490,7 +522,11 @@ pub fn resume_interrupted(state: &AppState) {
             continue;
         }
         let id = m.id.clone();
-        let running = |s: &Stage| s.status == StageStatus::Running;
+        let running = |s: &Stage| {
+            let since = s.updated_at.map(|at| chrono::Utc::now() - at);
+            s.status == StageStatus::Running
+                && (!is_known || since.is_none_or(|age| age > ABANDONED_AFTER))
+        };
         if running(&m.stages.transcribe) {
             if may_go_on(&dir, |m| &mut m.stages.transcribe) {
                 enqueue(state, Job::Transcribe { id, dir });

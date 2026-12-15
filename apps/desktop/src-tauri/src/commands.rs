@@ -996,6 +996,7 @@ pub fn skip_transcription(app: AppHandle, id: String) -> CmdResult<()> {
         if !skipped {
             return Err("This meeting is already transcribed.".into());
         }
+        state.unfinished.lock().expect("lock").remove(&id);
     }
     state.reindex(&dir);
     changed(&app, Some(id));

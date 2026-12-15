@@ -1249,6 +1249,8 @@ pub fn typed_by_user(speaker: &Speaker, participants: &[Participant]) -> bool {
 /// [`Mode::Review`]) suggests the names for the user to review. Returns the
 /// outcome with every paid request, for the caller's usage log;
 /// `meeting.json` gets them too.
+const WORK_DIR: &str = ".work-names";
+
 pub async fn name_speakers(
     dir: &Path,
     cfg: &Config,
@@ -1259,11 +1261,13 @@ pub async fn name_speakers(
     let result = async {
         let (meeting, ()) =
             Meeting::update(dir, |m| m.stages.speakers.set(StageStatus::Running, None))?;
-        let work = dir.join(".work-names");
+        let work = dir.join(WORK_DIR);
         let result = run(dir, cfg, ff, &meeting, &work, mode, &mut usage).await;
         let _ = std::fs::remove_dir_all(&work);
         Meeting::clear_old_place(dir);
         let dir = Meeting::whereabouts(dir, &meeting.id)?;
+        // Pictures of the call, which went along when the folder was renamed.
+        let _ = std::fs::remove_dir_all(dir.join(WORK_DIR));
         // The paid reading is recorded even when meeting.json is unreadable
         // just now (a sync tool replacing it).
         Meeting::update_or(&dir, meeting, |m| {

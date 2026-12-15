@@ -112,9 +112,15 @@ fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
         .unwrap_or_else(Utc::now)
 }
 
+/// Fills a pause without packets with silence. A player may skip it (Apple's
+/// does), and the sound then runs ahead of the picture; in the tracks, what is
+/// said after it would get times that are too early.
+const FILL_GAPS: &str = "aresample=async=1:min_hard_comp=0.1";
+
 /// Finalizes one staged session into `library`. On success the staging
 /// directory is removed and the new meeting folder is returned. On failure a
-/// `finalize-error.txt` is written into the staging directory.
+/// `finalize-error.txt` is written into the staging directory, unless nothing
+/// was recorded: then there is nothing to try again with, and it is removed.
 pub fn finalize_session(
     ff: &Ffmpeg,
     session: &StagedSession,
@@ -135,6 +141,17 @@ pub fn finalize_session(
                     tracing::warn!(session = %session.id, "cannot mark the session saved: {e}");
                 }
             }
+            // The recording is in the library whatever happens here. The mark
+            // keeps what is left from being saved again (`list_sessions`).
+            if let Err(e) = fs::remove_dir_all(&session.dir)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(dir = %session.dir.display(), "cannot remove a saved session: {e}");
+            }
+        }
+        // A tab closed while the recording was starting, or Chrome quit.
+        Err(FinalizeError::NotStarted(_) | FinalizeError::Empty(_)) if !session.has_media() => {
+            tracing::info!(session = %session.id, "nothing was recorded");
             fs::remove_dir_all(&session.dir)?;
         }
         Err(e) => {
@@ -220,9 +237,9 @@ fn build(
     // microphone was not captured.
     let has_mic = session.has_mic();
     let mix_filter = match (stereo, has_mic) {
-        (true, true) => Some("pan=mono|c0=0.7*c0+0.7*c1"),
-        (true, false) => Some("pan=mono|c0=c1"),
-        (false, _) => None,
+        (true, true) => format!("pan=mono|c0=0.7*c0+0.7*c1,{FILL_GAPS}"),
+        (true, false) => format!("pan=mono|c0=c1,{FILL_GAPS}"),
+        (false, _) => FILL_GAPS.to_string(),
     };
 
     // 2. Primary media file.
@@ -259,9 +276,7 @@ fn build(
             args.extend(["-c:v".into(), "copy".into()]);
             "video.webm"
         };
-        if let Some(f) = mix_filter {
-            args.extend(["-af".into(), f.into()]);
-        }
+        args.extend(["-af".into(), mix_filter.clone()]);
         if name.ends_with(".mp4") {
             args.extend([
                 "-c:a".into(),
@@ -285,9 +300,7 @@ fn build(
             "0:a:0".into(),
             "-vn".into(),
         ];
-        if let Some(f) = mix_filter {
-            args.extend(["-af".into(), f.into()]);
-        }
+        args.extend(["-af".into(), mix_filter.clone()]);
         args.extend([
             "-c:a".into(),
             "aac".into(),
@@ -321,7 +334,7 @@ fn build(
                 "0:a:0".into(),
                 "-vn".into(),
                 "-af".into(),
-                format!("pan=mono|c0={channel}"),
+                format!("pan=mono|c0={channel},{FILL_GAPS}"),
                 "-c:a".into(),
                 codec.into(),
                 "-b:a".into(),

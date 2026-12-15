@@ -271,8 +271,9 @@ microphone is recorded the whole time and the popup says so.
    can't tell a finalized session from a new one. Not fatal when the session
    ended with a stop (its ack was lost on the way), so the extension finishes
    as saved; fatal when it was saved as interrupted, since later data has
-   nowhere to go. Any other error that answers a `hello` (the app is
-   finalizing the session and holds its lock) makes the extension try again.
+   nowhere to go. Any other non-fatal error that answers a `hello` makes the
+   extension try again with backoff, most often because the app is
+   finalizing that session and holds its lock.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins

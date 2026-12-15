@@ -171,8 +171,9 @@ impl SessionWriter {
         // the lock: it marks it before removing the folder, and holds the
         // lock until then.
         if let Some(saved) = finalized(staging_root, session_id) {
-            // Created here, after the app removed it: nothing is in it but
-            // the lock file. A folder with progress is never removed.
+            // Created here after the app removed it, or left from that
+            // removal: the recording is in the library. A folder with
+            // progress is never removed.
             if !dir.join(PROGRESS_FILE).exists() {
                 let _ = fs::remove_dir_all(&dir);
             }

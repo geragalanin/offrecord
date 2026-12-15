@@ -95,7 +95,8 @@ fn relation(from: &Path, to: &Path) -> io::Result<Relation> {
         // A disk that can only be read: copied from, and nothing is deleted.
         return Ok(Relation::Apart);
     }
-    let relation = match File::create_new(&b) {
+    // Closed at once: Windows may refuse to rename over an open file.
+    let relation = match File::create_new(&b).map(drop) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Relation::Same),
         Err(e) => Err(e),
         Ok(_) if fs::rename(&a, &b).is_ok() => Ok(Relation::OneVolume),

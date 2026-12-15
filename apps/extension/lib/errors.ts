@@ -22,8 +22,7 @@ export const NOT_SAVED_MESSAGE =
   "Part of the recording may not have been saved. Check the Offrecord app.";
 
 /** Why the app stopped taking the recording while it was still going. */
-export const NOT_RECEIVING_MESSAGE =
-  "The Offrecord app is not receiving the recording, so it stopped.";
+export const NOT_RECEIVING_MESSAGE = "The Offrecord app stopped receiving the recording.";
 
 /** The app saved a recording after it went silent, and more came later. */
 export const SAVED_WITHOUT_END_MESSAGE =
@@ -39,7 +38,7 @@ export const SAVED_WITHOUT_END_MESSAGE =
 export function hostErrorMessage(code: ErrorCode): string {
   switch (code) {
     case "io":
-      return "The Offrecord app can't save the recording, so it stopped.";
+      return "The Offrecord app ran into a problem saving the recording, so the recording stopped.";
     case "low_disk_space":
       return "The disk is almost full, so the recording stopped. Free up space to record again.";
     case "protocol_mismatch":
@@ -51,6 +50,14 @@ export function hostErrorMessage(code: ErrorCode): string {
   }
 }
 
+/** Puts `sentence` after the cause's first sentence, before what to do. */
+function afterCause(cause: string, sentence: string): string {
+  const end = cause.indexOf(". ");
+  return end < 0
+    ? `${cause} ${sentence}`
+    : `${cause.slice(0, end + 1)} ${sentence}${cause.slice(end + 1)}`;
+}
+
 /**
  * The message for a recording that may not have been saved in full: the
  * cause, if any, and whether the app had received any of it.
@@ -59,7 +66,14 @@ export function notSavedMessage(cause: string | undefined, received: boolean): s
   if (!cause) {
     return received ? NOT_SAVED_MESSAGE : "The recording wasn't saved. Check the Offrecord app.";
   }
-  return `${cause} ${received ? "Part of it may not have been saved." : "Nothing was saved."}`;
+  return afterCause(cause, received ? "Part of it may not have been saved." : "Nothing was saved.");
+}
+
+/** The message for a recording that was saved although it stopped on an error. */
+export function savedMessage(cause: string): string {
+  return cause === SAVED_WITHOUT_END_MESSAGE
+    ? cause
+    : afterCause(cause, "What was recorded until then was saved.");
 }
 
 /** What the popup shows after a recording ended. */

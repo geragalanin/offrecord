@@ -226,13 +226,31 @@ describe("NativeLink", () => {
     const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
     link.connect();
     port.receive(ready(1));
+    link.send({ type: "timeline", event: { kind: "mute", t: 1, muted: true } });
     link.send({ type: "chunk", segment: 0, data: "AA" });
     link.send({ type: "chunk", segment: 0, data: "BB" });
+    // Only media counts as received.
     port.receive({ type: "ack", seq: 1 });
-    port.receive({ type: "error", code: "io", message: "disk", seq: 2, fatal: true });
-    port.receive({ type: "error", code: "io", message: "disk", seq: 2, fatal: true });
+    expect(link.hasReceived).toBe(false);
+    port.receive({ type: "ack", seq: 2 });
+    port.receive({ type: "error", code: "io", message: "disk", seq: 3, fatal: true });
+    port.receive({ type: "error", code: "io", message: "disk", seq: 3, fatal: true });
     expect(onFatal).toHaveBeenCalledTimes(1);
     expect(link.hasReceived).toBe(true);
+  });
+
+  it("reports a full queue once", () => {
+    const onFatal = vi.fn();
+    const link = new NativeLink({
+      sessionId: "s",
+      connect: () => new FakePort(),
+      onFatal,
+      maxQueuedBytes: 3,
+    });
+    link.connect();
+    link.send({ type: "chunk", segment: 0, data: "AAAA" });
+    link.send({ type: "chunk", segment: 0, data: "BBBB" });
+    expect(onFatal).toHaveBeenCalledTimes(1);
   });
 
   it("reports fatal host errors", () => {

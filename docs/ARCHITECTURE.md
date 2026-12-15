@@ -279,10 +279,12 @@ microphone is recorded the whole time and the popup says so.
    the app holds the session) stops the recording: the host won't do better
    later. All text the user sees comes from the extension (`lib/errors.ts`):
    a plain cause for each fatal host error code (`io`, `low_disk_space`,
-   `protocol_mismatch`, `already_saved`, a general one for the rest), then,
-   if not everything was saved, whether any of it was. The host's own text,
-   often a file system or parser error, goes to the extension's console. A
-   fatal error in answer to `hello` stops the recording at once.
+   `protocol_mismatch`, `already_saved`, a general one for the rest), then
+   what was saved: everything up to then, part of it, or nothing (no media
+   chunk was acknowledged), then what to do. The host's own text, often a
+   file system or parser error, goes to the extension's console. A fatal
+   error is reported once, and one in answer to `hello` stops the recording
+   at once.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins

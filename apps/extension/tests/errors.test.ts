@@ -5,6 +5,8 @@ import {
   isTabInUse,
   NOT_SAVED_MESSAGE,
   notSavedMessage,
+  SAVED_WITHOUT_END_MESSAGE,
+  savedMessage,
   stoppedMessage,
   TAB_IN_USE_MESSAGE,
 } from "@/lib/errors";
@@ -24,7 +26,7 @@ describe("capture errors", () => {
 describe("the message after a recording ends", () => {
   it("gives plain causes for the host's errors, never its own text", () => {
     expect(hostErrorMessage("io")).toBe(
-      "The Offrecord app can't save the recording, so it stopped.",
+      "The Offrecord app ran into a problem saving the recording, so the recording stopped.",
     );
     expect(hostErrorMessage("protocol_mismatch")).toBe(
       "The extension and the Offrecord app are different versions. Restart your browser, then record again.",
@@ -34,17 +36,24 @@ describe("the message after a recording ends", () => {
     );
   });
 
-  it("says whether any of it was saved", () => {
+  it("says whether any of it was saved, before what to do", () => {
     expect(notSavedMessage(hostErrorMessage("io"), true)).toBe(
-      "The Offrecord app can't save the recording, so it stopped. Part of it may not have been saved.",
+      "The Offrecord app ran into a problem saving the recording, so the recording stopped. Part of it may not have been saved.",
     );
-    expect(notSavedMessage(hostErrorMessage("io"), false)).toBe(
-      "The Offrecord app can't save the recording, so it stopped. Nothing was saved.",
+    expect(notSavedMessage(hostErrorMessage("protocol_mismatch"), false)).toBe(
+      "The extension and the Offrecord app are different versions. Nothing was saved. Restart your browser, then record again.",
     );
     expect(notSavedMessage(undefined, true)).toBe(NOT_SAVED_MESSAGE);
     expect(notSavedMessage(undefined, false)).toBe(
       "The recording wasn't saved. Check the Offrecord app.",
     );
+  });
+
+  it("says a recording that stopped on an error was saved", () => {
+    expect(savedMessage(hostErrorMessage("low_disk_space"))).toBe(
+      "The disk is almost full, so the recording stopped. What was recorded until then was saved. Free up space to record again.",
+    );
+    expect(savedMessage(SAVED_WITHOUT_END_MESSAGE)).toBe(SAVED_WITHOUT_END_MESSAGE);
   });
 
   it("keeps the message of a stopped recording as it is", () => {

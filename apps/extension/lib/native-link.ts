@@ -72,7 +72,7 @@ export class NativeLink {
     this.retryDelaysMs = opts.retryDelaysMs ?? [500, 1000, 2000, 5000];
   }
 
-  /** The host acknowledged some of the recording, now or before a reconnect. */
+  /** The host acknowledged some of the recording's media. */
   get hasReceived(): boolean {
     return this.received;
   }
@@ -116,7 +116,7 @@ export class NativeLink {
     this.queue.push({ message: full, bytes });
     this.queuedBytes += bytes;
     if (this.queuedBytes > this.maxQueuedBytes) {
-      this.opts.onFatal(NOT_RECEIVING_MESSAGE);
+      this.fail(NOT_RECEIVING_MESSAGE);
       return;
     }
     if (this.ready) this.port?.postMessage(full);
@@ -147,7 +147,6 @@ export class NativeLink {
       case "ready": {
         this.attempt = 0;
         this.helloErrors = 0;
-        if (msg.next_seq > 1) this.received = true;
         this.dropThrough(msg.next_seq - 1);
         this.ready = true;
         this.opts.onConnectionChange?.(true);
@@ -155,7 +154,6 @@ export class NativeLink {
         break;
       }
       case "ack":
-        this.received = true;
         this.dropThrough(msg.seq);
         break;
       case "error":
@@ -167,7 +165,7 @@ export class NativeLink {
           this.closed = true;
           port.disconnect();
           this.port = null;
-          this.dropThrough(Number.POSITIVE_INFINITY);
+          this.dropThrough(Number.POSITIVE_INFINITY, false);
           if (msg.fatal) {
             console.warn(`Offrecord: ${msg.message}`);
             this.opts.onFatal(SAVED_WITHOUT_END_MESSAGE);
@@ -198,10 +196,13 @@ export class NativeLink {
     }
   }
 
-  private dropThrough(seq: number): void {
+  private dropThrough(seq: number, delivered = true): void {
     while (this.queue.length > 0 && (this.queue[0]?.message.seq ?? Infinity) <= seq) {
       const q = this.queue.shift();
-      if (q) this.queuedBytes -= q.bytes;
+      if (!q) break;
+      this.queuedBytes -= q.bytes;
+      // Only media counts: `start` alone gives the app nothing to save.
+      if (delivered && q.message.type === "chunk") this.received = true;
     }
     if (this.queue.length === 0) {
       const waiters = this.drainWaiters;
@@ -213,9 +214,15 @@ export class NativeLink {
   private fatal(code: ErrorCode, message: string): void {
     // While the recording stops, a resent message can fail the same way.
     if (this.failed) return;
-    this.failed = true;
     console.warn(`Offrecord: the native host failed (${code}): ${message}`);
-    this.opts.onFatal(hostErrorMessage(code));
+    this.fail(hostErrorMessage(code));
+  }
+
+  /** Reports the first error the recording can't survive, once. */
+  private fail(message: string): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.opts.onFatal(message);
   }
 
   private scheduleReconnect(reason: string): void {

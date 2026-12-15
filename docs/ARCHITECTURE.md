@@ -150,7 +150,12 @@ Rules:
     a moment ago can look held for a few milliseconds. A lock also doesn't reach another
     computer through a synced folder; there the sync tool decides which copy
     wins.
-- Processing state lives in `meeting.json`, so it survives an index rebuild.
+- Processing state lives in `meeting.json`, so it survives an index rebuild. A
+  stage also says whether a job waits for it (`queued`): the next launch goes
+  on with the stage that was running when the app ended and with those that
+  were waiting, such as the rest of a pile of imports. A stage that was running
+  at the end of three launches in a row fails instead, because it may be what
+  makes the app crash, and each try pays for its requests again.
 - Importing copies (or moves) the file as it is, with two exceptions. If
   either fails, the file is imported as it was; only a full disk fails the
   import. Files are imported one after another (`imports.rs` in the app);
@@ -284,7 +289,10 @@ microphone is recorded the whole time and the popup says so.
    speakers and to the right channel; the microphone goes through a mute gate
    (silent while the user is muted in the call, or while the mute state is
    unknown) to the left channel. One
-   `MediaRecorder` records the tab video plus this stereo audio, in 1-second chunks.
+   `MediaRecorder` records the tab video plus this stereo audio, in 1-second
+   chunks. When it fails, or a chunk can't be read, a new one goes on in a new
+   segment, because a file can't be read past a gap. When that fails too, the
+   recording stops and says so.
 3. Chunks go from the offscreen document through a relay in the service
    worker, over native messaging, to `offrecord-host`. The versioned protocol
    has `hello`/`ready` and `status`, then the sequenced `start`, `chunk`,
@@ -328,6 +336,13 @@ microphone is recorded the whole time and the popup says so.
    for the lock, because a lock freed a moment ago can look held (a child
    process that is starting keeps the open lock file until it starts its
    program, and checks of a session's state take the lock briefly).
+   - Pauses without packets are filled with silence in all three sound files.
+     Apple's player skips them, and the sound would run ahead of the picture.
+   - A session without any media (the tab was closed while the recording was
+     starting) is deleted: trying again can't help.
+   - A session that is in the library is never saved again, also when its
+     folder could not be deleted: the mark in `.finalized/` stays as long as
+     the folder does.
 5. The pipeline then transcribes, attributes speakers, summarizes and indexes.
 
 Recording stops on **Stop**, when a Meet or Teams page shows that the call
@@ -497,8 +512,9 @@ tested on real calls yet.
    the default input, and follows it when the user picks another one in the
    app. If it can't be opened, the default one is recorded and the call's is
    tried again after a minute. Without any microphone the recording begins all
-   the same and takes the first that is connected; a `mic_device` line in the
-   timeline tells finalizing that there is a voice to keep. A virtual device counts only when it is the system's default too: call
+   the same and takes the first that can be opened (a headset that is just
+   connecting refuses for a moment); a `mic_device` line in the timeline tells
+   finalizing that there is a voice to keep. A virtual device counts only when it is the system's default too: call
    apps install loopback devices of their own ("Microsoft Teams Audio"), which
    have the computer's sound and not the user's voice.
    Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
@@ -577,7 +593,9 @@ noticed, before anyone presses Record:
   and by then Zoom shows its home window, sometimes with a pop-up.
 - If none of the app's windows has been on screen since the call started (it
   was noticed from another desktop), recording starts with a black picture and
-  the window is filmed as soon as the user goes back to it.
+  the window is filmed as soon as the user goes back to it. It starts black too
+  when the window has just given way to another one, which is filmed a moment
+  later.
 
 Floating panels, small windows and, where macOS tells, windows without a title
 (tips) don't count. Titles aren't compared, for the reason detection doesn't:

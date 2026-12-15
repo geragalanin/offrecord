@@ -1,5 +1,5 @@
 import type { HintEvent, StartInfo, StopReason, TimelineEvent } from "@offrecord/protocol";
-import { notSavedMessage, savedMessage } from "./errors";
+import { notSavedMessage, RECORDER_FAILED_MESSAGE, savedMessage } from "./errors";
 import { blobToBase64, pickMimeType } from "./media";
 import type { CallState, RecordOptions } from "./messages";
 import { NativeLink, type PortLike } from "./native-link";
@@ -10,6 +10,8 @@ const VIDEO_BITRATE = 1_500_000;
 const AUDIO_BITRATE = 128_000;
 const TIMESLICE_MS = 1000;
 const CLOCK_EVERY_MS = 10_000;
+/** Pieces in a row that can't be read before the recording gives up. */
+const MAX_UNREADABLE = 5;
 
 export interface RecorderConfig {
   sessionId: string;
@@ -37,6 +39,8 @@ export class TabRecorder {
   private recorder?: MediaRecorder;
   private mimeType = "";
   private segment = 0;
+  private unreadable = 0;
+  private started = false;
   private stopping = false;
   private stopped = false;
   private muted: boolean | null;
@@ -59,6 +63,20 @@ export class TabRecorder {
   }
 
   async start(): Promise<{ startedAt: number; micCaptured: boolean; mimeType: string }> {
+    try {
+      return await this.begin();
+    } catch (e) {
+      this.release();
+      throw e;
+    }
+  }
+
+  /** The tab can be closed while Chrome still gives out its streams. */
+  private checkNotStopped(): void {
+    if (this.stopping) throw new Error("The recording was stopped before it began.");
+  }
+
+  private async begin(): Promise<{ startedAt: number; micCaptured: boolean; mimeType: string }> {
     const { options, streamId } = this.cfg;
     const video = options.mode === "video";
     this.mimeType = pickMimeType(options.mode);
@@ -80,6 +98,7 @@ export class TabRecorder {
         : false,
     } as unknown as MediaStreamConstraints;
     this.tabStream = await navigator.mediaDevices.getUserMedia(tabConstraints);
+    this.checkNotStopped();
 
     if (options.mic) {
       try {
@@ -97,6 +116,7 @@ export class TabRecorder {
     const ctx = new AudioContext({ sampleRate: 48_000, latencyHint: "playback" });
     this.ctx = ctx;
     await ctx.resume();
+    this.checkNotStopped();
     const merger = ctx.createChannelMerger(2);
     const tabSource = ctx.createMediaStreamSource(this.tabStream);
     tabSource.connect(ctx.destination);
@@ -120,6 +140,7 @@ export class TabRecorder {
       track.addEventListener("ended", () => void this.stop("capture-ended"));
     }
 
+    this.started = true;
     this.link.connect();
     const startedAt = Date.now();
     const info: StartInfo = {
@@ -169,6 +190,8 @@ export class TabRecorder {
   async stop(reason: StopReason, error?: string): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
+    // `start` finds out and fails: there is nothing to save.
+    if (!this.started) return;
     clearInterval(this.clockTimer);
     const recorder = this.recorder;
     if (recorder && recorder.state !== "inactive") {
@@ -207,21 +230,44 @@ export class TabRecorder {
     recorder.addEventListener("dataavailable", (e) => {
       if (e.data.size === 0) return;
       const data = e.data;
+      // Never rejects: one piece that can't be read must not take with it the
+      // rest of the recording and the stop.
       this.encodeChain = this.encodeChain.then(async () => {
-        const base64 = await blobToBase64(data);
-        this.link.send({ type: "chunk", segment, data: base64 });
+        try {
+          const base64 = await blobToBase64(data).catch(() => blobToBase64(data));
+          this.link.send({ type: "chunk", segment, data: base64 });
+          this.unreadable = 0;
+        } catch (e) {
+          console.error("Offrecord: a piece of the recording is lost", e);
+          this.unreadable++;
+          // The file can't be read past the gap.
+          if (segment === this.segment) this.nextSegment();
+        }
       });
     });
     recorder.addEventListener("error", (e) => {
       console.error("Offrecord: recorder error", e);
-      if (this.stopping) return;
-      // A new recorder starts a new segment (each begins with a container header).
-      this.segment++;
-      this.timeline({ kind: "segment", t: Date.now(), segment: this.segment });
-      this.startSegment();
+      this.nextSegment();
     });
     this.recorder = recorder;
     recorder.start(TIMESLICE_MS);
+  }
+
+  /** Goes on with a new recorder in a new segment (each begins with a container header). */
+  private nextSegment(): void {
+    if (this.stopping) return;
+    try {
+      if (this.unreadable >= MAX_UNREADABLE) throw new Error("too many pieces are lost");
+      // What it still has comes before anything from the next one.
+      if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop();
+      this.segment++;
+      this.timeline({ kind: "segment", t: Date.now(), segment: this.segment });
+      this.startSegment();
+    } catch (e) {
+      console.error("Offrecord: cannot go on recording", e);
+      this.cfg.onError(RECORDER_FAILED_MESSAGE);
+      void this.stop("error", RECORDER_FAILED_MESSAGE);
+    }
   }
 
   private timeline(event: TimelineEvent): void {

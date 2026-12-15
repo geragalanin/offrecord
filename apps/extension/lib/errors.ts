@@ -21,6 +21,9 @@ export function captureErrorMessage(message: string): string {
 export const NOT_SAVED_MESSAGE =
   "Part of the recording may not have been saved. Check the Offrecord app.";
 
+/** Chrome's recorder doesn't work any more, also when it is started again. */
+export const RECORDER_FAILED_MESSAGE = "Chrome stopped recording the tab.";
+
 /** Why the app stopped taking the recording while it was still going. */
 export const NOT_RECEIVING_MESSAGE = "The Offrecord app stopped receiving the recording.";
 

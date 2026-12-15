@@ -74,21 +74,54 @@ pub struct Stage {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
+    /// A job for it waits for its turn, so a later launch can make up for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
+    /// How many launches went on with it because the one before ended while
+    /// it was running.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub resumes: u8,
 }
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+/// How many launches in a row go on with the same stage. One that makes the app
+/// crash would otherwise do it again at each launch, and pay for its requests
+/// each time.
+const MAX_RESUMES: u8 = 2;
 
 impl Stage {
     pub fn done() -> Self {
-        Self {
-            status: StageStatus::Done,
-            error: None,
-            updated_at: Some(Utc::now()),
-        }
+        let mut stage = Self::default();
+        stage.set(StageStatus::Done, None);
+        stage
     }
 
     pub fn set(&mut self, status: StageStatus, error: Option<String>) {
         self.status = status;
         self.error = error;
         self.updated_at = Some(Utc::now());
+        self.queued = false;
+        if status != StageStatus::Running {
+            self.resumes = 0;
+        }
+    }
+
+    /// Whether a launch has to work on this stage: the app ended while it was
+    /// running or waiting. One that was running too often fails instead.
+    pub fn resume(&mut self) -> bool {
+        if self.status != StageStatus::Running {
+            return self.queued;
+        }
+        if self.resumes >= MAX_RESUMES {
+            let error = "Offrecord closed while it worked on this, several times in a row.";
+            self.set(StageStatus::Failed, Some(error.into()));
+            return false;
+        }
+        self.resumes += 1;
+        true
     }
 }
 
@@ -638,6 +671,31 @@ mod tests {
         let raw = std::fs::read_to_string(dir.path().join(MEETING_FILE)).unwrap();
         assert!(raw.contains("\"source\": \"recorded\""));
         assert!(!raw.contains("\"import\""), "empty optionals are omitted");
+    }
+
+    #[test]
+    fn a_stage_that_ends_the_app_is_not_resumed_forever() {
+        let mut stage = Stage::default();
+        assert!(!stage.resume(), "nothing was asked for");
+        stage.queued = true;
+        for _ in 0..5 {
+            assert!(stage.resume(), "waiting is not its fault");
+        }
+        for _ in 0..MAX_RESUMES {
+            // The job marks it when it starts, and the pipeline again.
+            stage.set(StageStatus::Running, None);
+            stage.set(StageStatus::Running, None);
+            assert!(!stage.queued && stage.resume());
+        }
+        assert!(!stage.resume());
+        assert_eq!(stage.status, StageStatus::Failed);
+        // Asked for by hand, it starts over.
+        stage.set(StageStatus::Running, None);
+        assert!(stage.resume());
+        stage.set(StageStatus::Done, None);
+        assert_eq!(stage.resumes, 0);
+        let json = serde_json::to_string(&stage).unwrap();
+        assert!(!json.contains("queued") && !json.contains("resumes"));
     }
 
     fn saved_meeting() -> (tempfile::TempDir, Meeting) {

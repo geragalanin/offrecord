@@ -959,19 +959,14 @@ pub fn reveal_path(path: String) -> CmdResult<()> {
 pub fn transcribe(app: AppHandle, id: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
-    Meeting::update(&dir, |m| {
-        m.stages.transcribe.set(StageStatus::Pending, None);
-    })
-    .map_err(err)?;
-    if !jobs::enqueue(
-        &state,
-        Job::Transcribe {
-            id: id.clone(),
-            dir,
-        },
-    ) {
+    let job = Job::Transcribe {
+        id: id.clone(),
+        dir: dir.clone(),
+    };
+    if !jobs::enqueue(&state, job) {
         return Err("This meeting is already being processed.".into());
     }
+    state.reindex(&dir);
     changed(&app, Some(id));
     Ok(())
 }

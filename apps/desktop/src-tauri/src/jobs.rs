@@ -79,17 +79,34 @@ fn mark_running(
     }
 }
 
-/// Queues a job unless the meeting already has one.
+/// Queues a job unless the meeting already has one. The meeting notes that it
+/// waits: many can be in the queue when the app quits (a pile of imports, calls
+/// back to back), and the next launch goes on with them.
 pub fn enqueue(state: &AppState, job: Job) -> bool {
-    if let Job::Transcribe { id, .. } | Job::NameSpeakers { id, .. } | Job::Summarize { id, .. } =
-        &job
+    if let Job::Transcribe { id, dir }
+    | Job::NameSpeakers { id, dir, .. }
+    | Job::Summarize { id, dir, .. } = &job
     {
-        let mut busy = state.busy.lock().expect("busy lock");
-        if !busy.insert(id.clone()) {
+        if !state.busy.lock().expect("busy lock").insert(id.clone()) {
             return false;
         }
         if matches!(job, Job::NameSpeakers { .. }) {
             state.naming_queued.lock().expect("lock").insert(id.clone());
+        }
+        let noted = Meeting::update(dir, |m| {
+            let stage = match &job {
+                Job::Transcribe { .. } => &mut m.stages.transcribe,
+                Job::NameSpeakers { .. } => &mut m.stages.speakers,
+                _ => &mut m.stages.summarize,
+            };
+            // Transcribing starts over, also after it was skipped.
+            if matches!(job, Job::Transcribe { .. }) && stage.status != StageStatus::Running {
+                stage.set(StageStatus::Pending, None);
+            }
+            stage.queued = true;
+        });
+        if let Err(e) = noted {
+            tracing::warn!(meeting = %id, "the next launch won't know about this job: {e}");
         }
     }
     state.jobs.send(job).is_ok()
@@ -151,7 +168,13 @@ async fn run(app: &AppHandle, job: Job) {
                 Ok(ff) => transcribe_meeting(&dir, &config, ff)
                     .await
                     .map_err(|e| e.to_string()),
-                Err(e) => Err(e),
+                Err(e) => {
+                    let _ = Meeting::update(&dir, |m| {
+                        let error = Some(e.clone());
+                        m.stages.transcribe.set(StageStatus::Failed, error);
+                    });
+                    Err(e)
+                }
             };
             state.busy.lock().expect("lock").remove(&id);
             state.reindex(&dir);
@@ -285,7 +308,9 @@ pub fn spawn_staging_watcher(app: AppHandle) {
                 last_seen = seen;
                 notify(&app, None);
             }
-            if state.library().is_none() {
+            // Saving a recording needs both, and neither turns up by trying
+            // again every few seconds (ffmpeg is looked for at launch).
+            if state.library().is_none() || state.ffmpeg.is_none() {
                 continue;
             }
             for s in sessions {
@@ -378,7 +403,8 @@ pub fn prune_review_frames(state: &AppState) {
     }
 }
 
-/// After a crash, stages left "running" are queued again.
+/// Queues what the last launch left: the stages it was working on when it
+/// ended, unless they seem to be what ends it, and those that were waiting.
 pub fn resume_interrupted(state: &AppState) {
     let Some(library) = state.library() else {
         return;
@@ -387,7 +413,18 @@ pub fn resume_interrupted(state: &AppState) {
         let Ok(m) = Meeting::load(&dir) else {
             continue;
         };
-        if m.stages.transcribe.status == StageStatus::Running {
+        let left = |s: &Stage| s.status == StageStatus::Running || s.queued;
+        let resume = |now: &Stage, stage: fn(&mut Meeting) -> &mut Stage| {
+            left(now) && {
+                let resumed = Meeting::update(&dir, |m| stage(m).resume());
+                let go_on = resumed.is_ok_and(|(_, go_on)| go_on);
+                if !go_on {
+                    state.reindex(&dir);
+                }
+                go_on
+            }
+        };
+        if resume(&m.stages.transcribe, |m| &mut m.stages.transcribe) {
             enqueue(
                 state,
                 Job::Transcribe {
@@ -395,7 +432,7 @@ pub fn resume_interrupted(state: &AppState) {
                     dir,
                 },
             );
-        } else if m.stages.speakers.status == StageStatus::Running {
+        } else if resume(&m.stages.speakers, |m| &mut m.stages.speakers) {
             // Whether it was a fresh transcript or the user asked is not
             // recorded: a review is the safe guess (nothing changes without
             // the user), and a fresh one still gets its first notes.
@@ -413,7 +450,7 @@ pub fn resume_interrupted(state: &AppState) {
                     run,
                 },
             );
-        } else if m.stages.summarize.status == StageStatus::Running {
+        } else if resume(&m.stages.summarize, |m| &mut m.stages.summarize) {
             enqueue(
                 state,
                 Job::Summarize {

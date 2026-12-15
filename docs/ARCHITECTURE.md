@@ -1541,5 +1541,8 @@ the last start, because nothing tells that Offrecord was removed there.
 - Text people rename where it is shown (a meeting's title) becomes the field
   in place: the same type at the same position, selected, so nothing around
   it moves. A text cursor on hover says it can be edited; no pencil. Enter or
-  a click elsewhere saves, Escape keeps the old text, and switching to another
-  app leaves the field open.
+  a click elsewhere saves, and so does leaving the page; Escape keeps the old
+  text. Only a change the user typed is saved, so an untouched field doesn't
+  undo a title the notes gave the meeting meanwhile. Switching to another app
+  leaves the field open, and the Enter that ends an input method's composition
+  belongs to it, not to the field.

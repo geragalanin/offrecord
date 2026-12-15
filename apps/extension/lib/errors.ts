@@ -21,26 +21,45 @@ export function captureErrorMessage(message: string): string {
 export const NOT_SAVED_MESSAGE =
   "Part of the recording may not have been saved. Check the Offrecord app.";
 
-/** Shown when the app stops taking the recording while it is still going. */
+/** Why the app stopped taking the recording while it was still going. */
 export const NOT_RECEIVING_MESSAGE =
-  "The Offrecord app is not receiving the recording. It may not have been saved in full.";
+  "The Offrecord app is not receiving the recording, so it stopped.";
+
+/** The app saved a recording after it went silent, and more came later. */
+export const SAVED_WITHOUT_END_MESSAGE =
+  "The Offrecord app saved this recording when the connection was lost. The rest couldn't be added.";
 
 /**
- * Plain text for a fatal error from the app's native host. The host's own
- * text is for the log: it can be a file system or parser error ("EOF while
- * parsing a value at line 1 column 0") that tells the user nothing.
+ * Why a recording stopped, for a fatal error from the app's native host.
+ * Only the cause: what was saved is added when the recording has stopped
+ * ([`notSavedMessage`]). The host's own text is for the log: it can be a
+ * file system or parser error ("EOF while parsing a value at line 1
+ * column 0") that tells the user nothing.
  */
 export function hostErrorMessage(code: ErrorCode): string {
   switch (code) {
     case "io":
-      return "The Offrecord app can't write the recording to disk. It may not have been saved in full.";
+      return "The Offrecord app can't save the recording, so it stopped.";
     case "low_disk_space":
-      return "Less than 500 MB of disk space is left, so the recording stopped. Free up space to record again.";
+      return "The disk is almost full, so the recording stopped. Free up space to record again.";
     case "protocol_mismatch":
-      return "The extension and the Offrecord app don't match. Update both, then record again.";
+      // The extension updates with the app, but the browser runs the old
+      // one until it restarts.
+      return "The extension and the Offrecord app are different versions. Restart your browser, then record again.";
     default:
-      return NOT_SAVED_MESSAGE;
+      return "The recording stopped because of a problem in the Offrecord app.";
   }
+}
+
+/**
+ * The message for a recording that may not have been saved in full: the
+ * cause, if any, and whether the app had received any of it.
+ */
+export function notSavedMessage(cause: string | undefined, received: boolean): string {
+  if (!cause) {
+    return received ? NOT_SAVED_MESSAGE : "The recording wasn't saved. Check the Offrecord app.";
+  }
+  return `${cause} ${received ? "Part of it may not have been saved." : "Nothing was saved."}`;
 }
 
 /** What the popup shows after a recording ended. */

@@ -277,10 +277,12 @@ microphone is recorded the whole time and the popup says so.
    access to the staging folder, a damaged session) is retried, and the fifth
    one without a ready connection in between (about 10 to 20 s, longer while
    the app holds the session) stops the recording: the host won't do better
-   later. The popup shows plain text for known host error codes (`io`,
-   `low_disk_space`, `protocol_mismatch`) and a general notice for the rest;
-   the host's own text, often a file system or parser error, goes to the
-   extension's console.
+   later. All text the user sees comes from the extension (`lib/errors.ts`):
+   a plain cause for each fatal host error code (`io`, `low_disk_space`,
+   `protocol_mismatch`, `already_saved`, a general one for the rest), then,
+   if not everything was saved, whether any of it was. The host's own text,
+   often a file system or parser error, goes to the extension's console. A
+   fatal error in answer to `hello` stops the recording at once.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins

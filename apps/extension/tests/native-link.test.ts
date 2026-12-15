@@ -1,6 +1,6 @@
 import type { HostMessage } from "@offrecord/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { hostErrorMessage } from "@/lib/errors";
+import { hostErrorMessage, SAVED_WITHOUT_END_MESSAGE } from "@/lib/errors";
 import { NativeLink, type PortLike } from "@/lib/native-link";
 
 class FakePort implements PortLike {
@@ -127,7 +127,7 @@ describe("NativeLink", () => {
       message: "saved without its end",
       fatal: true,
     });
-    expect(onFatal).toHaveBeenCalledWith("saved without its end");
+    expect(onFatal).toHaveBeenCalledWith(SAVED_WITHOUT_END_MESSAGE);
     expect(link.pending).toBe(0);
   });
 
@@ -200,14 +200,47 @@ describe("NativeLink", () => {
     vi.useRealTimers();
   });
 
+  it("stops at once on a fatal answer to hello, and logs the host's text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const port = new FakePort();
+    const onFatal = vi.fn();
+    const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
+    link.connect();
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    port.receive({
+      type: "error",
+      code: "protocol_mismatch",
+      message: "host speaks protocol 1",
+      fatal: true,
+    });
+    expect(onFatal).toHaveBeenCalledWith(hostErrorMessage("protocol_mismatch"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("host speaks protocol 1"));
+    await expect(link.drain(30_000)).resolves.toBe(false);
+    expect(link.hasReceived).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("reports a fatal error once, and knows what the host received", () => {
+    const port = new FakePort();
+    const onFatal = vi.fn();
+    const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
+    link.connect();
+    port.receive(ready(1));
+    link.send({ type: "chunk", segment: 0, data: "AA" });
+    link.send({ type: "chunk", segment: 0, data: "BB" });
+    port.receive({ type: "ack", seq: 1 });
+    port.receive({ type: "error", code: "io", message: "disk", seq: 2, fatal: true });
+    port.receive({ type: "error", code: "io", message: "disk", seq: 2, fatal: true });
+    expect(onFatal).toHaveBeenCalledTimes(1);
+    expect(link.hasReceived).toBe(true);
+  });
+
   it("reports fatal host errors", () => {
     const port = new FakePort();
     const onFatal = vi.fn();
     const link = new NativeLink({ sessionId: "s", connect: () => port, onFatal });
     link.connect();
     port.receive({ type: "error", code: "low_disk_space", message: "full", fatal: true });
-    expect(onFatal).toHaveBeenCalledWith(
-      "Less than 500 MB of disk space is left, so the recording stopped. Free up space to record again.",
-    );
+    expect(onFatal).toHaveBeenCalledWith(hostErrorMessage("low_disk_space"));
   });
 });

@@ -4,7 +4,7 @@ import {
   PROTOCOL_VERSION,
   type SequencedMessage,
 } from "@offrecord/protocol";
-import { hostErrorMessage, NOT_RECEIVING_MESSAGE } from "@/lib/errors";
+import { hostErrorMessage, NOT_RECEIVING_MESSAGE, SAVED_WITHOUT_END_MESSAGE } from "@/lib/errors";
 
 type Unsequenced = SequencedMessage extends infer M
   ? M extends SequencedMessage
@@ -56,6 +56,8 @@ export class NativeLink {
   private ready = false;
   private closed = false;
   private saved = false;
+  private failed = false;
+  private received = false;
   private nextSeq = 1;
   private queue: Queued[] = [];
   private queuedBytes = 0;
@@ -68,6 +70,11 @@ export class NativeLink {
   constructor(private readonly opts: NativeLinkOptions) {
     this.maxQueuedBytes = opts.maxQueuedBytes ?? 300 * 1024 * 1024;
     this.retryDelaysMs = opts.retryDelaysMs ?? [500, 1000, 2000, 5000];
+  }
+
+  /** The host acknowledged some of the recording, now or before a reconnect. */
+  get hasReceived(): boolean {
+    return this.received;
   }
 
   get pending(): number {
@@ -140,6 +147,7 @@ export class NativeLink {
       case "ready": {
         this.attempt = 0;
         this.helloErrors = 0;
+        if (msg.next_seq > 1) this.received = true;
         this.dropThrough(msg.next_seq - 1);
         this.ready = true;
         this.opts.onConnectionChange?.(true);
@@ -147,6 +155,7 @@ export class NativeLink {
         break;
       }
       case "ack":
+        this.received = true;
         this.dropThrough(msg.seq);
         break;
       case "error":
@@ -159,9 +168,13 @@ export class NativeLink {
           port.disconnect();
           this.port = null;
           this.dropThrough(Number.POSITIVE_INFINITY);
-          // The host's text here is written for the user.
-          if (msg.fatal) this.opts.onFatal(msg.message);
+          if (msg.fatal) {
+            console.warn(`Offrecord: ${msg.message}`);
+            this.opts.onFatal(SAVED_WITHOUT_END_MESSAGE);
+          }
         } else if (msg.fatal) {
+          // Before `ready` nothing can be delivered on this link any more.
+          if (!this.ready) this.close();
           this.fatal(msg.code, msg.message);
         } else if (
           !this.ready &&
@@ -198,6 +211,9 @@ export class NativeLink {
   }
 
   private fatal(code: ErrorCode, message: string): void {
+    // While the recording stops, a resent message can fail the same way.
+    if (this.failed) return;
+    this.failed = true;
     console.warn(`Offrecord: the native host failed (${code}): ${message}`);
     this.opts.onFatal(hostErrorMessage(code));
   }

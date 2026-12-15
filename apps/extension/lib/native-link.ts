@@ -25,9 +25,10 @@ export interface NativeLinkOptions {
   maxQueuedBytes?: number;
   retryDelaysMs?: number[];
   /**
-   * Answers to `hello` in a row that may be errors before the recording
-   * stops, except `session_busy`. A host that can't open the session (no
-   * access to the staging folder, a damaged session) won't do better later.
+   * How many errors in answer to `hello`, without a ready connection in
+   * between, stop the recording. `session_busy` doesn't count. A host that
+   * can't open the session (no access to the staging folder, a damaged
+   * session) won't do better later.
    */
   maxHelloErrors?: number;
 }
@@ -161,7 +162,7 @@ export class NativeLink {
           ++this.helloErrors >= (this.opts.maxHelloErrors ?? 5)
         ) {
           this.close();
-          this.opts.onFatal(`The Offrecord app can't save the recording: ${msg.message}`);
+          this.opts.onFatal(msg.message);
         } else if (!this.ready || msg.code === "sequence_gap" || msg.code === "no_session") {
           // Re-sync: a fresh hello makes the host report its next_seq again.
           // Before `ready` the error answers the hello: the host couldn't

@@ -1,5 +1,5 @@
 import { HOST_NAME, HOST_NAME_DEV, type HostMessage, type StopReason } from "@offrecord/protocol";
-import { captureErrorMessage, isTabInUse, TAB_IN_USE_MESSAGE } from "@/lib/errors";
+import { captureErrorMessage, isTabInUse, stoppedMessage, TAB_IN_USE_MESSAGE } from "@/lib/errors";
 import { newSessionId } from "@/lib/ids";
 import {
   type BackgroundRequest,
@@ -286,9 +286,7 @@ export default defineBackground(() => {
         await closeOffscreen();
         await setIdle(state.tabId, {
           lastSavedAt: event.saved ? Date.now() : state.lastSavedAt,
-          error: event.saved
-            ? event.error
-            : "Part of the recording may not have been saved. Check the Offrecord app.",
+          error: stoppedMessage(event.saved, event.error),
         });
         break;
       case "recording-error":

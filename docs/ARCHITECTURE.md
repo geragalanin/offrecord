@@ -274,9 +274,10 @@ microphone is recorded the whole time and the popup says so.
    nowhere to go. While the app finalizes the session and holds its lock,
    `hello` gets `session_busy`, which the extension retries with backoff for
    as long as it lasts. Any other non-fatal error that answers a `hello` (no
-   access to the staging folder, a damaged session) is retried five times in
-   a row, about 10 s, then the recording stops with that error: the host
-   won't do better later, and the user should know.
+   access to the staging folder, a damaged session) is retried, and the fifth
+   one without a ready connection in between (10 to 20 s, with the backoff)
+   stops the recording: the host won't do better later. The popup then says
+   that part of the recording may not have been saved, and why.
 4. On stop the host marks the session complete and wakes the app (macOS; on
    Windows and Linux the app, which starts at login, notices it within
    seconds, or at its next launch). The app joins

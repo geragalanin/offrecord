@@ -191,9 +191,7 @@ describe("NativeLink", () => {
     }
     expect(onFatal).not.toHaveBeenCalled();
     ports.at(-1)?.receive(io);
-    expect(onFatal).toHaveBeenCalledWith(
-      "The Offrecord app can't save the recording: Permission denied",
-    );
+    expect(onFatal).toHaveBeenCalledWith("Permission denied");
     const count = ports.length;
     vi.advanceTimersByTime(1000);
     expect(ports).toHaveLength(count);

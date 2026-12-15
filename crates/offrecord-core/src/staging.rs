@@ -29,11 +29,11 @@ pub const FINALIZE_ERROR_FILE: &str = "finalize-error.txt";
 /// How long a disconnected, unfinished session may stay silent before it is
 /// treated as interrupted (the extension may still reconnect within this time).
 pub const RESUME_GRACE: Duration = Duration::from_secs(30);
-/// How long finalizing waits for the session lock. Not zero: a child process
-/// that is starting gets a copy of every open file, a lock file included, and
-/// keeps it until it runs its program, so a lock freed a moment ago can still
-/// look held for a few milliseconds. The watcher's own probe takes the lock
-/// for a moment too.
+/// How long finalizing waits for the session lock. Recorders release it when
+/// a session completes, but a lock freed a moment ago can still look held: a
+/// child process that is starting inherits the open lock file and keeps it
+/// until it starts its program, and checks of a session's state take the lock
+/// for a moment.
 const LOCK_GRACE: Duration = Duration::from_millis(200);
 const LOCK_RETRY: Duration = Duration::from_millis(10);
 

@@ -251,10 +251,13 @@ microphone is recorded the whole time and the popup says so.
    seconds, or at its next launch). The app joins
    segments, remuxes to MP4 with `faststart`, splits the stereo audio into
    `mic.opus` and `remote.opus`, writes a mono mix for playback, creates a
-   thumbnail and moves the folder into the library. It takes the session lock
-   first, waiting up to 200 ms: a child process that is starting keeps a copy
-   of a lock file it saw open until it runs its program, so a lock freed a
-   moment ago can look held, and the watcher's own check takes it briefly.
+   thumbnail and moves the folder into the library. The host releases the
+   session lock as soon as the stop is committed, not when it exits: it still
+   wakes the app and waits for the extension to hang up, and the app
+   finalizes a completed session at once. Finalizing still waits up to 200 ms
+   for the lock, because a lock freed a moment ago can look held (a child
+   process that is starting keeps the open lock file until it starts its
+   program, and checks of a session's state take the lock briefly).
 5. The pipeline then transcribes, attributes speakers, summarizes and indexes.
 
 Recording stops on **Stop**, when a Meet or Teams page shows that the call

@@ -20,6 +20,8 @@ pub struct Host {
     /// Video or audio only per service, reported in `status`.
     modes: BTreeMap<String, RecordingMode>,
     session: Option<SessionWriter>,
+    /// The session a `stop` completed and released, for the log.
+    finished: Option<String>,
     chunks_since_check: u64,
     completed_now: bool,
 }
@@ -57,6 +59,7 @@ impl Host {
             library,
             modes: BTreeMap::new(),
             session: None,
+            finished: None,
             chunks_since_check: 0,
             completed_now: false,
         }
@@ -70,7 +73,10 @@ impl Host {
     }
 
     pub fn session_id(&self) -> Option<&str> {
-        self.session.as_ref().map(|s| s.id())
+        self.session
+            .as_ref()
+            .map(|s| s.id())
+            .or(self.finished.as_deref())
     }
 
     /// True once after a `stop` message completed the session.
@@ -206,6 +212,13 @@ impl Host {
                     tracing::info!(session = session.id(), "recording completed");
                     self.completed_now = true;
                 }
+                if is_stop && session.is_completed() {
+                    // Release the session lock now: the app finalizes a
+                    // completed session at once, while this process still
+                    // wakes the app and waits for the extension to hang up.
+                    self.finished = Some(session.id().to_string());
+                    self.session = None;
+                }
                 HostMessage::Ack {
                     seq: seq.unwrap_or(0),
                 }
@@ -302,6 +315,10 @@ mod tests {
         );
         assert!(h.take_completed());
         assert!(!h.take_completed());
+        // The app can finalize while this host still runs.
+        let s = StagedSession::read(&staging.join(ID)).unwrap();
+        let _finalizing = s.lock().unwrap();
+        assert_eq!(h.session_id(), Some(ID));
         drop(h);
 
         let s = StagedSession::read(&staging.join(ID)).unwrap();

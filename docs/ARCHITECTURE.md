@@ -1184,6 +1184,18 @@ anything else is sent as unknown data, and every answer carries
 `Content-Security-Policy: sandbox`, which stops scripts. Links in notes open
 in the browser, so a click doesn't take the app's window to a website.
 
+The windows also have a Content Security Policy (`app.security.csp` in
+`tauri.conf.json`): scripts, styles and fonts come only from the app, pictures
+and media also from the library, and nothing from a website. The app doesn't
+need any, all requests to providers are made in Rust. So if text from a meeting
+ever got into a window as HTML, it could neither run a script nor load
+anything, such as a picture whose address carries a part of the meeting. The
+policy doesn't cover where a window goes; links open in the browser as before.
+Inline styles are allowed, because Radix adds style elements while the app
+runs. The dev server
+and the mocks run without the policy: something new that a window loads has to
+be tried in a built app ([how to build one](development.md#testing-desktop-call-recording-macos-142)).
+
 What plays is up to the web view. On macOS MP4 and M4A, the formats Offrecord
 records in, are read in small parts, so a ten-hour recording opens as fast as
 a short one. An imported WebM is loaded whole (WebKit's player for it works

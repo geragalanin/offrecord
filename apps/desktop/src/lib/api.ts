@@ -247,6 +247,8 @@ export interface Meeting {
   platform?: string;
   meeting_url?: string;
   started_at: string;
+  /** The user set `started_at`; an imported file is dated by the file until then. */
+  started_at_is_custom?: boolean;
   ended_at?: string;
   duration_ms?: number;
   media?: { kind: "video" | "audio"; file: string; width?: number; height?: number };
@@ -416,6 +418,9 @@ export const api = {
     invoke<MeetingCard[]>("list_meetings", { source: source ?? null }),
   getMeeting: (id: string) => invoke<MeetingDetail>("get_meeting", { id }),
   renameMeeting: (id: string, title: string) => invoke<void>("rename_meeting", { id, title }),
+  /** Dates an imported meeting by when it was recorded (ISO). */
+  setMeetingDate: (id: string, startedAt: string) =>
+    invoke<void>("set_meeting_date", { id, startedAt }),
   renameSpeaker: (id: string, speaker: string, name: string) =>
     invoke<void>("rename_speaker", { id, speaker, name }),
   /** Makes `from` the same person as `into` ("unknown": lines without a speaker). */

@@ -23,6 +23,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
+import { MeetingDate } from "../components/MeetingDate";
 import { PlayerColumn } from "../components/PlayerColumn";
 import { MeetingTags } from "../components/Tags";
 import {
@@ -57,7 +58,6 @@ import {
   formatBytes,
   formatClock,
   formatDate,
-  formatDateTime,
   formatDuration,
   formatTimestamp,
   formatUsd,
@@ -1838,7 +1838,7 @@ export function MeetingView({
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               {/* One line with the tags, twice as far apart. */}
               <div className="contents text-[13px] text-fg-muted *:mr-1.5">
-                <span>{formatDateTime(meeting.started_at)}</span>
+                <MeetingDate meeting={meeting} />
                 {meeting.duration_ms ? <span>{formatDuration(meeting.duration_ms)}</span> : null}
                 <DiskSize size={detail.size} />
                 {participants.length ? (

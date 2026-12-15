@@ -82,8 +82,13 @@ pub struct ListParams {
 pub struct RecordingSummary {
     pub id: String,
     pub title: String,
-    /// RFC 3339 start time.
+    /// When the meeting started (RFC 3339). See `imported_at`.
     pub started_at: String,
+    /// When an imported file was added to Offrecord (RFC 3339). Its
+    /// `started_at` is the date the user gave it, or else when the file was
+    /// last changed minus its length, which can be the day it was downloaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported_at: Option<String>,
     pub duration_minutes: Option<u32>,
     /// `recorded` or `imported`.
     pub source: String,
@@ -115,7 +120,13 @@ pub struct SpeakerInfo {
 pub struct RecordingDetails {
     pub id: String,
     pub title: String,
+    /// When the meeting started (RFC 3339). See `imported_at`.
     pub started_at: String,
+    /// When an imported file was added to Offrecord (RFC 3339). Its
+    /// `started_at` is the date the user gave it, or else when the file was
+    /// last changed minus its length, which can be the day it was downloaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported_at: Option<String>,
     pub duration_minutes: Option<u32>,
     pub source: String,
     pub platform: Option<String>,
@@ -272,6 +283,10 @@ fn source(m: &Meeting) -> String {
         .ok()
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_default()
+}
+
+fn imported_at(m: &Meeting) -> Option<String> {
+    m.import.as_ref().map(|i| rfc3339(i.imported_at))
 }
 
 /// Parses `mm:ss`, `hh:mm:ss` or plain seconds into milliseconds.
@@ -519,6 +534,7 @@ impl OffrecordServer {
             id: m.id.clone(),
             title: m.title.clone(),
             started_at: rfc3339(m.started_at),
+            imported_at: imported_at(m),
             duration_minutes: minutes(m.duration_ms),
             source: source(m),
             platform: m.platform.clone(),
@@ -645,6 +661,7 @@ impl OffrecordServer {
             id: m.id.clone(),
             title: m.title.clone(),
             started_at: rfc3339(m.started_at),
+            imported_at: imported_at(&m),
             duration_minutes: minutes(m.duration_ms),
             source: source(&m),
             platform: m.platform.clone(),
@@ -1044,6 +1061,64 @@ mod tests {
         served.sort();
         listed.sort();
         assert_eq!(served, listed);
+    }
+
+    #[tokio::test]
+    async fn an_import_tells_when_it_was_recorded_and_when_added() {
+        let (tmp, server, recorded) = fixture();
+        let lib = tmp.path().join("lib");
+        let added = Utc.with_ymd_and_hms(2026, 12, 10, 9, 0, 0).unwrap();
+        let mut m = Meeting::new("Old call", Source::Imported, added);
+        m.import = Some(offrecord_core::meeting::ImportInfo {
+            original_path: "/tmp/old call.mp4".into(),
+            imported_at: added,
+            mode: "copy".into(),
+        });
+        let recorded_at = Utc.with_ymd_and_hms(2025, 3, 4, 15, 30, 0).unwrap();
+        m.set_started_at(recorded_at).unwrap();
+        // The folder keeps the date it was imported with.
+        let dir = lib.join("2026").join("2026-12-10 09.00 Old call");
+        std::fs::create_dir_all(&dir).unwrap();
+        m.save(&dir).unwrap();
+        let mut conn = index::open(&tmp.path().join("index.db")).unwrap();
+        index::rebuild(&mut conn, &lib).unwrap();
+
+        let Json(list) = server
+            .list_recordings(Parameters(ListParams {
+                query: None,
+                from: Some("2025-03-04".into()),
+                to: Some("2025-03-04".into()),
+                source: None,
+                tag: None,
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        let found: Vec<_> = list
+            .recordings
+            .iter()
+            .map(|r| (r.id.as_str(), r.started_at.as_str()))
+            .collect();
+        assert_eq!(found, [(m.id.as_str(), "2025-03-04T15:30:00Z")]);
+        assert_eq!(
+            list.recordings[0].imported_at.as_deref(),
+            Some("2026-12-10T09:00:00Z")
+        );
+
+        let Json(details) = server
+            .get_recording(Parameters(IdParams { id: m.id.clone() }))
+            .await
+            .unwrap();
+        assert_eq!(details.started_at, "2025-03-04T15:30:00Z");
+        assert_eq!(details.imported_at.as_deref(), Some("2026-12-10T09:00:00Z"));
+
+        // A recording has one date.
+        let Json(details) = server
+            .get_recording(Parameters(IdParams { id: recorded }))
+            .await
+            .unwrap();
+        let json = serde_json::to_value(&details).unwrap();
+        assert!(json.get("imported_at").is_none(), "{json}");
     }
 
     #[tokio::test]

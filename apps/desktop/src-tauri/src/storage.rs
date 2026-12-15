@@ -96,7 +96,7 @@ fn older_than(library: &Path, days: u32) -> Vec<VideoMeeting> {
     let cutoff = Utc::now() - chrono::Duration::days(i64::from(days));
     storage::video_meetings(library)
         .into_iter()
-        .filter(|v| v.started_at < cutoff)
+        .filter(|v| v.since < cutoff)
         .collect()
 }
 

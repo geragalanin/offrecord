@@ -53,6 +53,8 @@ function spanAt(spans: Span[], ms: number): Span | null {
 
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  // Menus and lists choose with Space too, and a dialog covers the player.
+  if (target.closest("[role=menu], [role=listbox], [role=dialog]")) return true;
   const tag = target.tagName;
   if (tag === "INPUT") return (target as HTMLInputElement).type !== "range";
   return target.isContentEditable || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON";

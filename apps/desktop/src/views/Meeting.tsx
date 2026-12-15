@@ -67,6 +67,7 @@ import {
   sourceLabel,
   speakerColor,
 } from "../lib/format";
+import { isEnter } from "../lib/keys";
 import {
   asRead,
   changeFor,
@@ -970,7 +971,7 @@ function RenameSpeaker({
         autoFocus
         value={name}
         onChange={(e) => setName(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && void submit(name)}
+        onKeyDown={(e) => isEnter(e) && void submit(name)}
       />
       {participants.length ? (
         <div className="mt-3 flex flex-wrap gap-1.5">
@@ -1152,6 +1153,9 @@ function NotesPanel({
           {children}
         </a>
       ),
+      // Never loaded: the notes are written from what others said, and the
+      // address of a picture could carry some of it to a website.
+      img: ({ alt }: { alt?: string }) => (alt ? <em>{alt}</em> : null),
       p: ({ children }: { children?: React.ReactNode }) => <p>{linkTimes(children, onSeek)}</p>,
       li: ({ children }: { children?: React.ReactNode }) => <li>{linkTimes(children, onSeek)}</li>,
     }),
@@ -1695,11 +1699,13 @@ export function MeetingView({
   // Jump to a search hit once the media is ready (re-run when the media loads).
   // biome-ignore lint/correctness/useExhaustiveDependencies: media_path changes when the element mounts
   useEffect(() => {
+    if (at == null) return;
+    // The transcript goes there also when the media is gone or doesn't play.
+    setCurrentMs(at);
     const el = mediaRef.current;
-    if (at == null || !el) return;
+    if (!el) return;
     const go = () => {
       el.currentTime = at / 1000;
-      setCurrentMs(at);
     };
     if (el.readyState >= 1) go();
     else el.addEventListener("loadedmetadata", go, { once: true });

@@ -66,7 +66,7 @@ export function StorageSettings() {
 
   const { data: info } = useAppInfo();
   const period = days ?? info?.config.auto_audio_only_days ?? DEFAULT_DAYS;
-  const { data: view } = useQuery<StorageView>({
+  const { data: view, isPlaceholderData: counting } = useQuery<StorageView>({
     queryKey: [...KEY, period],
     queryFn: () => api.storageSummary(period),
     enabled: info != null,
@@ -181,9 +181,11 @@ export function StorageSettings() {
           <Field
             label="Keep only the audio"
             hint={
-              view.older_count
-                ? `${recordings(view.older_count)} older than ${periodLabel(period)}; their ${videos} would go to the Trash.`
-                : `No recordings older than ${periodLabel(period)} still have their video.`
+              counting
+                ? "Looking for recordings…"
+                : view.older_count
+                  ? `${recordings(view.older_count)} older than ${periodLabel(period)}; their ${videos} would go to the Trash.`
+                  : `No recordings older than ${periodLabel(period)} still have their video.`
             }
           >
             <Select
@@ -196,7 +198,10 @@ export function StorageSettings() {
               }))}
               className="w-48"
             />
-            <Button disabled={!view.older_count || running} onClick={() => setConfirm("now")}>
+            <Button
+              disabled={!view.older_count || running || counting}
+              onClick={() => setConfirm("now")}
+            >
               <AudioLines className="h-3.5 w-3.5" />
               Keep audio only…
             </Button>
@@ -208,7 +213,9 @@ export function StorageSettings() {
             <Switch
               checked={auto}
               onChange={(on) => void toggleAuto(on)}
-              disabled={running || !usage}
+              // Until the recordings of a new period are counted, nothing would
+              // ask before their videos go to the Trash.
+              disabled={running || counting || !usage}
               label="Keep audio only automatically"
             />
           </Field>

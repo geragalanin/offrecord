@@ -1,7 +1,15 @@
 import { Check, Plus, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../lib/api";
-import { normalizeTag, sameTag, type TagCount, tagKey, uniqueTags } from "../lib/tags";
+import { isComposing, isEnter } from "../lib/keys";
+import {
+  normalizeTag,
+  type PickerRow,
+  pickerRows,
+  sameTag,
+  type TagCount,
+  uniqueTags,
+} from "../lib/tags";
 import { Button, clsx, Dialog, Input, Notice, Popover } from "./ui";
 
 /** Tags under a card's date: the first few, then how many more. */
@@ -60,10 +68,6 @@ function TagChip({
   );
 }
 
-type PickerRow =
-  | { kind: "tag"; name: string; count: number; on: boolean }
-  | { kind: "new"; name: string };
-
 /**
  * Finds a tag of the library or creates one. Choosing a tag the meeting has
  * takes it off again; the list stays open for the next one.
@@ -84,34 +88,21 @@ function TagPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  // None until something is typed or chosen with the arrows: Enter in an empty
+  // field would take off the first tag.
+  const [active, setActive] = useState(-1);
 
-  const rows = useMemo<PickerRow[]>(() => {
-    const typed = normalizeTag(query);
-    const key = tagKey(query);
-    const matches: PickerRow[] = library
-      .filter((t) => !key || tagKey(t.name).includes(key))
-      .map((t) => ({
-        kind: "tag",
-        name: t.name,
-        count: t.count,
-        on: current.some((c) => sameTag(c, t.name)),
-      }));
-    const exists = library.some((t) => tagKey(t.name) === key);
-    return typed && !exists ? [...matches, { kind: "new", name: typed }] : matches;
-  }, [library, current, query]);
+  const rows = useMemo(() => pickerRows(library, current, query), [library, current, query]);
 
   const choose = (row: PickerRow | undefined) => {
     if (!row) return;
     setQuery("");
-    setActive(0);
+    setActive(-1);
     void (row.kind === "tag" && row.on ? onRemove(row.name) : onAdd(row.name));
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    // Keys that pick text while composing (Japanese, Chinese) are not for the
-    // list; Safari sends the last Enter after the composition, with keyCode 229.
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (isComposing(e)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((i) => Math.min(i + 1, rows.length - 1));
@@ -153,7 +144,7 @@ function TagPicker({
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              setActive(0);
+              setActive(e.target.value.trim() ? 0 : -1);
             }}
             onKeyDown={onKeyDown}
             placeholder={library.length ? "Find or create a tag" : "New tag"}
@@ -319,7 +310,7 @@ export function RenameTagDialog({
         value={name}
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") void save();
+          if (isEnter(e)) void save();
         }}
         aria-label="Tag name"
       />

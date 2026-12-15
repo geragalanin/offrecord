@@ -41,9 +41,7 @@ export type SequencedMessage =
   | { type: "stop"; seq: number; ended_at_ms: number; reason: StopReason };
 
 export type ClientMessage =
-  | { type: "hello"; protocol: number; session_id: string }
-  | { type: "status" }
-  | SequencedMessage;
+  { type: "hello"; protocol: number; session_id: string } | { type: "status" } | SequencedMessage;
 
 export type ErrorCode =
   | "protocol_mismatch"
@@ -84,12 +82,7 @@ export type HostMessage =
   | { type: "error"; code: ErrorCode; message: string; seq?: number; fatal: boolean };
 
 export type StopReason =
-  | "user"
-  | "call-ended"
-  | "tab-closed"
-  | "capture-ended"
-  | "low-disk-space"
-  | "error";
+  "user" | "call-ended" | "tab-closed" | "capture-ended" | "low-disk-space" | "error";
 
 /** Lines of `timeline.jsonl`. `t` is wall-clock Unix ms. */
 export type TimelineEvent =

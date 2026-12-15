@@ -95,7 +95,9 @@ call no speakers. `?stt=openai-first` has another key too.
 Dependabot (`.github/dependabot.yml`) opens pull requests once a week: one for
 the routine minor and patch updates of crates, one for those of npm packages,
 one for GitHub Actions and one for the `objc2` crates. Other breaking versions
-come one by one. They are all reviewed and merged like any other pull request.
+come one by one, and so does Biome: when its pull request fails the lint
+check, run `bun run format` on that branch and push the result. They are all
+reviewed and merged like any other pull request.
 
 - **Tauri's minor and major versions are raised by hand.** A crate and its npm
   package (`tauri` and `@tauri-apps/api`, `tauri-plugin-dialog` and

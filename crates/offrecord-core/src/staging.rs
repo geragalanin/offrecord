@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -29,6 +29,13 @@ pub const FINALIZE_ERROR_FILE: &str = "finalize-error.txt";
 /// How long a disconnected, unfinished session may stay silent before it is
 /// treated as interrupted (the extension may still reconnect within this time).
 pub const RESUME_GRACE: Duration = Duration::from_secs(30);
+/// How long finalizing waits for the session lock. Recorders release it when
+/// a session completes, but a lock freed a moment ago can still look held: a
+/// child process that is starting inherits the open lock file and keeps it
+/// until it starts its program, and checks of a session's state take the lock
+/// for a moment.
+const LOCK_GRACE: Duration = Duration::from_millis(200);
+const LOCK_RETRY: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopInfo {
@@ -389,13 +396,22 @@ impl StagedSession {
             .truncate(false)
             .write(true)
             .open(self.dir.join(LOCK_FILE))?;
-        f.try_lock().map_err(|e| match e {
-            fs::TryLockError::WouldBlock => {
-                io::Error::new(io::ErrorKind::WouldBlock, "session is in use")
+        let started = Instant::now();
+        loop {
+            match f.try_lock() {
+                Ok(()) => return Ok(f),
+                Err(fs::TryLockError::WouldBlock) if started.elapsed() < LOCK_GRACE => {
+                    std::thread::sleep(LOCK_RETRY);
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "session is in use",
+                    ));
+                }
+                Err(fs::TryLockError::Error(e)) => return Err(e),
             }
-            fs::TryLockError::Error(e) => e,
-        })?;
-        Ok(f)
+        }
     }
 }
 
@@ -542,6 +558,33 @@ mod tests {
         assert_eq!(fs::read(dir.join("segment-000.webm")).unwrap(), b"12345");
         w.apply(&chunk(3, 0, b"678")).unwrap();
         assert_eq!(fs::read(dir.join("segment-000.webm")).unwrap(), b"12345678");
+    }
+
+    #[test]
+    fn finalizing_waits_a_moment_for_the_session_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut w, _) = SessionWriter::open(root.path(), ID).unwrap();
+        w.apply(&start(1)).unwrap();
+        let dir = w.dir().to_path_buf();
+        drop(w);
+        let session = StagedSession::read(&dir).unwrap();
+
+        // Held for good: the lock is refused after the grace.
+        let held = session.lock().unwrap();
+        let started = Instant::now();
+        let busy = session.lock().unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        assert!(started.elapsed() >= LOCK_GRACE);
+
+        // Held a moment longer, as by a child process that is starting: the
+        // lock is taken once it is free.
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                drop(held);
+            });
+            session.lock().unwrap();
+        });
     }
 
     #[test]

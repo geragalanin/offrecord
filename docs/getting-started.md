@@ -126,14 +126,22 @@ before the first recording.
 
 ## 5. Record a call
 
-In a Google Meet or Microsoft Teams call in Chrome, click the Offrecord icon in
-the toolbar, check the options and press **Start recording**. Chrome requires
-that one click on the icon per tab; after it, the **Record** button on the call
-page works too. Or press <kbd>⌥⇧R</kbd> (<kbd>Alt+Shift+R</kbd> on Windows and
-Linux) to start at once, with the service's video or audio choice and your
-last microphone and language options; press it again to stop. Teams works on
-teams.microsoft.com, teams.live.com and teams.cloud.microsoft; any other tab
-can be recorded from the icon.
+In a Google Meet or Microsoft Teams call in Chrome:
+
+- Press <kbd>⌥⇧R</kbd> (<kbd>Alt+Shift+R</kbd> on Windows and Linux) to start
+  at once, with the service's video or audio choice and your last microphone
+  and language options. Press it again to stop.
+- Or click the Offrecord icon in the toolbar (behind the puzzle icon if you
+  haven't pinned it), check the options and press **Start recording**.
+
+Chrome lets Offrecord record a tab only after one of these. Until then the
+**Record** button on the call page shows how to start; afterwards it starts a
+recording in that tab at once, like the shortcut. While you record, the same
+place shows the time and **Stop**, and **mic off** whenever your voice is not
+being recorded.
+
+Teams works on teams.microsoft.com, teams.live.com and teams.cloud.microsoft;
+any other tab can be recorded with the icon or the shortcut.
 
 - Your microphone is recorded only while you are unmuted in Meet or Teams. In
   any other tab it is recorded the whole time (clear **Include my
@@ -173,9 +181,8 @@ can be recorded from the icon.
 
 Each service records video and audio unless you pick **Audio only** for it in
 **Settings → Calls → Video or audio**: Google Meet, Zoom, Teams, Webex, Slack
-and other Chrome tabs each have their own choice. The popover, the toolbar
-popup and the prompt for desktop apps start with it; switching there changes
-only that call.
+and other Chrome tabs each have their own choice. The toolbar popup and the
+prompt for desktop apps start with it; switching there changes only that call.
 
 ## 6. Record a call in the Zoom or Microsoft Teams app
 

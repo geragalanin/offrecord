@@ -1,5 +1,6 @@
 import type { Participant } from "@offrecord/protocol";
 import type { CallParticipants, CallState } from "../messages";
+import type { Box } from "../place";
 import { plainName, SELF_LABEL } from "./common";
 
 /**
@@ -197,6 +198,13 @@ export function readParticipants(doc: Document = document): CallParticipants {
   // a shared screen among those counted.
   if (count === null || shown.size === 0) return { participants };
   return { participants, others: Math.max(count - 1 - screens, 0) };
+}
+
+/** The boxes of the buttons on screen. Hidden ones have no size. */
+export function readControls(doc: Document = document): Box[] {
+  return Array.from(doc.querySelectorAll("button, [role='button']"))
+    .map((button) => button.getBoundingClientRect())
+    .filter((box) => box.width > 0 && box.height > 0);
 }
 
 export function readState(doc: Document = document, loc: Location = location): CallState {

@@ -245,6 +245,14 @@ label.row {
   cursor: default;
 }
 
+.primary kbd {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 1px;
+  opacity: 0.6;
+}
+
 .stop-glyph {
   width: 10px;
   height: 10px;

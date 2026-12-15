@@ -36,12 +36,16 @@ export type RecorderStatus = "idle" | "starting" | "recording" | "stopping";
 
 export interface RecorderState {
   status: RecorderStatus;
+  /**
+   * The tab being recorded. When idle, the one whose page tells how the last
+   * recording ended; missing when the popup does.
+   */
   tabId?: number;
   sessionId?: string;
   startedAt?: number;
   mode?: RecordingMode;
   micCaptured?: boolean;
-  /** Last user-facing error, cleared on the next start. */
+  /** Last user-facing error, until somebody has seen it or the next start. */
   error?: string;
   /** Set when the last recording was handed to the app. */
   lastSavedAt?: number;
@@ -81,19 +85,33 @@ export function defaultMode(
 export type BackgroundRequest =
   | { type: "get-state" }
   | { type: "host-status" }
-  | { type: "start"; tabId?: number; options: RecordOptions }
+  /**
+   * The popup names the tab and what the user picked. The button on a call page
+   * has no picker and sends neither.
+   */
+  | { type: "start"; tabId?: number; options?: RecordOptions }
   | { type: "stop"; reason: StopReason }
+  /** The user has seen the last error, so the popup doesn't bring it up again later. */
+  | { type: "error-seen" }
   | { type: "call-state"; state: CallState }
   | { type: "hint"; event: HintEvent }
   | { type: "open-setup" };
 
+/**
+ * Chrome lets an extension record a tab only after the user clicks its icon or
+ * presses its shortcut there. This is what the call page tells them to do.
+ */
+export interface StartHint {
+  /** The way Chrome writes it ("⌥⇧R", "Alt+Shift+R"); `null` when there is none. */
+  shortcut: string | null;
+  /** The icon is in the toolbar, not only in the menu behind the puzzle icon. */
+  pinned: boolean;
+}
+
 export type StartResult =
   | { ok: true }
-  | {
-      ok: false;
-      code: "needs-invocation" | "busy" | "tab-in-use" | "host" | "error";
-      message: string;
-    };
+  | { ok: false; code: "needs-invocation"; message: string; hint: StartHint }
+  | { ok: false; code: "busy" | "tab-in-use" | "host" | "error"; message: string };
 
 /** Commands from the background to the offscreen document. */
 export type OffscreenCommand =
@@ -132,8 +150,9 @@ export type OffscreenEvent =
     }
   | { target: "background"; type: "recording-error"; message: string };
 
-/** Broadcast from the background to popup and content scripts. */
-export interface StateBroadcast {
-  type: "state";
-  state: RecorderState;
-}
+/** What a call page is told. */
+export type PageMessage =
+  /** From the background, which tells the popup too. */
+  | { type: "state"; state: RecorderState }
+  /** From the popup over the page. An answer means the page shows the recording itself. */
+  | { type: "popup-opened" };

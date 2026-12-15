@@ -225,11 +225,12 @@ the title and participants, and returns `null` when unsure. Any other tab can be
 recorded from the toolbar popup; it has no mute button to follow, so the
 microphone is recorded the whole time and the popup says so.
 
-1. The content script adds a **Record** button to the call page; a confirmation popover
-   picks video+audio or audio only (preset per service, see
+1. A recording starts from the toolbar popup, with a keyboard shortcut or with
+   the **Record** button that the content script adds to the call page (see
+   [Starting a recording](#starting-a-recording)). The popup is the one place
+   with options: video+audio or audio only (preset per service, see
    [Video or audio per service](#video-or-audio-per-service)), microphone and
-   language. The toolbar popup and a keyboard shortcut start recording too
-   (Chrome requires the extension to be invoked before `tabCapture` is allowed).
+   language.
 2. An offscreen document builds one audio graph: tab audio goes back to the
    speakers and to the right channel; the microphone goes through a mute gate
    (silent while the user is muted in the call, or while the mute state is
@@ -257,6 +258,58 @@ Recording stops on **Stop**, when a Meet or Teams page shows that the call
 ended, when the tab closes or the capture ends, or on a fatal error from the
 host. The extension doesn't start without a library folder or with less than
 1 GB free, and the host stops a recording when less than 500 MB is left.
+
+### Starting a recording
+
+Chrome lets an extension capture a tab only after the user clicks its icon or
+presses its shortcut there; that then holds until the tab is closed or leaves
+the site. A popup that the extension opens itself (`action.openPopup`) doesn't
+count: **Start recording** in it is refused just the same (checked in Chrome
+158, December 2026). The call page once had a popover with all the options,
+whose Start ran into that refusal and opened the popup with the same options:
+people chose twice and still could not record. Now:
+
+- **Record** on the page has no options. It asks Chrome for the tab. If the
+  user has clicked the icon there before, the recording starts at once, as
+  with the shortcut: with the last microphone and language, and video or audio
+  as set for the service.
+- If Chrome refuses, a card above the button says what to do: press the
+  shortcut (the one Chrome has now, if any) or click the icon, with a picture
+  of where it is, in the toolbar or behind the puzzle icon
+  (`action.getUserSettings`). The card closes when the popup opens, a recording
+  starts or the user clicks elsewhere.
+- The popup saves the microphone and language as soon as they are changed,
+  because the other two ways use them without asking. Once a recording runs on
+  a call page it closes: the page shows the recording. On any other page it
+  stays, the only place with the time and Stop.
+- An error is shown once: in the popup while that is open, otherwise on the
+  call page it is about, or in the popup when it is opened next.
+- One start at a time. A second click or key press in the second or two that a
+  start takes is refused: its failure would close the recorder the first one
+  needs. What the call page reports in that time (it reports only changes) is
+  read again once the recorder runs, so that a mute is never missed.
+
+The popup also asks the call page whether it is there. A loaded page that was
+open before the extension was installed or updated doesn't answer, and neither
+its mute button nor the end of the call can be read, so the popup says to
+reload it first.
+
+### The pill on the call page
+
+The pill (**Record**, the running time with **Stop**, "Saving…", "Saved") is
+part of the recorded picture. It must not cover the call's buttons, nor the
+names on the tiles, which are read from the video. On Meet it is in the bottom
+left corner, 28 px from both edges, which also puts it in line with the call
+controls. Once a second it looks at where the page's buttons are
+(`lib/place.ts`):
+
+- Some calls have a Gemini button in that corner. The pill goes next to it.
+- Where the call controls leave no room (in windows narrower than about
+  1,070 px), it goes above the bar, and above the name at the bottom of the tile
+  there.
+
+The room is measured for the pill at its widest, so it doesn't jump when the
+hours or "mic off" appear. On Teams the place is fixed, next to the app bar.
 
 ### Who is in the call
 
@@ -474,10 +527,10 @@ is one row whether the call runs in the app or in Chrome.
   only while some app records video.
 - Chrome: the extension already asks `offrecord-host` for `status` before
   recording; the reply now carries `modes`, read from `config.json` each time
-  Chrome starts the host. The page popover and the toolbar popup preselect the
-  service's choice, and picking the other option there changes that call
-  only. The keyboard shortcut has no picker and uses the choice as is. With an
-  app too old to send `modes`, the extension keeps the last mode used.
+  Chrome starts the host. The toolbar popup preselects the service's choice,
+  and picking the other option there changes that call only. The button on the
+  call page and the keyboard shortcut have no picker and use the choice as is.
+  With an app too old to send `modes`, the extension keeps the last mode used.
 - The single "Record video of the call window" switch that came before is read
   once at launch (`CallsConfig::migrate_legacy_video`): if it was off, every
   desktop app becomes audio only, and the old key is dropped.
@@ -778,8 +831,8 @@ background and leaves the changes for review (below).
    person each. Apps shorten long names, and the extension's own recording
    pill used to lie over the name on Meet's bottom left tile, which left three
    of five voices unnamed in a real call. New recordings have the pill in
-   Meet's bottom bar, where the window is wide enough (1200 px) to keep it off
-   the call controls.
+   Meet's bottom bar or, in a narrow window, above that name
+   ([The pill on the call page](#the-pill-on-the-call-page)).
 
    A first name and surname that differ from another in one long word by a
    letter or two may be the same name misread, and get the spelling that the

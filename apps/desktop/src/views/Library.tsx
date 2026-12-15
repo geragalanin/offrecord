@@ -242,12 +242,12 @@ function Card({ m, onOpen }: { m: MeetingCard; onOpen: () => void }) {
 }
 
 function Highlight({ text }: { text: string }) {
-  // The index marks matches with «…».
-  const parts = text.split(/(«[^»]*»)/g);
+  // The index marks matches with these (`MATCH_START` and `MATCH_END`).
+  const parts = text.split(/(\ue000[^\ue001]*\ue001)/g);
   return (
     <>
       {parts.map((p, i) =>
-        p.startsWith("«") ? (
+        p.startsWith("\ue000") ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: static split of one string
           <mark key={i} className="rounded-sm bg-muted px-0.5 text-fg">
             {p.slice(1, -1)}
@@ -260,8 +260,16 @@ function Highlight({ text }: { text: string }) {
   );
 }
 
-function SearchResults({ query, tag, router }: { query: string; tag?: string; router: Router }) {
-  const { data, isFetching } = useSearch(query, tag);
+function SearchResults({
+  query,
+  filter,
+  router,
+}: {
+  query: string;
+  filter: LibraryFilter;
+  router: Router;
+}) {
+  const { data, isFetching } = useSearch(query, filter);
   if (!data?.length) {
     return (
       <div className="py-16 text-center text-[13px] text-fg-muted">
@@ -395,7 +403,7 @@ export function LibraryView({
   const onImport = () => void pickAndImport(onImportError);
 
   let body: ReactNode;
-  if (query.trim()) body = <SearchResults query={query} tag={tag?.name} router={router} />;
+  if (query.trim()) body = <SearchResults query={query} filter={filter} router={router} />;
   else if (!meetings.length && !pending.length)
     body = <EmptyLibrary router={router} onImport={onImport} />;
   else if (!shown.length && !pending.length)

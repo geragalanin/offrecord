@@ -108,7 +108,7 @@ impl AppState {
             return;
         };
         let mut conn = self.index.lock().expect("index lock");
-        match index::rebuild(&mut conn, &lib) {
+        match index::rebuild_at(&paths::index_db(), &mut conn, &lib) {
             Ok(n) => tracing::info!(meetings = n, "index rebuilt"),
             Err(e) => tracing::error!("index rebuild failed: {e}"),
         }

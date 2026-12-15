@@ -1023,16 +1023,18 @@ pub fn summarize(app: AppHandle, id: String, template: Option<String>) -> CmdRes
     Ok(())
 }
 
-/// Searches the library, or only the meetings with `tag`.
+/// Searches the library, or only the meetings with `tag` or from `source`.
 #[tauri::command]
 pub fn search(
     state: State<'_, AppState>,
     query: String,
     tag: Option<String>,
+    source: Option<String>,
 ) -> CmdResult<Vec<index::SearchHit>> {
     let conn = state.index.lock().expect("index lock");
     let scope = index::Scope {
         tag: tag.as_deref(),
+        source: source.as_deref(),
         ..Default::default()
     };
     index::search_in(&conn, &query, scope, 50).map_err(err)
@@ -1072,15 +1074,19 @@ pub fn save_template(
     description: String,
     prompt: String,
 ) -> CmdResult<()> {
-    let id: String = id
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    if id.is_empty() || name.trim().is_empty() || prompt.trim().is_empty() {
+    if name.trim().is_empty() || prompt.trim().is_empty() {
         return Err("Name and instructions are required.".into());
     }
+    // Empty for a new template.
+    let id: String = if id.trim().is_empty() {
+        templates::new_id(&name, &templates::list())
+    } else {
+        id.trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    };
     let body = format!(
         "---\nid: {id}\nname: {}\ndescription: {}\n---\n{}\n",
         name.trim().replace('\n', " "),

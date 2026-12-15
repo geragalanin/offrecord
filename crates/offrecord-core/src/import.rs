@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 
 use crate::convert::{self, ConvertError};
 use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo};
+use crate::fsutil;
 use crate::library::{INCOMING_DIR, incoming_dir, meeting_folder_path};
 use crate::meeting::{ImportInfo, Media, MediaKind, Meeting, Source, Stage};
 
@@ -201,7 +202,7 @@ pub fn import_file(
     }
     let stem = src
         .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
+        .map(|s| fsutil::composed(&s.to_string_lossy()))
         .unwrap_or_else(|| "Imported recording".into());
     let title = title.map(str::to_string).unwrap_or(stem);
     let ended = file_time(src);

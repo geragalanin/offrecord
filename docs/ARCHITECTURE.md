@@ -134,6 +134,9 @@ Rules:
     be the lock: every save replaces it. The lock file stays empty and is
     never deleted, so sync tools copy it once, and the library watcher
     doesn't look at it.
+  - A job that ends after its meeting's folder was renamed or deleted saves
+    nothing (`Meeting::check_there`): the folder would come back with one file
+    in it, next to the real one.
   - The lock is held for one load and save, never during a provider request or
     an ffmpeg run. Jobs do the slow part first and then apply the result to
     the meeting as it is by then. Changes to speakers (merging, separating,
@@ -227,10 +230,12 @@ Rules:
   - What moves: everything in the year folders, and from folders of the user's
     own only the meetings. A library can be a folder such as Documents, which
     has other things in it.
-- The app rebuilds the index at launch and then checks the library folder
+- The app rebuilds the index at launch (a damaged one is deleted and starts
+  over) and then checks the library folder
   every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
   that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
-  has a new modification time), were renamed or were deleted outside the app
+  has another modification time, also an older one: a sync tool may bring the
+  transcript after `meeting.json`), were renamed or were deleted outside the app
   (the CLI, Finder, a synced folder) are re-indexed or dropped, and the UI
   gets `library-changed`. Polling instead of file system events: it works
   the same on every platform and on network or synced folders, and a stat

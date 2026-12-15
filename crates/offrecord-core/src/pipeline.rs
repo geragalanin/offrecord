@@ -719,6 +719,7 @@ async fn run_transcription(
     // What the provider says it charged (before the answers are stored).
     let reported = reported_cost(&raws);
 
+    Meeting::check_there(dir)?;
     // Keep the provider's raw output so attribution can be redone for free.
     let raw_dir = dir.join("raw");
     let mut raw = json!({

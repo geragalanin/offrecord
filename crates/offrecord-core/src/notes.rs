@@ -400,6 +400,7 @@ async fn run(
     let (resolved, (notes, served_by, tokens)) =
         outcome.expect("loop returns on the last candidate");
 
+    Meeting::check_there(dir)?;
     fsutil::write_json_atomic(&dir.join(NOTES_JSON), &notes)?;
     fsutil::write_atomic(&dir.join(SUMMARY_MD), render_markdown(&notes).as_bytes())?;
     let info = ProviderInfo {

@@ -562,7 +562,9 @@ impl Meeting {
 
     /// [`Meeting::update`] for the end of a job: when `meeting.json` can't be
     /// read (a sync tool is replacing it), the change is applied to
-    /// `last_known`, so the result of paid work is still saved.
+    /// `last_known`, so the result of paid work is still saved. Not when the
+    /// whole folder is gone: somebody renamed or deleted it, and it would come
+    /// back with nothing else in it.
     pub fn update_or<T>(
         dir: &Path,
         last_known: Self,
@@ -571,11 +573,29 @@ impl Meeting {
         Self::update_from(dir, Some(last_known), change)
     }
 
+    /// Fails when the folder of a meeting that was changed before is gone:
+    /// renamed or deleted while a job worked on it. Jobs ask before they save
+    /// files. The folder itself doesn't tell, it comes back with the first file
+    /// written into it; the lock file stays in a meeting's folder for good.
+    pub fn check_there(dir: &Path) -> io::Result<()> {
+        if dir.join(LOCK_FILE).exists() || dir.join(MEETING_FILE).exists() {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the meeting's folder was moved or deleted",
+        ))
+    }
+
     fn update_from<T>(
         dir: &Path,
         last_known: Option<Self>,
         change: impl FnOnce(&mut Self) -> T,
     ) -> io::Result<(Self, T)> {
+        if last_known.is_some() {
+            // Before the lock below, which would leave its file there.
+            Self::check_there(dir)?;
+        }
         // Threads queue here first: this works on drives without file locks,
         // and only another process can make the file lock below wait.
         let turn = turn(dir);
@@ -751,6 +771,35 @@ mod tests {
         assert_eq!(m.speakers.len(), ROUNDS);
         assert_eq!(m.duration_ms, Some(ROUNDS as u64));
         assert_eq!(m.stages.transcribe.error.as_deref(), Some("9"));
+    }
+
+    #[test]
+    fn a_folder_renamed_during_a_job_does_not_come_back() {
+        let (tmp, _) = saved_meeting();
+        let dir = tmp.path().join("2026/Call");
+        std::fs::create_dir_all(&dir).unwrap();
+        Meeting::new("Call", Source::Recorded, Utc::now())
+            .save(&dir)
+            .unwrap();
+        let (known, ()) = Meeting::update(&dir, |_| ()).unwrap();
+
+        // Unreadable for a moment: the result is saved.
+        std::fs::write(dir.join(MEETING_FILE), "{").unwrap();
+        Meeting::update_or(&dir, known.clone(), |m| m.title = "Done".into()).unwrap();
+        assert_eq!(Meeting::load(&dir).unwrap().title, "Done");
+
+        let renamed = tmp.path().join("2026/Renamed");
+        std::fs::rename(&dir, &renamed).unwrap();
+        assert!(Meeting::update_or(&dir, known.clone(), |m| m.title = "Ghost".into()).is_err());
+        assert!(!dir.exists());
+        // Nor when a temp file of the job made the folder again.
+        std::fs::create_dir_all(dir.join(".work")).unwrap();
+        for _ in 0..2 {
+            let ghost = Meeting::update_or(&dir, known.clone(), |m| m.title = "Ghost".into());
+            assert!(ghost.is_err());
+        }
+        assert!(!dir.join(MEETING_FILE).exists());
+        assert_eq!(Meeting::load(&renamed).unwrap().title, "Done");
     }
 
     #[test]

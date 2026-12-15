@@ -58,7 +58,7 @@ opens the PR.
 
 A pull request is not ready, and is not reported as ready to merge, until it
 has had an independent review and its review comments are handled. No review
-bot runs here: an agent that did not write the code reviews the final diff.
+bot runs here: an agent that did not write the code reviews the diff.
 People review too.
 
 1. After opening a PR, have that agent review the whole diff against `main`.
@@ -73,15 +73,16 @@ People review too.
    wrong for another.
 3. Fix what is real, with a test where one fits, run the checks above and
    push.
-4. Reply on each thread: what was changed (commit) and how it was checked,
-   or why nothing changed, with the evidence. Then resolve the thread
+4. Reply on each thread people opened: what was changed (commit) and how it
+   was checked, or why nothing changed, with the evidence. Then resolve it
    (GraphQL `resolveReviewThread`; thread ids from
    `pullRequest { reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } }`).
-5. After pushing fixes, have the fixes reviewed once more: they can bring
-   problems of their own. Don't loop until a review finds nothing; what is
-   still open goes to the user with the reason.
-6. Only then say the PR is ready, and say what the review found and what was
-   not verified.
+5. After pushing fixes, have an agent that did not write them review them
+   once: they can bring problems of their own. Fix what is real there too, but
+   don't ask for a third review.
+6. After the last push, wait for CI and read new comments again. Only then say
+   the PR is ready. Say what the reviews found, what is still open and why,
+   which fixes nobody reviewed and what was not verified.
 
 ## Patterns
 

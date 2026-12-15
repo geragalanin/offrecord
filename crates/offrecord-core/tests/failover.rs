@@ -7,7 +7,7 @@ use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::meeting::{Media, MediaKind, Meeting, Source, StageStatus};
 use offrecord_core::notes::summarize_meeting;
-use offrecord_core::pipeline::transcribe_meeting;
+use offrecord_core::pipeline::{PipelineError, transcribe_meeting};
 use offrecord_core::secrets;
 use offrecord_core::time::Timestamp;
 use serde_json::json;
@@ -393,29 +393,11 @@ async fn a_paid_transcription_counts_when_the_meeting_file_is_unreadable() {
     assert_eq!(m.usage, [record]);
 }
 
-#[tokio::test]
-async fn answers_that_are_not_notes_still_count() {
-    secrets::init_mock();
-    secrets::set_api_key("openai", "k").unwrap();
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "model": "gpt-6.2-sol",
-            "usage": {"prompt_tokens": 1000, "completion_tokens": 30},
-            "choices": [{"finish_reason": "stop", "message": {"content": json!({
-                "summary": "not the notes shape"
-            }).to_string()}}]
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("m");
-    std::fs::create_dir_all(&dir).unwrap();
+/// A meeting with one line of transcript.
+fn transcribed_meeting(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
     Meeting::new("Imported call", Source::Imported, Timestamp::now())
-        .save(&dir)
+        .save(dir)
         .unwrap();
     offrecord_core::transcript::Transcript {
         schema_version: offrecord_core::transcript::SCHEMA_VERSION,
@@ -431,16 +413,202 @@ async fn answers_that_are_not_notes_still_count() {
             words: vec![],
         }],
     }
-    .save(&dir)
+    .save(dir)
     .unwrap();
+}
 
+#[tokio::test]
+async fn answers_that_are_not_notes_still_count() {
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let cases = [
+        (
+            "stop",
+            json!({"content": "{\"summary\": 1}"}),
+            "expected shape",
+        ),
+        ("stop", json!({"content": "Sorry, no."}), "not JSON"),
+        ("stop", json!({"refusal": "No."}), "declined"),
+        (
+            "length",
+            json!({"content": "{\"title\": \"We sh"}),
+            "cut off",
+        ),
+    ];
+    for (finish_reason, message, error) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "gpt-6.2-sol",
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 30},
+                "choices": [{"finish_reason": finish_reason, "message": message}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("m");
+        transcribed_meeting(&dir);
+        let mut cfg = Config::default();
+        cfg.summary.provider = Some("openai".into());
+        cfg.summary.fallback = false;
+        cfg.endpoints.insert("openai".into(), server.uri());
+        let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
+        let e = notes.unwrap_err().to_string();
+        assert!(e.contains(error), "{e}");
+        assert_eq!(records.len(), 1, "{error}");
+        assert_eq!(records[0].input_tokens, Some(1000));
+        assert!(records[0].cost_usd.unwrap() > 0.0);
+        assert_eq!(Meeting::load(&dir).unwrap().usage.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn notes_go_to_the_next_provider_at_a_spending_limit_and_cost_what_they_cost() {
+    secrets::init_mock();
+    for p in ["openai", "anthropic"] {
+        secrets::set_api_key(p, "k").unwrap();
+    }
+    // Claude's answer when the limit set for the account is reached.
+    let anthropic = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": "You have reached your specified API usage limits."}
+        })))
+        .expect(1)
+        .mount(&anthropic)
+        .await;
+    let openai = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            // The model by its dated name, which has no price of its own.
+            "model": "gpt-6.2-sol-2026-11-03",
+            "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 0},
+            "choices": [{"finish_reason": "stop", "message": {"content": json!({
+                "title": "Release", "overview": "Friday.", "notes_markdown": "-", "action_items": []
+            }).to_string()}}]
+        })))
+        .expect(1)
+        .mount(&openai)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    transcribed_meeting(&dir);
     let mut cfg = Config::default();
+    cfg.endpoints.insert("anthropic".into(), anthropic.uri());
+    cfg.endpoints.insert("openai".into(), openai.uri());
+    let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
+    assert_eq!(notes.unwrap().title, "Release");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].model, "gpt-6.2-sol-2026-11-03");
+    assert_eq!(records[0].cost_usd, Some(2.0));
+    let summary = Meeting::load(&dir).unwrap().summary.unwrap();
+    assert!(summary.failed[0].error.contains("usage limits"));
+}
+
+/// What happens to the meeting's folder while the provider works.
+struct Meanwhile<F>(F, serde_json::Value);
+
+impl<F: Fn() + Send + Sync> wiremock::Respond for Meanwhile<F> {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        (self.0)();
+        ResponseTemplate::new(200).set_body_json(self.1.clone())
+    }
+}
+
+#[tokio::test]
+async fn results_follow_a_folder_that_was_renamed_meanwhile() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        eprintln!("ffmpeg not found; skipping");
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let year = tmp.path().join("lib/2026");
+    let names = ["Call", "Renamed once", "Renamed twice"].map(|n| year.join(n));
+    audio_meeting(&ff, &names[0]);
+
+    let server = MockServer::start().await;
+    let rename = |from: usize, to: usize| {
+        let (from, to) = (names[from].clone(), names[to].clone());
+        move || std::fs::rename(&from, &to).unwrap()
+    };
+    Mock::given(path("/audio/transcriptions"))
+        .respond_with(Meanwhile(
+            rename(0, 1),
+            json!({"text": "We ship on Friday.", "languages": [{"code": "en"}]}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/chat/completions"))
+        .respond_with(Meanwhile(
+            rename(1, 2),
+            json!({
+                "model": "gpt-6.2-sol",
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 10},
+                "choices": [{"finish_reason": "stop", "message": {"content": json!({
+                    "title": "Release", "overview": "Friday.", "notes_markdown": "-", "action_items": []
+                }).to_string()}}]
+            }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut cfg = Config::default();
+    cfg.transcription.provider = Some("openai".into());
     cfg.summary.provider = Some("openai".into());
     cfg.summary.fallback = false;
     cfg.endpoints.insert("openai".into(), server.uri());
-    let (notes, records) = summarize_meeting(&dir, &cfg, None).await;
-    assert!(notes.unwrap_err().to_string().contains("expected shape"));
+
+    let record = transcribe_meeting(&names[0], &cfg, &ff).await.unwrap();
+    assert!(record.audio_ms.unwrap() > 0);
+    assert!(!names[0].exists(), "the old folder doesn't come back");
+    let m = Meeting::load(&names[1]).unwrap();
+    assert_eq!(m.stages.transcribe.status, StageStatus::Done);
+    assert!(names[1].join("transcript.json").is_file());
+
+    let (notes, records) = summarize_meeting(&names[1], &cfg, None).await;
+    notes.unwrap();
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].input_tokens, Some(1000));
-    assert_eq!(Meeting::load(&dir).unwrap().usage.len(), 1);
+    assert!(!names[1].exists());
+    assert!(names[2].join("summary.md").is_file());
+    assert_eq!(Meeting::load(&names[2]).unwrap().usage.len(), 2);
+}
+
+#[tokio::test]
+async fn work_on_a_meeting_deleted_meanwhile_is_still_counted() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        eprintln!("ffmpeg not found; skipping");
+        return;
+    };
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("lib/2026/Call");
+    audio_meeting(&ff, &dir);
+    let server = MockServer::start().await;
+    let deleted = dir.clone();
+    Mock::given(path("/audio/transcriptions"))
+        .respond_with(Meanwhile(
+            move || std::fs::remove_dir_all(&deleted).unwrap(),
+            json!({"text": "We ship on Friday."}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut cfg = Config::default();
+    cfg.transcription.provider = Some("openai".into());
+    cfg.transcription.fallback = false;
+    cfg.endpoints.insert("openai".into(), server.uri());
+    let Err(PipelineError::Gone(record)) = transcribe_meeting(&dir, &cfg, &ff).await else {
+        panic!("the meeting is gone");
+    };
+    assert!(record.cost_usd.unwrap() > 0.0);
+    assert!(!dir.exists());
 }

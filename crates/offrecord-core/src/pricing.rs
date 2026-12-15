@@ -1,6 +1,10 @@
 //! List prices used to estimate what each request cost. Providers bill from
 //! their own records; these numbers only power Offrecord's estimates.
 
+use jiff::civil::Date;
+
+use crate::time::{TimeZone, Timestamp};
+
 /// When the prices below were last checked.
 pub const PRICES_AS_OF: &str = "2026-12";
 
@@ -33,8 +37,25 @@ const fn cached(input: f64, output: f64, read: f64, write: f64) -> LlmPrice {
     }
 }
 
-/// Price for a notes model, if known. Local servers are free.
+const fn cached_reads(input: f64, output: f64, read: f64) -> LlmPrice {
+    LlmPrice {
+        input,
+        output,
+        cache_read: Some(read),
+        cache_write: None,
+    }
+}
+
+/// Price for a notes model now, if known. Local servers are free.
 pub fn llm_price(provider: &str, model: &str) -> Option<LlmPrice> {
+    llm_price_on(
+        provider,
+        model,
+        Timestamp::now().to_zoned_datetime(TimeZone::UTC).date(),
+    )
+}
+
+fn llm_price_on(provider: &str, model: &str, day: Date) -> Option<LlmPrice> {
     if matches!(provider, "ollama" | "lmstudio") {
         return Some(price(0.0, 0.0));
     }
@@ -53,6 +74,12 @@ pub fn llm_price(provider: &str, model: &str) -> Option<LlmPrice> {
         ("openai", "gpt-6.1-terra") => price(1.0, 5.0),
         ("openai", "gpt-6-luna") => price(0.10, 0.50),
         ("xai", "grok-4.7") => price(2.0, 6.0),
+        // Half price until the end of 2026.
+        ("gemini", "gemini-3.8-flash" | "gemini-3.6-flash") if day.year() < 2027 => {
+            cached_reads(0.75, 3.75, 0.075)
+        }
+        ("gemini", "gemini-3.8-flash" | "gemini-3.6-flash") => cached_reads(1.50, 7.50, 0.15),
+        ("gemini", "gemini-3.5-flash-lite") => cached_reads(0.30, 2.50, 0.03),
         _ => return None,
     };
     Some(p)
@@ -136,11 +163,28 @@ mod tests {
         assert!((c - (4.0 + 2.0 + 0.2)).abs() < 1e-9, "{c}");
         assert_eq!(llm_cost("ollama", "llama3.3", &u), Some(0.0));
         assert_eq!(llm_cost("gemini", "unknown-model", &u), None);
+        let on = |y, m, d| {
+            let day = jiff::civil::date(y, m, d);
+            llm_price_on("gemini", "gemini-3.8-flash", day)
+                .unwrap()
+                .output
+        };
+        assert_eq!((on(2026, 12, 31), on(2027, 1, 1)), (3.75, 7.50));
         let reported = TokenUsage {
             reported_cost_usd: Some(0.0123),
             ..u
         };
         assert_eq!(llm_cost("openrouter", "anything", &reported), Some(0.0123));
+    }
+
+    #[test]
+    fn every_model_to_choose_for_notes_has_a_price() {
+        for p in crate::providers::PROVIDERS {
+            // OpenRouter reports what each request cost.
+            for model in p.llm_models.iter().filter(|_| p.id != "openrouter") {
+                assert!(llm_price(p.id, model).is_some(), "{} {model}", p.id);
+            }
+        }
     }
 
     #[test]

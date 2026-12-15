@@ -186,12 +186,13 @@ impl Host {
             Err(e) => {
                 if let Some(saved) = AlreadySaved::from_io(&e) {
                     tracing::info!(session_id, "session already saved: {saved}");
-                    return error(
-                        ErrorCode::AlreadySaved,
-                        saved.to_string(),
-                        None,
-                        !saved.completed,
-                    );
+                    let code = match saved {
+                        // The extension takes `already_saved` for saved.
+                        AlreadySaved::Empty => ErrorCode::NoSession,
+                        _ => ErrorCode::AlreadySaved,
+                    };
+                    let fatal = saved != AlreadySaved::Completed;
+                    return error(code, saved.to_string(), None, fatal);
                 }
                 tracing::warn!(session_id, "cannot open session: {e}");
                 let fatal = e.kind() == std::io::ErrorKind::InvalidInput;
@@ -405,16 +406,20 @@ mod tests {
     fn a_reconnect_after_the_app_saved_the_session() {
         let tmp = tempfile::tempdir().unwrap();
         let hello = format!(r#"{{"type":"hello","protocol":1,"session_id":"{ID}"}}"#);
-        for (completed, fatal) in [(true, false), (false, true)] {
-            offrecord_core::staging::mark_finalized(tmp.path(), ID, completed).unwrap();
+        for (ended, expected, fatal) in [
+            (AlreadySaved::Completed, ErrorCode::AlreadySaved, false),
+            (AlreadySaved::Interrupted, ErrorCode::AlreadySaved, true),
+            (AlreadySaved::Empty, ErrorCode::NoSession, true),
+        ] {
+            offrecord_core::staging::mark_finalized(tmp.path(), ID, ended).unwrap();
             let mut h = Host::new(tmp.path().to_path_buf(), None);
             assert!(matches!(
                 send(&mut h, &hello),
                 HostMessage::Error {
-                    code: ErrorCode::AlreadySaved,
+                    code,
                     fatal: f,
                     ..
-                } if f == fatal
+                } if f == fatal && code == expected
             ));
             assert!(!tmp.path().join(ID).exists());
         }

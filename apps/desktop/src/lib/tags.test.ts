@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { hasTag, MAX_TAG_LENGTH, normalizeTag, sameTag, tagCounts, uniqueTags } from "./tags";
+import {
+  hasTag,
+  MAX_TAG_LENGTH,
+  normalizeTag,
+  pickerRows,
+  sameTag,
+  tagCounts,
+  uniqueTags,
+} from "./tags";
 
 describe("normalizeTag", () => {
   it("cleans up a tag as the backend does", () => {
@@ -55,5 +63,36 @@ describe("tag identity", () => {
 
   it("cleans up a meeting's own list", () => {
     expect(uniqueTags(["продажи ", "Продажи", "", "Acme", "Acme"])).toEqual(["продажи", "Acme"]);
+  });
+});
+
+describe("the list under the tag field", () => {
+  const library = ["Hiring", "Presales", "Sales call"].map((name) => ({
+    name,
+    count: 1,
+    spellings: 1,
+  }));
+  const first = (query: string, current: string[] = [], tags = library) => {
+    const row = pickerRows(tags, current, query)[0];
+    return row && [row.kind, row.name];
+  };
+
+  it("offers first what Enter should take", () => {
+    // A new tag that others contain, one of them on the meeting.
+    expect(first("Sales", ["Sales call"])).toEqual(["new", "Sales"]);
+    expect(first("Sales")).toEqual(["tag", "Sales call"]);
+    expect(first("sales", [], [...library, { name: "Sales", count: 2, spellings: 1 }])).toEqual([
+      "tag",
+      "Sales",
+    ]);
+    // The tag itself, to take it off.
+    expect(first("hiring", ["Hiring"])).toEqual(["tag", "Hiring"]);
+    expect(first("ales")).toEqual(["new", "ales"]);
+  });
+
+  it("shows every match once", () => {
+    const rows = pickerRows(library, ["Sales call"], "sales");
+    expect(rows.map((r) => r.name)).toEqual(["sales", "Presales", "Sales call"]);
+    expect(pickerRows(library, [], " ").map((r) => r.name)).toEqual(library.map((t) => t.name));
   });
 });

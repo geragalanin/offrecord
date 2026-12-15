@@ -577,24 +577,13 @@ impl OffrecordServer {
         let tag = p.tag.filter(|t| !t.trim().is_empty());
 
         // Matching meeting ids when a query is given.
-        let matching: Option<Vec<String>> =
-            match p.query.as_deref().filter(|q| !q.trim().is_empty()) {
-                Some(q) => {
-                    let conn = self.open_index()?;
-                    let mut ids: Vec<String> = Vec::new();
-                    let scope = index::Scope {
-                        tag: tag.as_deref(),
-                        ..Default::default()
-                    };
-                    for hit in index::search_in(&conn, q, scope, 500).map_err(|e| e.to_string())? {
-                        if !ids.contains(&hit.meeting_id) {
-                            ids.push(hit.meeting_id);
-                        }
-                    }
-                    Some(ids)
-                }
-                None => None,
-            };
+        let matching = match p.query.as_deref().filter(|q| !q.trim().is_empty()) {
+            Some(q) => {
+                let conn = self.open_index()?;
+                Some(index::matching_meetings(&conn, q).map_err(|e| e.to_string())?)
+            }
+            None => None,
+        };
 
         let mut out = Vec::new();
         if let Ok(conn) = self.open_index() {
@@ -799,6 +788,7 @@ impl OffrecordServer {
         let scope = index::Scope {
             meeting_id,
             tag: p.tag.as_deref().filter(|t| !t.trim().is_empty()),
+            source: None,
         };
         let mut found =
             index::search_in(&conn, &p.query, scope, limit + 1).map_err(|e| e.to_string())?;
@@ -824,6 +814,7 @@ impl OffrecordServer {
                 }
                 _ => Vec::new(),
             };
+            let snippet = h.plain_snippet();
             let hit = SearchHit {
                 meeting_id: h.meeting_id,
                 meeting_title: h.title,
@@ -832,7 +823,7 @@ impl OffrecordServer {
                     .unwrap_or_default(),
                 at: h.start_ms.map(|ms| format_timestamp(ms.max(0) as u64)),
                 speaker: h.speaker,
-                snippet: h.snippet,
+                snippet,
                 lines,
             };
             bytes += serde_json::to_string(&hit).map_or(0, |s| s.len());

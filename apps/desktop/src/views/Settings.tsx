@@ -43,6 +43,7 @@ import {
 } from "../lib/api";
 import { keys, useNamingBacklog } from "../lib/data";
 import { either, formatAgo, formatDateTime, LANGUAGES } from "../lib/format";
+import { isEnter } from "../lib/keys";
 import type { Router, SettingsSection } from "../lib/route";
 import { RELEASES_URL, type UpdateStatus, updatesApi, useUpdateStatus } from "../lib/updates";
 import { CallsSettings } from "./CallsSettings";
@@ -372,6 +373,13 @@ function KeyDialog({ provider, onClose }: { provider: ProviderView | null; onClo
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The dialog stays in the page between providers: a key typed for one must
+  // not be offered to the next.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: on every change of the provider
+  useEffect(() => {
+    setKey("");
+    setError(null);
+  }, [provider?.id]);
   const saveKey = async () => {
     if (!provider) return;
     setBusy(true);
@@ -417,7 +425,7 @@ function KeyDialog({ provider, onClose }: { provider: ProviderView | null; onClo
         type="password"
         value={key}
         onChange={(e) => setKey(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && key.trim() && void saveKey()}
+        onKeyDown={(e) => isEnter(e) && key.trim() && void saveKey()}
         placeholder="Paste your key"
       />
       {provider?.key_url ? (
@@ -513,7 +521,8 @@ function ModelPicker({
     <div className="flex items-center gap-2">
       <Select
         ariaLabel="Model"
-        value={showCustom ? CUSTOM : (value ?? "")}
+        // The default may also have been chosen by name, when it was not the default.
+        value={showCustom ? CUSTOM : value === models[0] ? "" : (value ?? "")}
         onChange={(v) => {
           if (v === CUSTOM) setShowCustom(true);
           else {
@@ -532,7 +541,7 @@ function ModelPicker({
           placeholder="model id"
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => onChange(draft.trim() || null)}
-          onKeyDown={(e) => e.key === "Enter" && onChange(draft.trim() || null)}
+          onKeyDown={(e) => isEnter(e) && onChange(draft.trim() || null)}
           className="w-60"
         />
       ) : null}
@@ -723,7 +732,8 @@ function Templates({ info }: { info: AppInfo }) {
     setError(null);
     try {
       await api.saveTemplate({
-        id: editing.id || editing.name || "",
+        // Without one the backend makes one up that no template has.
+        id: editing.id ?? "",
         name: editing.name ?? "",
         description: editing.description ?? "",
         prompt: editing.prompt ?? "",

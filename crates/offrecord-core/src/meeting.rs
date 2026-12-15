@@ -34,6 +34,8 @@ const LOCK_STUCK_FOR: Duration = Duration::from_secs(60);
 /// it until it runs its program, so a lock freed a moment ago can still look
 /// held for a few milliseconds.
 const LOCK_GRACE: Duration = Duration::from_millis(200);
+/// What a job says whose meeting is nowhere any more.
+const GONE: &str = "the meeting's folder was moved or deleted";
 /// Current schema version of `meeting.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -78,21 +80,51 @@ pub struct Stage {
         with = "crate::time::rfc3339::option"
     )]
     pub updated_at: Option<Timestamp>,
+    /// How many launches went on with it because the one before ended in the
+    /// middle of it, and not because the user quit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub resumes: u8,
 }
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+/// How many launches in a row go on with the same stage. One that makes the app
+/// crash would otherwise do it again at each launch, and pay for its requests
+/// each time.
+const MAX_RESUMES: u8 = 2;
 
 impl Stage {
     pub fn done() -> Self {
-        Self {
-            status: StageStatus::Done,
-            error: None,
-            updated_at: Some(Timestamp::now()),
-        }
+        let mut stage = Self::default();
+        stage.set(StageStatus::Done, None);
+        stage
     }
 
     pub fn set(&mut self, status: StageStatus, error: Option<String>) {
         self.status = status;
         self.error = error;
         self.updated_at = Some(Timestamp::now());
+        if status != StageStatus::Running {
+            self.resumes = 0;
+        }
+    }
+
+    /// Whether a launch may go on with this stage after the app ended without
+    /// quitting. One that was running each time fails instead; one that only
+    /// waited for its turn has nothing to do with it.
+    pub fn resume(&mut self) -> bool {
+        if self.status != StageStatus::Running {
+            return true;
+        }
+        if self.resumes >= MAX_RESUMES {
+            let error = "Offrecord closed while it worked on this, several times in a row.";
+            self.set(StageStatus::Failed, Some(error.into()));
+            return false;
+        }
+        self.resumes += 1;
+        true
     }
 }
 
@@ -545,7 +577,9 @@ impl Meeting {
 
     /// [`Meeting::update`] for the end of a job: when `meeting.json` can't be
     /// read (a sync tool is replacing it), the change is applied to
-    /// `last_known`, so the result of paid work is still saved.
+    /// `last_known`, so the result of paid work is still saved. Not when the
+    /// whole folder is gone: somebody renamed or deleted it, and it would come
+    /// back with nothing else in it.
     pub fn update_or<T>(
         dir: &Path,
         last_known: Self,
@@ -554,11 +588,56 @@ impl Meeting {
         Self::update_from(dir, Some(last_known), change)
     }
 
+    /// Fails when the folder of a meeting that was changed before is gone:
+    /// renamed or deleted while a job worked on it. Jobs ask before they save
+    /// files. The folder itself doesn't tell, it comes back with the first file
+    /// written into it; the lock file stays in a meeting's folder for good.
+    pub fn check_there(dir: &Path) -> io::Result<()> {
+        if dir.join(LOCK_FILE).exists() || dir.join(MEETING_FILE).exists() {
+            return Ok(());
+        }
+        Err(io::Error::new(io::ErrorKind::NotFound, GONE))
+    }
+
+    /// Where the meeting's folder is now: `dir`, or its new place in the
+    /// library after it was renamed there (found by `id`), so that a job that
+    /// took minutes, and money, saves its result all the same.
+    pub fn whereabouts(dir: &Path, id: &str) -> io::Result<PathBuf> {
+        match Self::load(dir) {
+            Ok(m) if m.id == id => return Ok(dir.to_path_buf()),
+            // Another meeting has taken the old name.
+            Ok(_) => {}
+            // Only being replaced by a sync tool.
+            Err(_) if Self::check_there(dir).is_ok() => return Ok(dir.to_path_buf()),
+            Err(_) => {}
+        }
+        let gone = || io::Error::new(io::ErrorKind::NotFound, GONE);
+        dir.parent()
+            .and_then(Path::parent)
+            .map(crate::index::scan_library)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|d| Self::load(d).is_ok_and(|m| m.id == id))
+            .ok_or_else(gone)
+    }
+
+    /// Removes what a job left in `dir` when the meeting isn't there any more.
+    pub fn clear_old_place(dir: &Path) {
+        if Self::check_there(dir).is_err() {
+            // Only when it is empty: anything else is not the job's.
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+
     fn update_from<T>(
         dir: &Path,
         last_known: Option<Self>,
         change: impl FnOnce(&mut Self) -> T,
     ) -> io::Result<(Self, T)> {
+        if last_known.is_some() {
+            // Before the lock below, which would leave its file there.
+            Self::check_there(dir)?;
+        }
         // Threads queue here first: this works on drives without file locks,
         // and only another process can make the file lock below wait.
         let turn = turn(dir);
@@ -656,6 +735,29 @@ mod tests {
         let raw = std::fs::read_to_string(dir.path().join(MEETING_FILE)).unwrap();
         assert!(raw.contains("\"source\": \"recorded\""));
         assert!(!raw.contains("\"import\""), "empty optionals are omitted");
+    }
+
+    #[test]
+    fn a_stage_that_ends_the_app_is_not_resumed_forever() {
+        let mut stage = Stage::default();
+        for _ in 0..5 {
+            assert!(stage.resume(), "waiting is not its fault");
+        }
+        for _ in 0..MAX_RESUMES {
+            // The job marks it when it starts, and the pipeline again.
+            stage.set(StageStatus::Running, None);
+            stage.set(StageStatus::Running, None);
+            assert!(stage.resume());
+        }
+        assert!(!stage.resume());
+        assert_eq!(stage.status, StageStatus::Failed);
+        // Asked for by hand, it starts over.
+        stage.set(StageStatus::Running, None);
+        assert!(stage.resume());
+        stage.set(StageStatus::Done, None);
+        assert_eq!(stage.resumes, 0);
+        let json = serde_json::to_string(&stage).unwrap();
+        assert!(!json.contains("resumes"));
     }
 
     /// A `meeting.json` with every time in it, as chrono wrote them before
@@ -800,6 +902,51 @@ mod tests {
         assert_eq!(m.speakers.len(), ROUNDS);
         assert_eq!(m.duration_ms, Some(ROUNDS as u64));
         assert_eq!(m.stages.transcribe.error.as_deref(), Some("9"));
+    }
+
+    #[test]
+    fn a_folder_renamed_during_a_job_does_not_come_back() {
+        let (tmp, _) = saved_meeting();
+        let dir = tmp.path().join("2026/Call");
+        std::fs::create_dir_all(&dir).unwrap();
+        Meeting::new("Call", Source::Recorded, Timestamp::now())
+            .save(&dir)
+            .unwrap();
+        let (known, ()) = Meeting::update(&dir, |_| ()).unwrap();
+
+        // Unreadable for a moment: the result is saved.
+        std::fs::write(dir.join(MEETING_FILE), "{").unwrap();
+        Meeting::update_or(&dir, known.clone(), |m| m.title = "Done".into()).unwrap();
+        assert_eq!(Meeting::load(&dir).unwrap().title, "Done");
+
+        let renamed = tmp.path().join("2026/Renamed");
+        std::fs::rename(&dir, &renamed).unwrap();
+        assert!(Meeting::update_or(&dir, known.clone(), |m| m.title = "Ghost".into()).is_err());
+        assert!(!dir.exists());
+        // Nor when a temp file of the job made the folder again.
+        std::fs::create_dir_all(dir.join(".work")).unwrap();
+        for _ in 0..2 {
+            let ghost = Meeting::update_or(&dir, known.clone(), |m| m.title = "Ghost".into());
+            assert!(ghost.is_err());
+        }
+        assert!(!dir.join(MEETING_FILE).exists());
+        assert_eq!(Meeting::load(&renamed).unwrap().title, "Done");
+
+        // The job finds it by its id, and puts its things away.
+        let now = Meeting::whereabouts(&dir, &known.id).unwrap();
+        assert_eq!(now, renamed);
+        std::fs::remove_dir(dir.join(".work")).unwrap();
+        Meeting::clear_old_place(&dir);
+        Meeting::clear_old_place(&renamed);
+        assert!(!dir.exists() && renamed.exists());
+        // Another meeting that took the old name is left alone.
+        let other = Meeting::new("Call", Source::Recorded, Timestamp::now());
+        other.save(&dir).unwrap();
+        assert_eq!(Meeting::whereabouts(&dir, &known.id).unwrap(), renamed);
+        assert_eq!(Meeting::whereabouts(&dir, &other.id).unwrap(), dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&renamed).unwrap();
+        assert!(Meeting::whereabouts(&dir, &known.id).is_err());
     }
 
     #[test]

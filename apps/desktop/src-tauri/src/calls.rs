@@ -600,7 +600,7 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool, tak
                 "call recording started"
             );
             if record_mic && rec.mic().is_none() {
-                mic_note = Some("Your mic isn't recorded: no microphone found.".into());
+                mic_note = Some("Your mic isn't recorded: none works right now.".into());
             }
             // Missing something Settings asks for: say so for a moment.
             let no_mic = config.calls.record_mic && rec.mic().is_none();
@@ -611,7 +611,10 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool, tak
                     Some(PermissionKind::Microphone),
                 ))
             } else if no_mic {
-                Some(("No microphone was found.".to_string(), None))
+                Some((
+                    "No microphone works right now. Offrecord keeps trying.".to_string(),
+                    None,
+                ))
             } else if no_video && video_permission {
                 Some((
                     "Allow Screen Recording, then restart Offrecord after the call.".to_string(),
@@ -704,8 +707,9 @@ fn begin_recording(
 /// Stops the current recording (call ended, Stop pressed, or an error).
 fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
     let calls = app.state::<Calls>();
-    let (rec, call_app) = {
+    let (rec, call_app, others) = {
         let mut inner = calls.lock();
+        let others = other_recording(&inner);
         let Some(rec) = inner.recording.take() else {
             return;
         };
@@ -718,19 +722,26 @@ fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
         let view = app_view(&mut inner, call_app);
         let config = app.state::<AppState>().config();
         let needs_key = config.auto_transcribe && transcription(&mut inner, &config).is_none();
-        inner.ui = if show_saved {
-            CallUi::Saved {
-                app: view,
-                needs_key,
-            }
-        } else {
-            CallUi::Hidden
-        };
-        inner.hide_at = show_saved.then(|| Instant::now() + SAVED_FOR);
-        present(app, &mut inner);
-        (rec, call_app)
+        // The next call may have begun already, and asks whether to record it:
+        // it asks only once.
+        if !matches!(inner.ui, CallUi::Prompt { .. } | CallUi::Offer { .. }) {
+            inner.ui = if show_saved {
+                CallUi::Saved {
+                    app: view,
+                    needs_key,
+                }
+            } else {
+                CallUi::Hidden
+            };
+            inner.hide_at = show_saved.then(|| Instant::now() + SAVED_FOR);
+            present(app, &mut inner);
+        }
+        (rec, call_app, others)
     };
-    crate::tray::set_recording(app, None);
+    // Chrome may be recording a tab at the same time.
+    if !others {
+        crate::tray::set_recording(app, None);
+    }
     match rec.stop(reason) {
         Ok(dir) => {
             tracing::info!(app = call_app.id, dir = %dir.display(), reason, "call recording stopped")

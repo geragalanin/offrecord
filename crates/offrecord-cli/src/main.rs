@@ -426,8 +426,8 @@ async fn main() -> Result<()> {
                 println!(
                     "{} [{at}] {}: {}",
                     hit.title,
-                    hit.speaker.unwrap_or_default(),
-                    hit.snippet
+                    hit.speaker.as_deref().unwrap_or_default(),
+                    hit.plain_snippet()
                 );
             }
         }

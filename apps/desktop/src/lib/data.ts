@@ -2,6 +2,7 @@ import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { api, type ImportProgress } from "./api";
+import type { LibraryFilter } from "./route";
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false, retry: false } },
@@ -14,7 +15,7 @@ export const keys = {
   otherAgents: ["agents", "other"] as const,
   meetings: (source?: string) => ["meetings", source ?? "all"] as const,
   meeting: (id: string) => ["meeting", id] as const,
-  search: (q: string, tag?: string) => ["search", q, tag ?? null] as const,
+  search: (q: string, filter: LibraryFilter) => ["search", q, filter] as const,
   namingBacklog: ["naming-backlog"] as const,
   reviewFrames: (id: string, at: string) => ["review-frames", id, at] as const,
 };
@@ -46,12 +47,12 @@ export function useReviewFrames(id: string, at: string | undefined, enabled: boo
   });
 }
 
-/** Search results, only in meetings with `tag` when given. */
-export function useSearch(query: string, tag?: string) {
+/** Search results, only in what the library shows. */
+export function useSearch(query: string, filter: LibraryFilter) {
   const q = query.trim();
   return useQuery({
-    queryKey: keys.search(q, tag),
-    queryFn: () => api.search(q, tag),
+    queryKey: keys.search(q, filter),
+    queryFn: () => api.search(q, filter),
     enabled: q.length > 0,
     placeholderData: (prev) => prev,
   });

@@ -55,15 +55,15 @@ impl SttError {
     /// Whether the same request may work in a moment. A spent quota comes
     /// with the status of a rate limit but does not pass by itself. Running
     /// out of time is no reason to ask again for a long recording, which has
-    /// to be shorter then (`is_too_long`); a line of speech is short already.
-    fn is_transient(&self, line: bool) -> bool {
+    /// to be shorter then (`is_too_long`), unless it `is_short` already.
+    fn is_transient(&self, line: bool, is_short: bool) -> bool {
         match self {
             Self::Api {
                 status, message, ..
             } => {
                 (matches!(*status, 408 | 429) || *status >= 500)
                     && !message.to_lowercase().contains("quota")
-                    && (line || !self.is_too_long())
+                    && (is_short || !self.is_too_long())
             }
             // No connection, or one that broke off in the middle.
             Self::Http(e) => !e.is_builder() && (line || e.is_connect() || !e.is_timeout()),
@@ -205,8 +205,10 @@ impl Transcriber {
         audio: &Path,
         req: &SttRequest,
         stop: &AtomicBool,
+        can_halve: bool,
     ) -> Result<SttResult, SttError> {
-        self.send_patiently(audio, req, stop, false).await
+        self.send_patiently(audio, req, stop, false, !can_halve)
+            .await
     }
 
     /// Sends one line of speech (see [`crate::speech`]). An hour's call is
@@ -218,7 +220,7 @@ impl Transcriber {
         req: &SttRequest,
         stop: &AtomicBool,
     ) -> Result<SttResult, SttError> {
-        self.send_patiently(audio, req, stop, true).await
+        self.send_patiently(audio, req, stop, true, true).await
     }
 
     /// The one place where a request is repeated.
@@ -228,6 +230,7 @@ impl Transcriber {
         req: &SttRequest,
         stop: &AtomicBool,
         line: bool,
+        is_short: bool,
     ) -> Result<SttResult, SttError> {
         let most = if line { LINE_RETRIES } else { MAX_RETRIES };
         let mut retries = 0;
@@ -240,7 +243,7 @@ impl Transcriber {
                 self.send(audio, req).await
             };
             match answer {
-                Err(e) if e.is_transient(line) && retries < most => {
+                Err(e) if e.is_transient(line, is_short) && retries < most => {
                     retries += 1;
                     tracing::warn!("transcription failed, trying again: {e}");
                     let wait = match &e {
@@ -398,7 +401,7 @@ mod tests {
     fn only_a_busy_provider_is_asked_again() {
         for status in [429, 500, 502, 503, 520, 529] {
             for line in [true, false] {
-                assert!(api(status, "busy").is_transient(line), "{status}");
+                assert!(api(status, "busy").is_transient(line, line), "{status}");
             }
         }
         // A bad request stays bad, and a spent quota stays spent.
@@ -410,18 +413,26 @@ mod tests {
             api(413, "no"),
             api(429, quota),
         ] {
-            assert!(!e.is_transient(true) && !e.is_transient(false), "{e}");
+            assert!(
+                !e.is_transient(true, true) && !e.is_transient(false, false),
+                "{e}"
+            );
         }
-        // Audio that took too long has to be shorter, unless it is a line.
+        // Audio that took too long has to be shorter, unless it is a line or
+        // another part that can't be halved.
         for e in [
             api(408, "no"),
             api(504, "no"),
             api(524, "no"),
             api(502, "Upstream request timed out"),
         ] {
-            assert!(e.is_transient(true) && !e.is_transient(false), "{e}");
+            assert!(
+                e.is_transient(true, true) && e.is_transient(false, true),
+                "{e}"
+            );
+            assert!(!e.is_transient(false, false), "{e}");
         }
-        assert!(SttError::TimedOut(60).is_transient(true));
+        assert!(SttError::TimedOut(60).is_transient(true, true));
     }
 
     #[test]
@@ -485,7 +496,12 @@ mod tests {
             Transcriber::new("openrouter", "elevenlabs/scribe-v2", &server.uri(), "k").unwrap();
         let started = std::time::Instant::now();
         let r = stt
-            .transcribe(&audio, &SttRequest::default(), &AtomicBool::new(false))
+            .transcribe(
+                &audio,
+                &SttRequest::default(),
+                &AtomicBool::new(false),
+                true,
+            )
             .await
             .unwrap();
         assert_eq!(r.segments[0].text, "Hi");

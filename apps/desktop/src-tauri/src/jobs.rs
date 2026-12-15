@@ -2,6 +2,7 @@
 //! video, write notes. Jobs run one at a time; every finished step notifies
 //! the UI.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,16 +12,19 @@ use offrecord_core::index;
 use offrecord_core::meeting::{Meeting, Stage, StageStatus};
 use offrecord_core::naming::{self, name_speakers};
 use offrecord_core::notes::summarize_meeting;
-use offrecord_core::pipeline::transcribe_meeting;
+use offrecord_core::pipeline::{PipelineError, transcribe_meeting};
 use offrecord_core::staging::{SessionState, StagedSession, list_sessions};
+use offrecord_core::time::{SignedDuration, Timestamp};
 use offrecord_core::usage;
 use offrecord_core::{paths, providers, secrets};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
 use crate::state::AppState;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Job {
     Finalize(PathBuf),
     Transcribe {
@@ -41,7 +45,8 @@ pub enum Job {
 }
 
 /// What naming speakers from the video does with what it finds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NamingRun {
     /// Right after transcription: the names go in at once (every name is
     /// automatic then), and the first notes follow when `notes`.
@@ -79,20 +84,68 @@ fn mark_running(
     }
 }
 
+impl Job {
+    /// The meeting it works on; a recording being saved is none yet.
+    pub fn meeting(&self) -> Option<&str> {
+        match self {
+            Self::Finalize(_) => None,
+            Self::Transcribe { id, .. }
+            | Self::NameSpeakers { id, .. }
+            | Self::Summarize { id, .. } => Some(id),
+        }
+    }
+
+    fn dir(&self) -> Option<&Path> {
+        match self {
+            Self::Finalize(_) => None,
+            Self::Transcribe { dir, .. }
+            | Self::NameSpeakers { dir, .. }
+            | Self::Summarize { dir, .. } => Some(dir),
+        }
+    }
+
+    /// The same job with the meeting's folder as it is now: it may have been
+    /// renamed while the job waited.
+    fn at(mut self, place: PathBuf) -> Self {
+        match &mut self {
+            Self::Finalize(_) => {}
+            Self::Transcribe { dir, .. }
+            | Self::NameSpeakers { dir, .. }
+            | Self::Summarize { dir, .. } => *dir = place,
+        }
+        self
+    }
+}
+
 /// Queues a job unless the meeting already has one.
 pub fn enqueue(state: &AppState, job: Job) -> bool {
-    if let Job::Transcribe { id, .. } | Job::NameSpeakers { id, .. } | Job::Summarize { id, .. } =
-        &job
-    {
-        let mut busy = state.busy.lock().expect("busy lock");
-        if !busy.insert(id.clone()) {
+    if let Some(id) = job.meeting() {
+        if !state.busy.lock().expect("busy lock").insert(id.to_string()) {
             return false;
         }
         if matches!(job, Job::NameSpeakers { .. }) {
-            state.naming_queued.lock().expect("lock").insert(id.clone());
+            let mut naming = state.naming_queued.lock().expect("lock");
+            naming.insert(id.to_string());
         }
+        state.unfinished.lock().expect("lock").add(&job);
+    }
+    if let Job::Transcribe { dir, .. } = &job {
+        // It starts over, also after it was skipped.
+        let _ = Meeting::update(dir, |m| {
+            let stage = &mut m.stages.transcribe;
+            if stage.status != StageStatus::Running {
+                stage.set(StageStatus::Pending, None);
+            }
+        });
     }
     state.jobs.send(job).is_ok()
+}
+
+/// The meeting's job is done, and it can get another.
+fn finished(state: &AppState, id: &str) {
+    state.naming_queued.lock().expect("lock").remove(id);
+    state.unfinished.lock().expect("lock").remove(id);
+    state.busy.lock().expect("lock").remove(id);
 }
 
 pub fn spawn_worker(app: AppHandle, mut rx: mpsc::UnboundedReceiver<Job>) {
@@ -103,6 +156,12 @@ pub fn spawn_worker(app: AppHandle, mut rx: mpsc::UnboundedReceiver<Job>) {
             run(&app, job).await;
         }
     });
+}
+
+/// Where the meeting's folder is now. Jobs wait, and take minutes, and
+/// somebody may have renamed it meanwhile.
+fn place(id: &str, dir: PathBuf) -> PathBuf {
+    Meeting::whereabouts(&dir, id).unwrap_or(dir)
 }
 
 async fn run(app: &AppHandle, job: Job) {
@@ -145,15 +204,28 @@ async fn run(app: &AppHandle, job: Job) {
             }
         }
         Job::Transcribe { id, dir } => {
+            let dir = place(&id, dir);
             mark_running(app, &state, &id, &dir, |m| &mut m.stages.transcribe);
             let config = state.config();
             let result = match state.ffmpeg() {
-                Ok(ff) => transcribe_meeting(&dir, &config, ff)
-                    .await
-                    .map_err(|e| e.to_string()),
-                Err(e) => Err(e),
+                Ok(ff) => match transcribe_meeting(&dir, &config, ff).await {
+                    // Paid for all the same.
+                    Err(PipelineError::Gone(record)) => {
+                        let _ = usage::append(&[*record]);
+                        Err("the meeting was deleted".into())
+                    }
+                    result => result.map_err(|e| e.to_string()),
+                },
+                Err(e) => {
+                    let _ = Meeting::update(&dir, |m| {
+                        let error = Some(e.clone());
+                        m.stages.transcribe.set(StageStatus::Failed, error);
+                    });
+                    Err(e)
+                }
             };
-            state.busy.lock().expect("lock").remove(&id);
+            let dir = place(&id, dir);
+            finished(&state, &id);
             state.reindex(&dir);
             notify(app, Some(id.clone()));
             let result = result.map(|record| {
@@ -188,6 +260,7 @@ async fn run(app: &AppHandle, job: Job) {
             }
         }
         Job::NameSpeakers { id, dir, run } => {
+            let dir = place(&id, dir);
             mark_running(app, &state, &id, &dir, |m| &mut m.stages.speakers);
             let config = state.config();
             let mode = match run {
@@ -214,8 +287,8 @@ async fn run(app: &AppHandle, job: Job) {
             if let Err(e) = result {
                 tracing::warn!(meeting = %id, "naming speakers from the video failed: {e}");
             }
-            state.naming_queued.lock().expect("lock").remove(&id);
-            state.busy.lock().expect("lock").remove(&id);
+            let dir = place(&id, dir);
+            finished(&state, &id);
             state.reindex(&dir);
             notify(app, Some(id.clone()));
             // First notes follow either way: without names from the video
@@ -235,6 +308,7 @@ async fn run(app: &AppHandle, job: Job) {
             }
         }
         Job::Summarize { id, dir, template } => {
+            let dir = place(&id, dir);
             mark_running(app, &state, &id, &dir, |m| &mut m.stages.summarize);
             let config = state.config();
             // Every paid request counts, also when no notes came out.
@@ -245,8 +319,8 @@ async fn run(app: &AppHandle, job: Job) {
             if let Err(e) = result {
                 tracing::warn!(meeting = %id, "notes failed: {e}");
             }
-            state.busy.lock().expect("lock").remove(&id);
-            state.reindex(&dir);
+            finished(&state, &id);
+            state.reindex(&place(&id, dir));
             notify(app, Some(id));
         }
     }
@@ -285,7 +359,9 @@ pub fn spawn_staging_watcher(app: AppHandle) {
                 last_seen = seen;
                 notify(&app, None);
             }
-            if state.library().is_none() {
+            // Saving a recording needs both, and neither turns up by trying
+            // again every few seconds (ffmpeg is looked for at launch).
+            if state.library().is_none() || state.ffmpeg.is_none() {
                 continue;
             }
             for s in sessions {
@@ -313,10 +389,13 @@ pub fn spawn_library_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         let mut last: Option<(PathBuf, index::LibrarySnapshot)> = None;
+        // The library is on a disk that isn't connected.
+        let mut is_away = false;
         loop {
             tick.tick().await;
             let Some(library) = app.state::<AppState>().library() else {
                 last = None;
+                is_away = app.state::<AppState>().config().library_dir.is_some();
                 continue;
             };
             let scan = library.clone();
@@ -328,18 +407,40 @@ pub fn spawn_library_watcher(app: AppHandle) {
             };
             // A new library folder was just indexed from scratch; only
             // later changes count.
-            if let Some((dir, before)) = &last
-                && *dir == library
-            {
-                let changes = index::diff_snapshots(before, &now);
-                if !changes.is_empty() {
-                    let app2 = app.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        app2.state::<AppState>().apply_library_changes(&changes)
-                    })
-                    .await;
-                    notify(&app, None);
+            let changes = match &last {
+                Some((dir, before)) if *dir == library => {
+                    let changes = index::diff_snapshots(before, &now);
+                    if changes.is_empty() {
+                        None
+                    } else {
+                        Some(changes)
+                    }
                 }
+                _ => None,
+            };
+            let is_new = last.as_ref().is_none_or(|(dir, _)| *dir != library);
+            let is_back = std::mem::take(&mut is_away);
+            if is_new || changes.is_some() {
+                let app2 = app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let state = app2.state::<AppState>();
+                    let is_changed = is_back || changes.is_some();
+                    if is_back {
+                        // Whatever happened to it meanwhile.
+                        state.rebuild_index();
+                    } else if let Some(changes) = changes {
+                        state.apply_library_changes(&changes);
+                    }
+                    // Jobs that could not be queued at launch: the library's
+                    // disk was not there, or a meeting could not be read.
+                    if !state.unfinished.lock().expect("lock").left().0.is_empty() {
+                        resume_interrupted(&state);
+                    }
+                    if is_changed {
+                        notify(&app2, None);
+                    }
+                })
+                .await;
             }
             last = Some((library, now));
         }
@@ -378,24 +479,141 @@ pub fn prune_review_frames(state: &AppState) {
     }
 }
 
-/// After a crash, stages left "running" are queued again.
+/// A stage that says it is running for longer than any job takes.
+const ABANDONED_AFTER: SignedDuration = SignedDuration::from_hours(6);
+
+/// Where the meeting of a job from the last launch is.
+#[derive(Debug)]
+enum Left {
+    There(PathBuf, Box<Meeting>),
+    /// Its folder is there, and its meeting.json can't be read just now: a
+    /// sync tool is still bringing it.
+    Unreadable,
+    /// Deleted, or in another library.
+    Gone,
+}
+
+/// Looks in the folder that the index knows, or else in the one that the job
+/// had: a meeting that couldn't be read while the library was indexed isn't in
+/// the index, also when it can be read by now.
+fn find_left(known: Option<PathBuf>, had: Option<&Path>, id: &str) -> Left {
+    let is_indexed = known.is_some();
+    let Some(dir) = known.or_else(|| had.map(Path::to_path_buf)) else {
+        return Left::Gone;
+    };
+    match Meeting::load(&dir) {
+        Ok(m) if m.id == id => Left::There(dir, Box::new(m)),
+        // The index is behind: the library just changed.
+        _ if is_indexed => Left::Unreadable,
+        Err(_) if dir.join("meeting.json").is_file() => Left::Unreadable,
+        _ => Left::Gone,
+    }
+}
+
+/// Goes on with what the last launch left: the jobs it had, waiting or
+/// running, and stages that are left "running" without one, by a version that
+/// kept no list or long ago. A recent one that isn't on the list is being
+/// worked on by somebody else: the CLI, or another computer with the same
+/// synced library.
 pub fn resume_interrupted(state: &AppState) {
     let Some(library) = state.library() else {
         return;
     };
+    let ((left, quit), is_known) = {
+        let unfinished = state.unfinished.lock().expect("lock");
+        (unfinished.left(), unfinished.is_known())
+    };
+    let forget = |id: &str| state.unfinished.lock().expect("lock").forget_left(id);
+    // A stage that was running each time the app ended without quitting may be
+    // what ended it. `None`: the meeting can't be read just now.
+    let may_go_on = |dir: &Path, stage: fn(&mut Meeting) -> &mut Stage| {
+        let (_, go_on) = Meeting::update(dir, |m| stage(m).resume()).ok()?;
+        if !go_on {
+            state.reindex(dir);
+        }
+        Some(go_on)
+    };
+    let mut had_job = BTreeSet::new();
+    for job in left {
+        let Some(id) = job.meeting().map(String::from) else {
+            continue;
+        };
+        had_job.insert(id.clone());
+        // Something else works on it since the launch ("Keep audio only").
+        // Trying now would count as another crash.
+        if state.busy.lock().expect("lock").contains(&id) {
+            continue;
+        }
+        let row = index::get_meeting(&state.index.lock().expect("index lock"), &id);
+        let known = match row {
+            Ok(row) => row.map(|row| PathBuf::from(row.dir)),
+            Err(e) => {
+                tracing::warn!(meeting = %id, "a waiting job stays: {e}");
+                continue;
+            }
+        };
+        let is_indexed = known.is_some();
+        // Not in a library that the user has left since.
+        let had = job.dir().filter(|dir| dir.starts_with(&library));
+        let (dir, meeting) = match find_left(known, had, &id) {
+            Left::There(dir, meeting) => (dir, meeting),
+            // Tried again when the library changes (`spawn_library_watcher`).
+            Left::Unreadable => {
+                tracing::warn!(meeting = %id, "a waiting job stays: meeting.json can't be read");
+                continue;
+            }
+            Left::Gone => {
+                forget(&id);
+                continue;
+            }
+        };
+        if !is_indexed {
+            state.reindex(&dir);
+        }
+        // Waiting for a transcription resets the stage. If it says otherwise,
+        // the app ended between the result and the list, or the user skipped it.
+        let is_over = matches!(job, Job::Transcribe { .. })
+            && matches!(
+                meeting.stages.transcribe.status,
+                StageStatus::Done | StageStatus::Skipped
+            );
+        let stage: fn(&mut Meeting) -> &mut Stage = match &job {
+            Job::Transcribe { .. } => |m| &mut m.stages.transcribe,
+            Job::NameSpeakers { .. } => |m| &mut m.stages.speakers,
+            _ => |m| &mut m.stages.summarize,
+        };
+        let go_on = match (is_over, quit) {
+            (true, _) => Some(false),
+            (false, true) => Some(true),
+            (false, false) => may_go_on(&dir, stage),
+        };
+        match go_on {
+            Some(true) => {
+                enqueue(state, job.at(dir));
+            }
+            Some(false) => forget(&id),
+            None => {}
+        }
+    }
     for dir in index::scan_library(&library) {
         let Ok(m) = Meeting::load(&dir) else {
             continue;
         };
-        if m.stages.transcribe.status == StageStatus::Running {
-            enqueue(
-                state,
-                Job::Transcribe {
-                    id: m.id.clone(),
-                    dir,
-                },
-            );
-        } else if m.stages.speakers.status == StageStatus::Running {
+        // Busy: already queued since the launch.
+        if had_job.contains(&m.id) || state.busy.lock().expect("lock").contains(&m.id) {
+            continue;
+        }
+        let id = m.id.clone();
+        let running = |s: &Stage| {
+            let since = s.updated_at.map(|at| Timestamp::now() - at);
+            s.status == StageStatus::Running
+                && (!is_known || since.is_none_or(|age| age > ABANDONED_AFTER))
+        };
+        if running(&m.stages.transcribe) {
+            if may_go_on(&dir, |m| &mut m.stages.transcribe) == Some(true) {
+                enqueue(state, Job::Transcribe { id, dir });
+            }
+        } else if running(&m.stages.speakers) {
             // Whether it was a fresh transcript or the user asked is not
             // recorded: a review is the safe guess (nothing changes without
             // the user), and a fresh one still gets its first notes.
@@ -405,24 +623,22 @@ pub fn resume_interrupted(state: &AppState) {
                     && config.auto_summarize
                     && within_budget(&config),
             };
-            enqueue(
-                state,
-                Job::NameSpeakers {
-                    id: m.id.clone(),
-                    dir,
-                    run,
-                },
-            );
-        } else if m.stages.summarize.status == StageStatus::Running {
-            enqueue(
-                state,
-                Job::Summarize {
-                    id: m.id.clone(),
-                    dir,
-                    template: None,
-                },
-            );
+            if may_go_on(&dir, |m| &mut m.stages.speakers) == Some(true) {
+                enqueue(state, Job::NameSpeakers { id, dir, run });
+            }
+        } else if running(&m.stages.summarize)
+            && may_go_on(&dir, |m| &mut m.stages.summarize) == Some(true)
+        {
+            let template = None;
+            enqueue(state, Job::Summarize { id, dir, template });
         }
+    }
+}
+
+/// The app quits as it should: what is running is not to blame.
+pub fn shutdown(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.unfinished.lock().expect("lock").quit();
     }
 }
 
@@ -457,4 +673,45 @@ pub fn within_budget(config: &Config) -> bool {
         );
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use offrecord_core::meeting::Source;
+
+    #[test]
+    fn a_job_of_the_last_launch_waits_for_its_meeting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("call");
+        let meeting = Meeting::new("Call", Source::Recorded, Timestamp::now());
+        let id = meeting.id.clone();
+        let find = |known: Option<&Path>, had: &Path| {
+            find_left(known.map(Path::to_path_buf), Some(had), &id)
+        };
+
+        // Deleted, or never in this library.
+        assert!(matches!(find(None, &dir), Left::Gone));
+        // A sync tool is still writing it.
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("meeting.json");
+        std::fs::write(&file, "{\"id\": \"").unwrap();
+        assert!(matches!(find(None, &dir), Left::Unreadable));
+        assert!(matches!(find(Some(&dir), &dir), Left::Unreadable));
+        // Complete since the library was indexed: it goes on, although the
+        // index doesn't know the meeting.
+        meeting.save(&dir).unwrap();
+        assert!(matches!(find(None, &dir), Left::There(at, _) if at == dir));
+
+        // Renamed since the job was queued, and another took the old name.
+        let renamed = tmp.path().join("renamed");
+        std::fs::rename(&dir, &renamed).unwrap();
+        Meeting::new("Other", Source::Recorded, Timestamp::now())
+            .save(&dir)
+            .unwrap();
+        assert!(matches!(find(Some(&renamed), &dir), Left::There(at, _) if at == renamed));
+        assert!(matches!(find(None, &dir), Left::Gone));
+        // The index is behind the library: asked again once it has caught up.
+        assert!(matches!(find(Some(&dir), &dir), Left::Unreadable));
+    }
 }

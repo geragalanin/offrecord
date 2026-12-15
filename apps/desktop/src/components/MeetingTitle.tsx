@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorText } from "../lib/api";
 import { oneLine } from "../lib/format";
+import { isComposing } from "../lib/keys";
 import { clsx } from "./ui";
 
 /** Both states set the text alike, so it wraps at the same words. */
@@ -79,9 +80,8 @@ export function MeetingTitle({
   useEffect(() => () => finishRef.current(true, "leave"), []);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Safari sends the Enter that ends a composition (Japanese, Chinese)
-    // after it ends, with keyCode 229: that Enter picks the text, not the title.
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    // An Enter that ends a composition picks the text, not the title.
+    if (isComposing(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       finish(true, "key");

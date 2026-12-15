@@ -61,6 +61,14 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
+/// Text with every accented letter as one character. File names on a Mac often
+/// have "й" and "ё" as two (a letter and an accent), which look the same and
+/// compare as different.
+pub fn composed(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    text.nfc().collect()
+}
+
 /// Turns arbitrary text (a meeting title) into a portable file name component.
 ///
 /// Keeps letters of any script, digits, spaces and a few punctuation marks;

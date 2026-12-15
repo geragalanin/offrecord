@@ -6,14 +6,15 @@
 //! server reads it, and re-indexes the meetings whose tags it changed through
 //! [`open_for_update`], which never migrates.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use rusqlite::Connection;
-use rusqlite::{OpenFlags, OptionalExtension, params};
+use rusqlite::{ErrorCode, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 
+use crate::fsutil::composed;
 use crate::meeting::{MEETING_FILE, Meeting, StageStatus};
 use crate::tags;
 use crate::transcript::{TRANSCRIPT_JSON, Transcript, speaker_name};
@@ -31,6 +32,19 @@ pub enum IndexError {
         "the search index has schema {found}, this build expects {expected}; open the Offrecord app to update it"
     )]
     Schema { found: i64, expected: i64 },
+}
+
+impl IndexError {
+    /// The file is not a usable database (a crash of the computer, a bad disk).
+    pub fn is_damaged(&self) -> bool {
+        matches!(
+            self,
+            Self::Sql(e) if matches!(
+                e.sqlite_error_code(),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+            )
+        )
+    }
 }
 
 pub type Result<T> = std::result::Result<T, IndexError>;
@@ -102,11 +116,63 @@ fn configure(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Opens (creating and migrating if needed) the index for writing.
+/// Opens (creating and migrating if needed) the index for writing. A damaged
+/// one starts over empty: it is a cache.
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    match open_or_create(path) {
+        Err(e) if e.is_damaged() => {
+            tracing::warn!("the search index is damaged and starts over: {e}");
+            delete(path)?;
+            open_or_create(path)
+        }
+        opened => opened,
+    }
+}
+
+/// Deletes the index with the files SQLite keeps next to it.
+fn delete(path: &Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether SQLite finds the whole file in order. Damage can be in a part that
+/// only a search reads.
+fn check(conn: &Connection) -> Result<()> {
+    let answer: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    if answer == "ok" {
+        return Ok(());
+    }
+    let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+    Err(rusqlite::Error::SqliteFailure(code, Some(answer)).into())
+}
+
+/// [`rebuild`] for the index at `path`, which is replaced when it turns out to
+/// be damaged.
+pub fn rebuild_at(path: &Path, conn: &mut Connection, library: &Path) -> Result<usize> {
+    match rebuild(conn, library).and_then(|n| check(conn).map(|()| n)) {
+        Err(e) if e.is_damaged() => {
+            tracing::warn!("the search index is damaged and starts over: {e}");
+            // Closes the file: Windows doesn't delete an open one.
+            *conn = Connection::open_in_memory()?;
+            delete(path)?;
+            *conn = open(path)?;
+            rebuild(conn, library)
+        }
+        done => done,
+    }
+}
+
+fn open_or_create(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     configure(&conn)?;
@@ -220,7 +286,11 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
     )?;
     tx.execute(
         "INSERT INTO meetings_fts (meeting_id, title, summary) VALUES (?1, ?2, ?3)",
-        params![meeting.id, meeting.title, summary.unwrap_or_default()],
+        params![
+            meeting.id,
+            composed(&meeting.title),
+            composed(&summary.unwrap_or_default())
+        ],
     )?;
     {
         // `OR IGNORE`: a meeting.json edited by hand may list one tag twice.
@@ -288,6 +358,8 @@ pub fn rebuild(conn: &mut Connection, library: &Path) -> Result<usize> {
     for dir in scan_library(library) {
         match index_meeting(conn, &dir) {
             Ok(_) => n += 1,
+            // The next meeting would fail as well.
+            Err(e) if e.is_damaged() => return Err(e),
             Err(e) => tracing::warn!(dir = %dir.display(), "skipping: {e}"),
         }
     }
@@ -307,11 +379,13 @@ pub fn remove_meeting(conn: &Connection, id: &str) -> Result<()> {
 /// Files of a meeting folder that the index reads.
 const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD];
 
-/// The library folder at one moment: every meeting folder with the newest
-/// modification time of the files the index reads. Comparing two snapshots
-/// finds changes made outside the app (the CLI, Finder, a synced folder).
+/// The library folder at one moment: every meeting folder with the
+/// modification times of the files the index reads. Comparing two snapshots
+/// finds changes made outside the app (the CLI, Finder, a synced folder). Each
+/// file's own time, not the newest: a sync tool may bring an older transcript
+/// after `meeting.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LibrarySnapshot(BTreeMap<PathBuf, Option<SystemTime>>);
+pub struct LibrarySnapshot(BTreeMap<PathBuf, [Option<SystemTime>; INDEXED_FILES.len()]>);
 
 impl LibrarySnapshot {
     pub fn take(library: &Path) -> Self {
@@ -319,12 +393,11 @@ impl LibrarySnapshot {
             scan_library(library)
                 .into_iter()
                 .map(|dir| {
-                    let newest = INDEXED_FILES
-                        .iter()
-                        .filter_map(|f| std::fs::metadata(dir.join(f)).ok())
-                        .filter_map(|m| m.modified().ok())
-                        .max();
-                    (dir, newest)
+                    let times = std::array::from_fn(|i| {
+                        let file = std::fs::metadata(dir.join(INDEXED_FILES[i]));
+                        file.and_then(|m| m.modified()).ok()
+                    });
+                    (dir, times)
                 })
                 .collect(),
         )
@@ -351,7 +424,7 @@ pub fn diff_snapshots(old: &LibrarySnapshot, new: &LibrarySnapshot) -> LibraryCh
         changed: new
             .0
             .iter()
-            .filter(|(dir, time)| old.0.get(*dir) != Some(*time))
+            .filter(|(dir, times)| old.0.get(*dir) != Some(*times))
             .map(|(dir, _)| dir.clone())
             .collect(),
         removed: old
@@ -523,6 +596,11 @@ pub fn tagged_dirs(conn: &Connection, tag: &str) -> Result<Vec<PathBuf>> {
     Ok(rows)
 }
 
+/// Mark the match in [`SearchHit::snippet`]: characters that no text has,
+/// unlike «», which are the quotation marks of many languages.
+pub const MATCH_START: char = '\u{e000}';
+pub const MATCH_END: char = '\u{e001}';
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchHit {
     pub meeting_id: String,
@@ -531,14 +609,25 @@ pub struct SearchHit {
     /// `None` when the hit is in the title or notes.
     pub start_ms: Option<i64>,
     pub speaker: Option<String>,
+    /// The match is between [`MATCH_START`] and [`MATCH_END`].
     pub snippet: String,
     /// The line's number in the transcript, for [`lines_around`].
     #[serde(skip)]
     pub line: Option<i64>,
 }
 
+impl SearchHit {
+    /// The snippet with the match in «», for reading as plain text.
+    pub fn plain_snippet(&self) -> String {
+        self.snippet
+            .replace(MATCH_START, "«")
+            .replace(MATCH_END, "»")
+    }
+}
+
 /// Quotes user input for FTS5 MATCH: every term becomes a prefix match.
 fn fts_query(query: &str) -> Option<String> {
+    let query = composed(query);
     let terms: Vec<String> = query
         .split_whitespace()
         .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -548,6 +637,12 @@ fn fts_query(query: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
+/// The text as it stands, for the trigram index, which needs three characters.
+fn substring_query(query: &str) -> Option<String> {
+    let query = composed(query.trim());
+    (query.chars().count() >= 3).then(|| format!("\"{}\"", query.replace('"', "\"\"")))
+}
+
 /// Which meetings a search looks in: every one unless narrowed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Scope<'a> {
@@ -555,6 +650,37 @@ pub struct Scope<'a> {
     pub meeting_id: Option<&'a str>,
     /// Only the meetings with this tag, in any case.
     pub tag: Option<&'a str>,
+    /// Only `recorded` or `imported` meetings.
+    pub source: Option<&'a str>,
+}
+
+/// Which meetings have the words anywhere, in the title, the notes or the
+/// transcript. All of them, unlike [`search_in`], whose hits are the best few
+/// and may come from a handful of meetings.
+pub fn matching_meetings(conn: &Connection, query: &str) -> Result<BTreeSet<String>> {
+    let Some(q) = fts_query(query) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT meeting_id FROM meetings_fts WHERE meetings_fts MATCH ?1
+         UNION
+         SELECT s.meeting_id FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
+         WHERE segments_fts MATCH ?1",
+    )?;
+    let mut ids: BTreeSet<String> = stmt
+        .query_map(params![q], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if let Some(tri) = substring_query(query) {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT s.meeting_id
+             FROM segments_tri JOIN segments s ON s.id = segments_tri.rowid
+             WHERE segments_tri MATCH ?1",
+        )?;
+        for id in stmt.query_map(params![tri], |r| r.get(0))? {
+            ids.insert(id?);
+        }
+    }
+    Ok(ids)
 }
 
 /// Full-text search over titles, notes and transcripts.
@@ -575,15 +701,17 @@ pub fn search_in(
     };
     let meeting_id = scope.meeting_id;
     let tag_key = scope.tag.map(tags::key);
+    let source = scope.source;
 
     let mut stmt = conn.prepare(
-        "SELECT m.id, m.title, m.started_at, snippet(meetings_fts, 2, '«', '»', '…', 16)
+        "SELECT m.id, m.title, m.started_at, snippet(meetings_fts, 2, char(57344), char(57345), '…', 16)
          FROM meetings_fts JOIN meetings m ON m.id = meetings_fts.meeting_id
          WHERE meetings_fts MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
            AND (?4 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?4))
+           AND (?5 IS NULL OR m.source = ?5)
          ORDER BY rank LIMIT ?2",
     )?;
-    for row in stmt.query_map(params![q, limit as i64, meeting_id, tag_key], |r| {
+    for row in stmt.query_map(params![q, limit as i64, meeting_id, tag_key, source], |r| {
         Ok(SearchHit {
             meeting_id: r.get(0)?,
             title: r.get(1)?,
@@ -600,7 +728,7 @@ pub fn search_in(
     let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut push_segments = |sql: &str, q: &str, hits: &mut Vec<SearchHit>| -> Result<()> {
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map(params![q, limit as i64, meeting_id, tag_key], |r| {
+        let rows = stmt.query_map(params![q, limit as i64, meeting_id, tag_key, source], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 SearchHit {
@@ -624,26 +752,26 @@ pub fn search_in(
     };
     push_segments(
         "SELECT s.id, m.id, m.title, m.started_at, s.start_ms, s.speaker,
-                snippet(segments_fts, 0, '«', '»', '…', 16), s.idx
+                snippet(segments_fts, 0, char(57344), char(57345), '…', 16), s.idx
          FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
          JOIN meetings m ON m.id = s.meeting_id
          WHERE segments_fts MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
            AND (?4 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?4))
+           AND (?5 IS NULL OR m.source = ?5)
          ORDER BY rank LIMIT ?2",
         &q,
         &mut hits,
     )?;
     // Substring matches (inflected words, CJK) via the trigram index.
-    let trimmed = query.trim();
-    if trimmed.chars().count() >= 3 && hits.len() < limit {
-        let tri = format!("\"{}\"", trimmed.replace('"', "\"\""));
+    if let Some(tri) = substring_query(query).filter(|_| hits.len() < limit) {
         push_segments(
             "SELECT s.id, m.id, m.title, m.started_at, s.start_ms, s.speaker,
-                    snippet(segments_tri, 0, '«', '»', '…', 16), s.idx
+                    snippet(segments_tri, 0, char(57344), char(57345), '…', 16), s.idx
              FROM segments_tri JOIN segments s ON s.id = segments_tri.rowid
              JOIN meetings m ON m.id = s.meeting_id
              WHERE segments_tri MATCH ?1 AND (?3 IS NULL OR m.id = ?3)
                AND (?4 IS NULL OR m.id IN (SELECT meeting_id FROM meeting_tags WHERE key = ?4))
+           AND (?5 IS NULL OR m.source = ?5)
              ORDER BY rank LIMIT ?2",
             &tri,
             &mut hits,
@@ -940,5 +1068,111 @@ mod tests {
         assert_eq!(row.dir, moved.display().to_string());
         assert!(search(&conn, "three", 10).unwrap().is_empty());
         assert_eq!(search(&conn, "two", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn every_meeting_with_the_words_is_found_not_only_the_best_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let many = vec!["budget"; 600];
+        make_meeting(&lib, "Short lines", &many);
+        make_meeting(
+            &lib,
+            "Long line",
+            &["and then we talked for a while about the budget for the spring"],
+        );
+        make_meeting(&lib, "Budget in the title", &["hello"]);
+        make_meeting(&lib, "Other", &["nothing here"]);
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        rebuild(&mut conn, &lib).unwrap();
+        assert_eq!(matching_meetings(&conn, "budget").unwrap().len(), 3);
+        assert_eq!(matching_meetings(&conn, "udge").unwrap().len(), 2);
+        assert!(matching_meetings(&conn, "?!").unwrap().is_empty());
+    }
+
+    #[test]
+    fn letters_that_a_mac_writes_in_two_parts_are_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        // "й" and "ё" as file names have them: a letter and an accent.
+        make_meeting(&lib, "План\u{435}\u{308}рка с командои\u{306}", &["hello"]);
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        rebuild(&mut conn, &lib).unwrap();
+        for query in ["планёрка", "командой", "план\u{435}\u{308}рка"] {
+            assert_eq!(search(&conn, query, 10).unwrap().len(), 1, "{query}");
+        }
+    }
+
+    #[test]
+    fn search_looks_only_in_one_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        make_meeting(&lib, "Recorded", &["the budget"]);
+        let dir = make_meeting(&lib, "Imported", &["the budget"]);
+        Meeting::update(&dir, |m| m.source = Source::Imported).unwrap();
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        rebuild(&mut conn, &lib).unwrap();
+        for (source, title) in [("recorded", "Recorded"), ("imported", "Imported")] {
+            let scope = Scope {
+                source: Some(source),
+                ..Default::default()
+            };
+            let hits = search_in(&conn, "budget", scope, 10).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].title, title);
+            assert_eq!(hits[0].plain_snippet(), "the «budget»");
+        }
+    }
+
+    #[test]
+    fn a_damaged_index_starts_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        make_meeting(&lib, "Call", &["hello"]);
+        let path = tmp.path().join("index.db");
+        std::fs::write(&path, "this is not a database, whatever its name says").unwrap();
+        let mut conn = open(&path).unwrap();
+        assert_eq!(rebuild_at(&path, &mut conn, &lib).unwrap(), 1);
+
+        // Damage anywhere else, one page at a time: some of it shows when the
+        // tables are read, some only in a search.
+        conn.pragma_update(None, "wal_checkpoint", "TRUNCATE").ok();
+        drop(conn);
+        let whole = std::fs::read(&path).unwrap();
+        for page in 1..whole.len() / 4096 {
+            for suffix in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(tmp.path().join(format!("index.db{suffix}")));
+            }
+            let mut bytes = whole.clone();
+            bytes[page * 4096..(page + 1) * 4096].fill(0xff);
+            std::fs::write(&path, bytes).unwrap();
+            let mut conn = open(&path).unwrap();
+            assert_eq!(
+                rebuild_at(&path, &mut conn, &lib).unwrap(),
+                1,
+                "page {page}"
+            );
+            assert_eq!(search(&conn, "hello", 10).unwrap().len(), 1, "page {page}");
+        }
+    }
+
+    #[test]
+    fn a_transcript_older_than_the_meeting_file_is_a_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let dir = make_meeting(&lib, "Synced", &["hello"]);
+        let transcript = dir.join(TRANSCRIPT_JSON);
+        let text = std::fs::read(&transcript).unwrap();
+        std::fs::remove_file(&transcript).unwrap();
+        let before = LibrarySnapshot::take(&lib);
+        std::fs::write(&transcript, text).unwrap();
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&transcript)
+            .unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        let changes = diff_snapshots(&before, &LibrarySnapshot::take(&lib));
+        assert_eq!(changes.changed, [dir]);
     }
 }

@@ -411,6 +411,19 @@ impl StagedSession {
             .collect()
     }
 
+    /// Whether a media file on the disk has anything in it, also one that
+    /// `progress.json` doesn't know about.
+    pub fn has_media(&self) -> bool {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|f| {
+                f.file_name().to_string_lossy().starts_with("segment-")
+                    && f.metadata().is_ok_and(|m| m.len() > 0)
+            })
+    }
+
     /// Whether the left channel has the user's microphone, from the start or
     /// from when one was connected: a desktop recording that began without a
     /// microphone records the first that turns up, and notes it in the
@@ -468,22 +481,25 @@ fn is_locked(dir: &Path) -> io::Result<bool> {
 /// A session the app already moved into the library: `SessionWriter::open`
 /// fails with this (inside an `io::Error`) rather than start it again empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AlreadySaved {
-    /// The recording ended with a stop. When false, the app saved it after
-    /// the recorder went silent, without what came later.
-    pub completed: bool,
+pub enum AlreadySaved {
+    /// The recording ended with a stop.
+    Completed,
+    /// The app saved it after the recorder went silent, without what came
+    /// later.
+    Interrupted,
+    /// Nothing had been recorded, and there is nothing in the library.
+    Empty,
 }
 
 impl std::fmt::Display for AlreadySaved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Shown to the user by the extension when not completed.
-        if self.completed {
-            f.write_str("This recording is already saved.")
-        } else {
-            f.write_str(
-                "The Offrecord app saved this recording when the connection was lost. The rest couldn't be added.",
-            )
-        }
+        f.write_str(match self {
+            Self::Completed => "This recording is already saved.",
+            Self::Interrupted => {
+                "The Offrecord app saved this recording when the connection was lost. The rest couldn't be added."
+            }
+            Self::Empty => "The connection was lost before anything was recorded.",
+        })
     }
 }
 
@@ -498,7 +514,11 @@ impl AlreadySaved {
 
 /// Records that a session was moved into the library, before its folder is
 /// removed. Files older than a day are removed here too.
-pub fn mark_finalized(staging_root: &Path, session_id: &str, completed: bool) -> io::Result<()> {
+pub fn mark_finalized(
+    staging_root: &Path,
+    session_id: &str,
+    ended: AlreadySaved,
+) -> io::Result<()> {
     let dir = staging_root.join(FINALIZED_DIR);
     fs::create_dir_all(&dir)?;
     if let Ok(entries) = fs::read_dir(&dir) {
@@ -509,27 +529,34 @@ pub fn mark_finalized(staging_root: &Path, session_id: &str, completed: bool) ->
                 .ok()
                 .and_then(|t| t.elapsed().ok())
                 .is_some_and(|age| age > FINALIZED_KEPT_FOR);
-            if old {
+            // As long as something of the session is left, the file is what
+            // keeps it from being saved again.
+            if old && !staging_root.join(entry.file_name()).exists() {
                 let _ = fs::remove_file(entry.path());
             }
         }
     }
-    let state: &[u8] = if completed {
-        b"completed"
-    } else {
-        b"interrupted"
+    let state: &[u8] = match ended {
+        AlreadySaved::Completed => b"completed",
+        AlreadySaved::Interrupted => b"interrupted",
+        AlreadySaved::Empty => b"empty",
     };
     fsutil::write_atomic(&dir.join(session_id), state)
 }
 
 fn finalized(staging_root: &Path, session_id: &str) -> Option<AlreadySaved> {
     let state = fs::read(staging_root.join(FINALIZED_DIR).join(session_id)).ok()?;
-    Some(AlreadySaved {
-        completed: state == b"completed",
+    Some(match state.as_slice() {
+        b"completed" => AlreadySaved::Completed,
+        b"empty" => AlreadySaved::Empty,
+        _ => AlreadySaved::Interrupted,
     })
 }
 
-/// All session directories under the staging root, oldest first.
+/// All session directories under the staging root, oldest first. What is left
+/// of a session in the library (the app was closed before its folder was gone,
+/// or a file in it can't be deleted) is not one: it is removed here, or at
+/// least not saved a second time.
 pub fn list_sessions(staging_root: &Path) -> io::Result<Vec<StagedSession>> {
     let mut out = Vec::new();
     let entries = match fs::read_dir(staging_root) {
@@ -540,6 +567,10 @@ pub fn list_sessions(staging_root: &Path) -> io::Result<Vec<StagedSession>> {
     for entry in entries {
         let entry = entry?;
         if !entry.file_type()?.is_dir() || entry.file_name() == FINALIZED_DIR {
+            continue;
+        }
+        if finalized(staging_root, &entry.file_name().to_string_lossy()).is_some() {
+            let _ = fs::remove_dir_all(entry.path());
             continue;
         }
         match StagedSession::read(&entry.path()) {
@@ -690,12 +721,9 @@ mod tests {
     #[test]
     fn a_saved_session_is_not_started_again() {
         let root = tempfile::tempdir().unwrap();
-        mark_finalized(root.path(), ID, false).unwrap();
+        mark_finalized(root.path(), ID, AlreadySaved::Interrupted).unwrap();
         let err = SessionWriter::open(root.path(), ID).err().unwrap();
-        assert_eq!(
-            AlreadySaved::from_io(&err),
-            Some(AlreadySaved { completed: false })
-        );
+        assert_eq!(AlreadySaved::from_io(&err), Some(AlreadySaved::Interrupted));
         assert!(!root.path().join(ID).exists());
         assert!(list_sessions(root.path()).unwrap().is_empty());
 
@@ -709,7 +737,7 @@ mod tests {
             .set_modified(day_ago)
             .unwrap();
         let other = "01jf3k9w2x7c4v5b6n8m0q1r2t";
-        mark_finalized(root.path(), other, true).unwrap();
+        mark_finalized(root.path(), other, AlreadySaved::Completed).unwrap();
         assert!(!old.exists());
         SessionWriter::open(root.path(), ID).unwrap();
     }
@@ -765,5 +793,42 @@ mod tests {
         assert_eq!(s.state, SessionState::Interrupted);
         let sessions = list_sessions(root.path()).unwrap();
         assert_eq!(sessions.len(), 1);
+    }
+
+    #[test]
+    fn what_is_left_of_a_saved_session_is_not_saved_again() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut w, _) = SessionWriter::open(root.path(), ID).unwrap();
+        w.apply(&start(1)).unwrap();
+        w.apply(&chunk(2, 0, b"abc")).unwrap();
+        drop(w);
+        assert_eq!(list_sessions(root.path()).unwrap().len(), 1);
+        mark_finalized(root.path(), ID, AlreadySaved::Completed).unwrap();
+        // The folder can't be deleted yet, and the mark is old by then.
+        let mark = root.path().join(FINALIZED_DIR).join(ID);
+        let long_ago = std::time::SystemTime::now() - 2 * FINALIZED_KEPT_FOR;
+        let age = |f: &Path| {
+            let f = File::options().write(true).open(f).unwrap();
+            f.set_modified(long_ago).unwrap();
+        };
+        age(&mark);
+        mark_finalized(
+            root.path(),
+            "01jf3k9w2x7c4v5b6n8m0q1r2t",
+            AlreadySaved::Completed,
+        )
+        .unwrap();
+        assert!(mark.exists());
+        // It goes with the folder.
+        assert!(list_sessions(root.path()).unwrap().is_empty());
+        assert!(!root.path().join(ID).exists());
+        age(&mark);
+        mark_finalized(
+            root.path(),
+            "01jf3k9w2x7c4v5b6n8m0q1r2v",
+            AlreadySaved::Completed,
+        )
+        .unwrap();
+        assert!(!mark.exists());
     }
 }

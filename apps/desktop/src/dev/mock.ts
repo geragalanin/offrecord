@@ -1197,6 +1197,7 @@ export function install() {
       case "search":
         if (a.tag && !sameTag(String(a.tag), "Product") && !sameTag(String(a.tag), "Weekly"))
           return [];
+        if (a.source === "imported") return [];
         return [
           {
             meeting_id: "m1",
@@ -1204,7 +1205,7 @@ export function install() {
             started_at_ms: now - 2 * H,
             start_ms: 20_000,
             speaker: "Anna Petrova",
-            snippet: "Only the «analytics» events for the new signup flow…",
+            snippet: "Only the \ue000analytics\ue001 events for the new signup flow…",
           },
         ];
       case "call_ui_state":

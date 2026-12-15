@@ -340,13 +340,6 @@ pub fn resolve_llm(cfg: &Config, has_key: &dyn Fn(&str) -> bool) -> Result<Resol
     llm_candidates(cfg, has_key).map(|mut v| v.remove(0))
 }
 
-/// Whether an HTTP status means "try another provider" for notes: bad or
-/// missing key, no balance/quota, rate limits that outlived retries, outages.
-/// Transcription hands over on any status (`SttError::should_failover`).
-pub fn is_failover_status(status: u16) -> bool {
-    matches!(status, 401 | 402 | 403 | 404 | 408 | 429) || status >= 500
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,13 +500,5 @@ mod tests {
             "https://api.openai.com.example.org/v1".into(),
         );
         assert!(!forget_retired_models(&mut cfg));
-    }
-
-    #[test]
-    fn failover_statuses() {
-        for s in [401, 402, 403, 429, 500, 529] {
-            assert!(is_failover_status(s), "{s}");
-        }
-        assert!(!is_failover_status(400));
     }
 }

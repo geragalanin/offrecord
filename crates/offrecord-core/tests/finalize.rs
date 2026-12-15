@@ -197,10 +197,7 @@ fn run_case(mp4: bool) {
     // A recorder that reconnects now is told it was saved, and the session
     // isn't started again empty.
     let again = SessionWriter::open(&staging, ID).err().unwrap();
-    assert_eq!(
-        AlreadySaved::from_io(&again),
-        Some(AlreadySaved { completed: true })
-    );
+    assert_eq!(AlreadySaved::from_io(&again), Some(AlreadySaved::Completed));
     assert!(!staging.join(ID).exists());
     let name = dir.file_name().unwrap().to_string_lossy().to_string();
     assert!(name.ends_with("Design review"), "{name}");
@@ -278,4 +275,103 @@ fn a_microphone_connected_during_the_call_is_kept() {
         mix < -60.0,
         "a channel without a microphone stays out: {mix} dB"
     );
+}
+
+#[test]
+fn a_recording_without_any_media_leaves_nothing_behind() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        eprintln!("ffmpeg not found; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    // Started and stopped before the first second; and a tab closed even
+    // before that, so that only the stop arrived.
+    record(&staging, &[], "video/webm", Mic::FromTheStart);
+    let unstarted = "01jf3k9w2x7c4v5b6n8m0q1r2t";
+    let (mut w, _) = SessionWriter::open(&staging, unstarted).unwrap();
+    w.apply(&ClientMessage::Stop {
+        seq: 1,
+        ended_at_ms: 1,
+        reason: "tab-closed".into(),
+    })
+    .unwrap();
+    drop(w);
+    for id in [ID, unstarted] {
+        let session = StagedSession::read(&staging.join(id)).unwrap();
+        assert!(finalize_session(&ff, &session, &tmp.path().join("library")).is_err());
+        assert!(!staging.join(id).exists(), "{id}");
+        // A recorder that comes back is told, and doesn't begin anew.
+        let again = SessionWriter::open(&staging, id).err().unwrap();
+        assert_eq!(AlreadySaved::from_io(&again), Some(AlreadySaved::Empty));
+    }
+}
+
+#[test]
+fn a_hole_in_the_sound_becomes_silence() {
+    let Some(ff) = Ffmpeg::locate()
+        .ok()
+        .filter(|ff| ff.has_encoder("libvpx-vp9"))
+    else {
+        eprintln!("ffmpeg or its test encoder not found; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let holed = tmp.path().join("a.webm");
+    // Eight seconds, with no sound from 2 s to 5 s.
+    let args = |out: &Path| {
+        let mut a: Vec<String> = [
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=15:duration=8",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=8",
+            "-filter_complex",
+            "[1:a]aselect=not(between(t\\,2\\,5)),aformat=channel_layouts=stereo[a]",
+            "-map",
+            "0:v",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-c:a",
+            "libopus",
+        ]
+        .map(String::from)
+        .to_vec();
+        a.push(out.display().to_string());
+        a
+    };
+    ff.run(args(&holed)).unwrap();
+    record(
+        &staging,
+        &[&holed],
+        "video/webm;codecs=vp9,opus",
+        Mic::FromTheStart,
+    );
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    let dir = finalize_session(&ff, &session, &tmp.path().join("library")).unwrap();
+    let m = Meeting::load(&dir).unwrap();
+    let tracks = m.tracks.unwrap();
+    for file in [&m.media.unwrap().file, &tracks.mic, &tracks.remote] {
+        // Decoded the way a player does that ignores the times.
+        let wav = tmp.path().join("decoded.s16");
+        let input = dir.join(file).display().to_string();
+        let raw = wav.display().to_string();
+        ff.run([
+            "-i", &input, "-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le", &raw,
+        ])
+        .unwrap();
+        let seconds = std::fs::metadata(&wav).unwrap().len() as f64 / 16_000.0;
+        assert!(
+            (7.7..8.3).contains(&seconds),
+            "{file}: {seconds} s of sound"
+        );
+    }
 }

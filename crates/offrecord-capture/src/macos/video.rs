@@ -163,16 +163,15 @@ fn shareable_content() -> Result<Content, String> {
 }
 
 /// The window with this number, also when it is minimized or on another
-/// desktop.
-fn find_window(id: u32) -> Result<Retained<SCWindow>, String> {
+/// desktop; `None` when it is gone.
+fn find_window(id: u32) -> Result<Option<Retained<SCWindow>>, String> {
     let content = shareable_content()?;
     // SAFETY: plain getters on SCK objects.
     let windows = unsafe { content.0.windows() };
-    windows
+    Ok(windows
         .iter()
         // SAFETY: getter.
-        .find(|w| unsafe { w.windowID() } == id)
-        .ok_or_else(|| "the call's window can't be captured".to_string())
+        .find(|w| unsafe { w.windowID() } == id))
 }
 
 /// Even frame size fitting the window into 1280×720.
@@ -290,10 +289,12 @@ unsafe impl Send for WindowVideo {}
 
 impl WindowVideo {
     /// Films the window with this number. With `None` (the call's window has
-    /// not been on screen yet) frames are black until [`Self::follow`] gets
-    /// one.
+    /// not been on screen yet), or when it has just been replaced by another
+    /// one, frames are black until [`Self::follow`] gets one. Fails when the
+    /// window is there and can't be filmed: trying again would give a black
+    /// video that nobody is told about.
     pub fn start(window: Option<u32>) -> Result<Self, String> {
-        let window = window.map(find_window).transpose()?;
+        let window = window.map(find_window).transpose()?.flatten();
         let (width, height) = window.as_ref().map_or(
             (MAX_WIDTH as u32, MAX_HEIGHT as u32),
             // SAFETY: getter.
@@ -326,9 +327,8 @@ impl WindowVideo {
             return;
         }
         self.stream = None;
-        match find_window(id)
-            .and_then(|w| Stream::start(&w, self.width, self.height, self.frames.clone()))
-        {
+        let found = find_window(id).and_then(|w| w.ok_or("the window is gone".into()));
+        match found.and_then(|w| Stream::start(&w, self.width, self.height, self.frames.clone())) {
             Ok(s) => {
                 tracing::info!(window = id, "window video restarted");
                 self.stream = Some(s);

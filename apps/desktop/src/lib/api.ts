@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { LibraryFilter } from "./route";
 
 // Types mirror the Rust commands in src-tauri/src/commands.rs and
 // crates/offrecord-core (snake_case, as serialized by serde).
@@ -459,8 +460,12 @@ export const api = {
     invoke<void>("summarize", { id, template: template ?? null }),
   importFiles: (paths: string[], moveFiles: boolean) =>
     invoke<number>("import_files", { paths, moveFiles }),
-  search: (query: string, tag?: string) =>
-    invoke<SearchHit[]>("search", { query, tag: tag ?? null }),
+  search: (query: string, filter: LibraryFilter) =>
+    invoke<SearchHit[]>("search", {
+      query,
+      tag: typeof filter === "object" ? filter.tag : null,
+      source: filter === "recorded" || filter === "imported" ? filter : null,
+    }),
   exportTranscript: (id: string, format: string, path: string) =>
     invoke<void>("export_transcript", { id, format, path }),
   retryFailedRecordings: () => invoke<void>("retry_failed_recordings"),

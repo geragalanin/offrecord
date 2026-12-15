@@ -142,12 +142,7 @@ impl NamingError {
     /// model that can't see images answers with an error of its own (often
     /// 400), so any answer that is an error hands over.
     pub fn should_failover(&self) -> bool {
-        match self {
-            Self::Llm(LlmError::Api { .. }) => true,
-            Self::Llm(e) => e.should_failover(),
-            Self::Shape(_) | Self::Secrets(_) => true,
-            _ => false,
-        }
+        matches!(self, Self::Llm(_) | Self::Shape(_) | Self::Secrets(_))
     }
 }
 
@@ -1172,15 +1167,19 @@ async fn read_frames(
 ) -> Result<(Vec<Sighting>, String), NamingError> {
     let key = secrets::get_api_key(resolved.provider.id)
         .map_err(|e| NamingError::Secrets(e.to_string()))?;
-    let resp = LlmClient::new(resolved, key)?.complete_json(req).await?;
-    if resp.usage != TokenUsage::default() {
+    let mut spent = TokenUsage::default();
+    let answer = LlmClient::new(resolved, key)?
+        .complete_json(req, &mut spent)
+        .await;
+    if spent != TokenUsage::default() {
         usage.push(naming_usage(
             resolved.provider.id,
             &resolved.model,
             meeting,
-            &resp.usage,
+            &spent,
         ));
     }
+    let resp = answer?;
     Ok((answers(resp.value, req.images.len())?, resp.model))
 }
 
@@ -1246,6 +1245,9 @@ pub fn typed_by_user(speaker: &Speaker, participants: &[Participant]) -> bool {
     }
 }
 
+/// Frames on their way to the model, in the meeting's folder.
+const WORK_DIR: &str = ".work-names";
+
 /// Names a transcribed meeting's speakers from its video, or (in
 /// [`Mode::Review`]) suggests the names for the user to review. Returns the
 /// outcome with every paid request, for the caller's usage log;
@@ -1260,12 +1262,16 @@ pub async fn name_speakers(
     let result = async {
         let (meeting, ()) =
             Meeting::update(dir, |m| m.stages.speakers.set(StageStatus::Running, None))?;
-        let work = dir.join(".work-names");
+        let work = dir.join(WORK_DIR);
         let result = run(dir, cfg, ff, &meeting, &work, mode, &mut usage).await;
         let _ = std::fs::remove_dir_all(&work);
+        Meeting::clear_old_place(dir);
+        let dir = Meeting::whereabouts(dir, &meeting.id)?;
+        // Pictures of the call, which went along when the folder was renamed.
+        let _ = std::fs::remove_dir_all(dir.join(WORK_DIR));
         // The paid reading is recorded even when meeting.json is unreadable
         // just now (a sync tool replacing it).
-        Meeting::update_or(dir, meeting, |m| {
+        Meeting::update_or(&dir, meeting, |m| {
             m.usage.extend(usage.iter().cloned());
             match &result {
                 Ok((outcome, info)) => {
@@ -1393,6 +1399,8 @@ async fn run(
     let sightings = together(read, &listed);
     let found = voices::found(&transcript, &Frames::new(&asked, &sightings, &known), &skip);
 
+    let place = Meeting::whereabouts(dir, &meeting.id)?;
+    let dir = place.as_path();
     fsutil::write_json_atomic(
         &dir.join(RAW_FILE),
         &json!({

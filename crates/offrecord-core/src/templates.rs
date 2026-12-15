@@ -100,6 +100,30 @@ pub fn list_with_user_dir(dir: &Path) -> Vec<Template> {
     out
 }
 
+/// An id for a new template with this name that none of `templates` has, so it
+/// replaces none of them. Ids are file names in plain letters, and a name in
+/// another script may leave nothing of itself.
+pub fn new_id(name: &str, templates: &[Template]) -> String {
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let base = if words.is_empty() {
+        "template".to_string()
+    } else {
+        words.join("-")
+    };
+    let taken = |id: &str| templates.iter().any(|t| t.id == id);
+    let mut id = base.clone();
+    let mut n = 2;
+    while taken(&id) {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    id
+}
+
 pub fn get(id: &str) -> Option<Template> {
     list().into_iter().find(|t| t.id == id)
 }
@@ -107,6 +131,23 @@ pub fn get(id: &str) -> Option<Template> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_templates_replace_none() {
+        let mut all = list_with_user_dir(Path::new("/nonexistent"));
+        assert_eq!(new_id("Sales: first call!", &all), "sales-first-call");
+        assert_eq!(new_id("General notes", &all), "general-notes-2");
+        for (name, id) in [("Интервью", "template"), ("Планёрка", "template-2")] {
+            assert_eq!(new_id(name, &all), id);
+            all.push(Template {
+                id: id.into(),
+                name: name.into(),
+                description: String::new(),
+                prompt: String::new(),
+                builtin: false,
+            });
+        }
+    }
 
     #[test]
     fn builtins_parse() {

@@ -48,8 +48,9 @@ impl NotesError {
     /// Whether another provider might succeed where this one failed.
     pub fn should_failover(&self) -> bool {
         match self {
-            Self::Llm(e) => e.should_failover(),
-            Self::Shape(_) | Self::Secrets(_) | Self::Empty => true,
+            // Any answer that is an error, 400 included: Claude answers with it
+            // when the account's spending limit is reached.
+            Self::Llm(_) | Self::Shape(_) | Self::Secrets(_) | Self::Empty => true,
             _ => false,
         }
     }
@@ -249,7 +250,8 @@ async fn summarize(
     usage: &mut Vec<UsageRecord>,
 ) -> Result<Notes, NotesError> {
     let result = run(dir, cfg, template_id, &meeting, usage).await;
-    Meeting::update_or(dir, meeting, |m| {
+    let dir = Meeting::whereabouts(dir, &meeting.id)?;
+    Meeting::update_or(&dir, meeting, |m| {
         m.usage.extend(usage.iter().cloned());
         match &result {
             Ok((notes, info)) => {
@@ -270,9 +272,12 @@ async fn summarize(
 
 /// The usage record of one notes request (or of two, for an empty answer
 /// asked again).
+/// `model` answered when `asked` was asked for: the same one, its dated name
+/// (which has no price of its own) or, after a fallback, another.
 fn notes_usage(
     provider: &str,
     model: &str,
+    asked: &str,
     meeting: &Meeting,
     title: &str,
     tokens: &TokenUsage,
@@ -289,7 +294,8 @@ fn notes_usage(
         output_tokens: Some(tokens.output),
         cache_read_tokens: Some(tokens.cache_read),
         cache_write_tokens: Some(tokens.cache_write),
-        cost_usd: pricing::llm_cost(provider, model, tokens),
+        cost_usd: pricing::llm_cost(provider, model, tokens)
+            .or_else(|| pricing::llm_cost(provider, asked, tokens)),
         cost_reported: tokens.reported_cost_usd.is_some(),
     }
 }
@@ -340,8 +346,7 @@ async fn run(
             // Models now and then answer with every field empty: ask again
             // once, then let the next provider try.
             for attempt in 1..=2 {
-                let resp = client.complete_json(&req).await?;
-                spent = spent.plus(&resp.usage);
+                let resp = client.complete_json(&req, &mut spent).await?;
                 let notes: Notes = serde_json::from_value(resp.value)
                     .map_err(|e| NotesError::Shape(e.to_string()))?;
                 if !notes.is_empty() {
@@ -355,6 +360,7 @@ async fn run(
         if result.is_err() && spent != TokenUsage::default() {
             usage.push(notes_usage(
                 resolved.provider.id,
+                &resolved.model,
                 &resolved.model,
                 meeting,
                 &meeting.title,
@@ -395,12 +401,10 @@ async fn run(
     let (resolved, (notes, served_by, tokens)) =
         outcome.expect("loop returns on the last candidate");
 
-    fsutil::write_json_atomic(&dir.join(NOTES_JSON), &notes)?;
-    fsutil::write_atomic(&dir.join(SUMMARY_MD), render_markdown(&notes).as_bytes())?;
     let info = ProviderInfo {
         provider: resolved.provider.id.to_string(),
         model: if served_by.is_empty() {
-            resolved.model
+            resolved.model.clone()
         } else {
             served_by
         },
@@ -411,10 +415,15 @@ async fn run(
     usage.push(notes_usage(
         &info.provider,
         &info.model,
+        &resolved.model,
         meeting,
         &notes.title,
         &tokens,
     ));
+    // After counting what they cost: the meeting may be gone.
+    let dir = Meeting::whereabouts(dir, &meeting.id)?;
+    fsutil::write_json_atomic(&dir.join(NOTES_JSON), &notes)?;
+    fsutil::write_atomic(&dir.join(SUMMARY_MD), render_markdown(&notes).as_bytes())?;
     Ok((notes, info))
 }
 

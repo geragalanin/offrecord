@@ -8,6 +8,8 @@
 
 use serde_json::{Value, json};
 
+use crate::pricing::TokenUsage;
+
 use super::{
     JsonRequest, JsonResponse, LlmError, MAX_RETRIES, error_message, is_retryable, parse_json_text,
     retry_delay,
@@ -98,7 +100,11 @@ impl Client {
         body
     }
 
-    pub async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse, LlmError> {
+    pub async fn complete_json(
+        &self,
+        req: &JsonRequest,
+        spent: &mut TokenUsage,
+    ) -> Result<JsonResponse, LlmError> {
         let body = self.body(req);
         let mut attempt = 0;
         loop {
@@ -120,7 +126,7 @@ impl Client {
                 .map(String::from);
             let text = resp.text().await?;
             if (200..300).contains(&status) {
-                return parse(&text);
+                return parse(&text, spent);
             }
             if is_retryable(status) && attempt < MAX_RETRIES {
                 tokio::time::sleep(retry_delay(attempt, retry_after.as_deref())).await;
@@ -136,12 +142,24 @@ impl Client {
     }
 }
 
-fn parse(text: &str) -> Result<JsonResponse, LlmError> {
+fn parse(text: &str, spent: &mut TokenUsage) -> Result<JsonResponse, LlmError> {
     let parse_err = |message: String| LlmError::Parse {
         provider: "anthropic".into(),
         message,
     };
     let v: Value = serde_json::from_str(text).map_err(|e| parse_err(e.to_string()))?;
+    let n = |key: &str| {
+        v.pointer(&format!("/usage/{key}"))
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0)
+    };
+    *spent = spent.plus(&TokenUsage {
+        input: n("input_tokens"),
+        output: n("output_tokens"),
+        cache_read: n("cache_read_input_tokens"),
+        cache_write: n("cache_creation_input_tokens"),
+        reported_cost_usd: None,
+    });
     match v.get("stop_reason").and_then(|s| s.as_str()) {
         Some("refusal") => {
             let category = v
@@ -170,23 +188,7 @@ fn parse(text: &str) -> Result<JsonResponse, LlmError> {
         .and_then(|m| m.as_str())
         .unwrap_or_default()
         .to_string();
-    let n = |key: &str| {
-        v.pointer(&format!("/usage/{key}"))
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0)
-    };
-    let usage = crate::pricing::TokenUsage {
-        input: n("input_tokens"),
-        output: n("output_tokens"),
-        cache_read: n("cache_read_input_tokens"),
-        cache_write: n("cache_creation_input_tokens"),
-        reported_cost_usd: None,
-    };
-    Ok(JsonResponse {
-        value,
-        model,
-        usage,
-    })
+    Ok(JsonResponse { value, model })
 }
 
 #[cfg(test)]
@@ -287,7 +289,8 @@ mod tests {
             "k".into(),
             "claude-opus-5-5",
         );
-        let r = c.complete_json(&request()).await.unwrap();
+        let mut spent = TokenUsage::default();
+        let r = c.complete_json(&request(), &mut spent).await.unwrap();
         assert_eq!(r.value["title"], "Weekly sync");
         assert_eq!(r.model, "claude-opus-5-5");
     }
@@ -299,6 +302,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "stop_reason": "refusal",
                 "stop_details": {"type": "refusal", "category": "cyber"},
+                "usage": {"input_tokens": 900, "output_tokens": 5},
                 "content": []
             })))
             .mount(&server)
@@ -309,8 +313,10 @@ mod tests {
             "k".into(),
             "claude-opus-5-5",
         );
-        let err = c.complete_json(&request()).await.unwrap_err();
+        let mut spent = TokenUsage::default();
+        let err = c.complete_json(&request(), &mut spent).await.unwrap_err();
         assert!(matches!(err, LlmError::Refusal(ref c) if c == "cyber"));
+        assert_eq!((spent.input, spent.output), (900, 5), "billed all the same");
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -327,7 +333,7 @@ mod tests {
             "bad".into(),
             "claude-opus-5-5",
         );
-        let err = c.complete_json(&request()).await.unwrap_err();
+        let err = c.complete_json(&request(), &mut spent).await.unwrap_err();
         assert!(err.to_string().contains("invalid x-api-key"), "{err}");
     }
 }

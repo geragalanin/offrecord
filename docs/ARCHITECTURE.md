@@ -33,6 +33,7 @@ Resolved by `offrecord_core::paths` (not Tauri's resolver) so every binary agree
   config.json                  library path, provider/model choices, theme, budget (no secrets)
   usage.jsonl                  one line per billed AI request (see "Usage and costs")
   index.db                     SQLite index (WAL, FTS5) — rebuildable cache
+  queue.json                   jobs that wait or run, for the next launch
   staging/<id>/                recordings in progress, written by offrecord-host (Chrome)
                                or the app's call recorder (desktop calls)
   staging/.finalized/<id>      sessions moved into the library in the last day
@@ -144,6 +145,10 @@ Rules:
     be the lock: every save replaces it. The lock file stays empty and is
     never deleted, so sync tools copy it once, and the library watcher
     doesn't look at it.
+  - A job whose meeting's folder was renamed meanwhile finds it by the id in
+    `meeting.json` and saves there (`Meeting::whereabouts`). If it was deleted,
+    nothing is saved but what the job cost: the folder would come back with one
+    file in it.
   - The lock is held for one load and save, never during a provider request or
     an ffmpeg run. Jobs do the slow part first and then apply the result to
     the meeting as it is by then. Changes to speakers (merging, separating,
@@ -161,6 +166,15 @@ Rules:
     computer through a synced folder; there the sync tool decides which copy
     wins.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
+  The jobs that wait or run are in `queue.json` in the app's own folder
+  (`unfinished.rs`), and the next launch goes on with them, such as with the
+  rest of a pile of imports, or as soon as the library's disk is there. Not in
+  `meeting.json`: another computer with the same synced library would do, and
+  pay for, the same work. For the same reason a stage that is running without
+  being on the list is left alone for six hours. A stage that was
+  running each time the app ended without quitting, three times in a row, fails
+  instead: it may be what makes the app crash, and each try pays for its
+  requests again.
 - Importing copies (or moves) the file as it is, with two exceptions. If
   either fails, the file is imported as it was; only a full disk fails the
   import. Files are imported one after another (`imports.rs` in the app);
@@ -232,10 +246,11 @@ Rules:
   - What moves: everything in the year folders, and from folders of the user's
     own only the meetings. A library can be a folder such as Documents, which
     has other things in it.
-- The app rebuilds the index at launch and then checks the library folder
-  every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
+- The app rebuilds the index at launch (a damaged one is deleted and starts
+  over) and then checks the library folder every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
   that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
-  has a new modification time), were renamed or were deleted outside the app
+  has another modification time, also an older one: a sync tool may bring the
+  transcript after `meeting.json`), were renamed or were deleted outside the app
   (the CLI, Finder, a synced folder) are re-indexed or dropped, and the UI
   gets `library-changed`. Polling instead of file system events: it works
   the same on every platform and on network or synced folders, and a stat
@@ -294,7 +309,10 @@ microphone is recorded the whole time and the popup says so.
    speakers and to the right channel; the microphone goes through a mute gate
    (silent while the user is muted in the call, or while the mute state is
    unknown) to the left channel. One
-   `MediaRecorder` records the tab video plus this stereo audio, in 1-second chunks.
+   `MediaRecorder` records the tab video plus this stereo audio, in 1-second
+   chunks. When it fails, or a chunk can't be read, a new one goes on in a new
+   segment, because a file can't be read past a gap. When that fails too, the
+   recording stops and says so.
 3. Chunks go from the offscreen document through a relay in the service
    worker, over native messaging, to `offrecord-host`. The versioned protocol
    has `hello`/`ready` and `status`, then the sequenced `start`, `chunk`,
@@ -338,6 +356,18 @@ microphone is recorded the whole time and the popup says so.
    for the lock, because a lock freed a moment ago can look held (a child
    process that is starting keeps the open lock file until it starts its
    program, and checks of a session's state take the lock briefly).
+   - Pauses of 0.3 s and more without packets are filled with silence in all
+     three sound files. Apple's player skips them, and the sound would run
+     ahead of the picture. Not shorter ones: the same filter drops sound whose
+     times go back, after a few packets that came late.
+   - A session without any media (the tab was closed while the recording was
+     starting) is deleted: trying again can't help. It leaves a mark too, so
+     that a recorder which comes back after a long break at the very beginning
+     stops and says that nothing was saved (`no_session`, fatal), instead of
+     sending the rest of a session that nobody knows.
+   - A session that is in the library is never saved again, also when its
+     folder could not be deleted: the mark in `.finalized/` stays as long as
+     the folder does.
 5. The pipeline then transcribes, attributes speakers, summarizes and indexes.
 
 Recording stops on **Stop**, when a Meet or Teams page shows that the call
@@ -507,8 +537,9 @@ tested on real calls yet.
    the default input, and follows it when the user picks another one in the
    app. If it can't be opened, the default one is recorded and the call's is
    tried again after a minute. Without any microphone the recording begins all
-   the same and takes the first that is connected; a `mic_device` line in the
-   timeline tells finalizing that there is a voice to keep. A virtual device counts only when it is the system's default too: call
+   the same and takes the first that can be opened (a headset that is just
+   connecting refuses for a moment); a `mic_device` line in the timeline tells
+   finalizing that there is a voice to keep. A virtual device counts only when it is the system's default too: call
    apps install loopback devices of their own ("Microsoft Teams Audio"), which
    have the computer's sound and not the user's voice.
    Both deliver timestamped blocks; a mixer (`offrecord_capture::mixer`)
@@ -587,7 +618,9 @@ noticed, before anyone presses Record:
   and by then Zoom shows its home window, sometimes with a pop-up.
 - If none of the app's windows has been on screen since the call started (it
   was noticed from another desktop), recording starts with a black picture and
-  the window is filmed as soon as the user goes back to it.
+  the window is filmed as soon as the user goes back to it. It starts black too
+  when the window has just given way to another one, which is filmed a moment
+  later.
 
 Floating panels, small windows and, where macOS tells, windows without a title
 (tips) don't count. Titles aren't compared, for the reason detection doesn't:
@@ -1250,12 +1283,14 @@ A transcription provider that is busy or down for a moment (HTTP 429 or 5xx, a
 connection that broke off) is asked twice more, after the time it names in
 `Retry-After`, since one failed part discards a long recording's other parts.
 A spent quota comes as a 429 too and is not asked again. Running out of time
-means a long part has to be shorter, so it is halved instead; a single line of
-speech is asked again then, three times in all (`Transcriber::transcribe_line`).
+means a long part has to be shorter, so it is halved instead; what can't be
+halved (a short recording, a part halved twice) is asked again then, and so is
+a single line of speech, three times in all (`Transcriber::transcribe_line`).
 Any error left after that stops the remaining requests and hands over to the
-next candidate, "bad request" included: what one provider turns down (a language, an option, a size)
-another may take. For notes, a key, balance, quota, outage, refusal or
-malformed-answer error hands over. OpenRouter can also put an error inside a
+next candidate, "bad request" included: what one provider turns down (a
+language, an option, a size) another may take. The same goes for notes: Claude,
+for one, answers with a 400 when the account's spending limit is reached. A
+refusal and a malformed answer hand over too. OpenRouter can also put an error inside a
 200 answer; it counts as a failure, not as a recording without speech. The
 provider that did the work and the failed attempts are recorded in
 `meeting.json`.
@@ -1272,12 +1307,14 @@ the user renamed the meeting; an empty answer is asked for once more.
 ## Usage and costs
 
 Each finished transcription (one record for all its parts, from the provider
-that finished), every answered notes request, empty or unusable answers
-included, and every answered request for speaker names from the video
-becomes a `UsageRecord` (`offrecord_core::usage`): provider, model,
+that finished), every answered notes request, empty, cut off, refused or
+unusable answers included, and every answered request for speaker names from
+the video becomes a `UsageRecord` (`offrecord_core::usage`): provider, model,
 audio length or token counts, and a cost. Estimates count the recording's
 length, not the overlap between parts (only the speech when it goes line by
-line); parts a failed provider already transcribed are not counted. Costs are estimated from a dated price table
+line); parts a failed provider already transcribed are not counted. A model
+that answers under a dated name costs what the one that was asked for does.
+Costs are estimated from a dated price table
 (`offrecord_core::pricing`); OpenRouter reports the real cost (`usage.cost` in
 every answer, for notes and for each transcription part, overlaps included),
 which is used instead. Records are stored in the meeting's `meeting.json` and

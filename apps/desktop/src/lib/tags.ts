@@ -66,6 +66,38 @@ export function tagCounts(meetings: { tags?: string[] }[]): TagCount[] {
     }));
 }
 
+/** A line in the list under the tag field. */
+export type PickerRow =
+  { kind: "tag"; name: string; count: number; on: boolean } | { kind: "new"; name: string };
+
+/**
+ * The tags of the library that have the typed text, and a line that creates a
+ * new one. What Enter takes comes first: the tag that was typed, else one the
+ * meeting doesn't have yet that begins so, else the new one. It never takes
+ * off a tag that only looks like what was typed.
+ */
+export function pickerRows(library: TagCount[], current: string[], query: string): PickerRow[] {
+  const typed = normalizeTag(query);
+  const key = tagKey(query);
+  const rows: PickerRow[] = library
+    .filter((t) => tagKey(t.name).includes(key))
+    .map((t) => ({
+      kind: "tag",
+      name: t.name,
+      count: t.count,
+      on: current.some((c) => sameTag(c, t.name)),
+    }));
+  if (!typed) return rows;
+  const isExact = (r: PickerRow) => tagKey(r.name) === key;
+  const exact = rows.find(isExact);
+  if (!exact) rows.push({ kind: "new", name: typed });
+  const first =
+    exact ??
+    rows.find((r) => r.kind === "tag" && !r.on && tagKey(r.name).startsWith(key)) ??
+    rows.at(-1);
+  return first ? [first, ...rows.filter((r) => r !== first)] : rows;
+}
+
 /** A meeting's tags cleaned up, one per tag (`meeting.json` may be edited by hand). */
 export function uniqueTags(tags: string[]): string[] {
   const seen = new Set<string>();

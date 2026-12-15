@@ -448,7 +448,11 @@ tested on real calls yet.
    at a time, nothing while another recording runs, quiet for the rest of a
    call after "Not now", and the call ends 6 s after that process stops
    recording or playing (device switches are ridden out). No permission is
-   needed for this.
+   needed for this. A recording
+   can take minutes to start, when macOS asks for a permission first. If the
+   call has ended by then, the recording is dropped: the detector numbers
+   recordings (`Detector::take`), and one whose number is not the current one
+   would never be told to stop.
 2. **Prompt.** A small always-on-top window (`prompt.html`, label
    `call-prompt`) appears in the top-right corner without taking focus: app
    icon, "Record this Teams call?", a video / audio only toggle (preset from

@@ -478,12 +478,19 @@ fn ensure(kind: PermissionKind) -> Permission {
 
 /// Records `call_app`'s call; `video` is the choice for this call (the
 /// app's setting or what the prompt changed it to).
-fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool) {
+///
+/// `take` is the detector's number for this recording. The call may end, and
+/// another one begin, before the capture runs: then this is dropped.
+fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool, take: Option<u64>) {
     let state = app.state::<AppState>();
     let calls = app.state::<Calls>();
     let config = state.config();
     let fail = |message: String, permission: Option<PermissionKind>| {
         let mut inner = calls.lock();
+        if inner.detector.take() != take {
+            tracing::info!(app = call_app.id, "the call ended before: {message}");
+            return;
+        }
         inner.detector.recording_stopped(call_app.id);
         let view = app_view(&mut inner, call_app);
         inner.ui = CallUi::Error {
@@ -566,6 +573,14 @@ fn start_recording(app: &AppHandle, call_app: &'static CallApp, video: bool) {
     );
     let mut inner = calls.lock();
     match result {
+        Ok(rec) if inner.detector.take() != take => {
+            drop(inner);
+            tracing::info!(
+                app = call_app.id,
+                "the call ended before its recording began"
+            );
+            rec.discard();
+        }
         Ok(rec) => {
             tracing::info!(
                 app = call_app.id,
@@ -670,10 +685,11 @@ fn begin_recording(
     present(app, &mut inner);
     return_focus(app, &inner);
     sync_menu(app, &mut inner);
+    let take = inner.detector.take();
     drop(inner);
     let video = video.unwrap_or_else(|| wants_video(&app.state::<AppState>().config(), call_app));
     let handle = app.clone();
-    std::thread::spawn(move || start_recording(&handle, call_app, video));
+    std::thread::spawn(move || start_recording(&handle, call_app, video, take));
 }
 
 /// Stops the current recording (call ended, Stop pressed, or an error).
@@ -791,6 +807,10 @@ fn tick(app: &AppHandle, tick_no: u64) {
             Action::Stop(id) => {
                 if inner.recording_app == Some(id) {
                     stop = true;
+                } else if matches!(&inner.ui, CallUi::Starting { app } if app.id == id) {
+                    // It ended first: `start_recording` drops the recording.
+                    inner.ui = CallUi::Hidden;
+                    present(app, &mut inner);
                 }
             }
             Action::Record(_) => {}

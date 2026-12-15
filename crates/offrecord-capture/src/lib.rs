@@ -330,6 +330,14 @@ impl CallRecording {
         recorder.error()
     }
 
+    /// Stops capturing and deletes what was recorded.
+    pub fn discard(mut self) {
+        self.capture = None;
+        if let Some(recorder) = self.recorder.take() {
+            recorder.discard();
+        }
+    }
+
     /// Stops capturing and completes the staging session; the app's staging
     /// watcher finalizes it into the library.
     pub fn stop(mut self, reason: &str) -> Result<PathBuf, String> {

@@ -56,32 +56,37 @@ reviewed and leaves the decision to the user. Work from another session's
 branch goes the same way: that session updates its branch from `main` and
 opens the PR.
 
-A pull request is not ready, and is not reported as ready to merge, until
-its review comments are handled. Codex (`chatgpt-codex-connector[bot]`)
-reviews a pull request a few minutes after it is opened (it reacts with 👍
-when it has nothing to say); pushes do not trigger it again, a
-`@codex review` comment does. People review too.
+A pull request is not ready, and is not reported as ready to merge, until it
+has had an independent review and its review comments are handled. No review
+bot runs here: an agent that did not write the code reviews the diff.
+People review too.
 
-1. After opening a PR, or after asking `@codex review` (step 5), wait for CI
-   and the reviews, then read everything, with `gh api --paginate` (without
-   it only the first 30 items come back):
+1. After opening a PR, have that agent review the whole diff against `main`.
+   Give it the diff and the goal, not your own conclusions. Wait for CI, then
+   read what people wrote, with `gh api --paginate` (without it only the first
+   30 items come back):
    `repos/geragalanin/offrecord/pulls/<n>/comments` (inline),
    `repos/geragalanin/offrecord/pulls/<n>/reviews` (summaries) and
    `repos/geragalanin/offrecord/issues/<n>/comments` (the conversation).
-   Codex's 👍 is a reaction: `repos/geragalanin/offrecord/issues/<n>/reactions`,
-   or on the `@codex review` comment.
 2. Check each claim before acting on it: reproduce it, run it against the
    real service or a test. Reviewers are sometimes right for one case and
    wrong for another.
 3. Fix what is real, with a test where one fits, run the checks above and
    push.
-4. Reply on each thread: what was changed (commit) and how it was checked,
-   or why nothing changed, with the evidence. Then resolve the thread
+4. Reply on each thread people opened: what was changed (commit) and how it
+   was checked, or why nothing changed, with the evidence. Then resolve it
    (GraphQL `resolveReviewThread`; thread ids from
    `pullRequest { reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } }`).
-5. After pushing fixes, ask Codex for another pass (`@codex review`) and
-   repeat until it has nothing left.
-6. Only then say the PR is ready, and say what was not verified.
+5. After pushing fixes, have an agent that did not write them review them
+   once: they can bring problems of their own. Fix what is real there too, but
+   don't ask for a third review.
+6. After the last push, wait for CI and read new comments again. Only then say
+   the PR is ready. Say what the reviews found, what is still open and why,
+   which fixes nobody reviewed and what was not verified.
+7. After the merge, delete the pull request's branch on GitHub without asking.
+   Check first that its last commit is in `origin/main`, and delete it with
+   `git push --force-with-lease=refs/heads/<branch>:<sha> origin :refs/heads/<branch>`,
+   so that a commit pushed meanwhile keeps the branch.
 
 ## Patterns
 

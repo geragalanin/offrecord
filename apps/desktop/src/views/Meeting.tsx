@@ -24,6 +24,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
 import { MeetingDate } from "../components/MeetingDate";
+import { MeetingTitle } from "../components/MeetingTitle";
 import { PlayerColumn } from "../components/PlayerColumn";
 import { MeetingTags } from "../components/Tags";
 import {
@@ -1674,8 +1675,6 @@ export function MeetingView({
   const [tab, setTab] = useState<"notes" | "transcript">(at != null ? "transcript" : "notes");
   const [renaming, setRenaming] = useState<SpeakerRow | null>(null);
   const [merging, setMerging] = useState<SpeakerRow | null>(null);
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [title, setTitle] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmAudioOnly, setConfirmAudioOnly] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -1741,13 +1740,6 @@ export function MeetingView({
     }
   };
 
-  const saveTitle = async () => {
-    setEditingTitle(false);
-    if (title.trim() && title.trim() !== meeting.title) {
-      await api.renameMeeting(meeting.id, title).catch((e) => setActionError(errorText(e)));
-    }
-  };
-
   return (
     <div className="flex h-full flex-col">
       <header className="drag-region flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
@@ -1809,32 +1801,12 @@ export function MeetingView({
       <div className="min-h-0 flex-1 overflow-y-auto lg:overflow-hidden">
         <div className="mx-auto max-w-[1400px] px-6 py-6 lg:flex lg:h-full lg:flex-col lg:pb-0">
           <div className="mb-5 shrink-0">
-            {editingTitle ? (
-              <Input
-                autoFocus
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                onBlur={() => void saveTitle()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void saveTitle();
-                  if (e.key === "Escape") setEditingTitle(false);
-                }}
-                className="h-9 max-w-2xl text-xl font-semibold"
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setTitle(meeting.title);
-                  setEditingTitle(true);
-                }}
-                className="group flex items-center gap-2 text-left text-xl font-semibold tracking-tight"
-                title="Rename"
-              >
-                {meeting.title}
-                <Pencil className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-50" />
-              </button>
-            )}
+            <MeetingTitle
+              key={meeting.id}
+              meetingId={meeting.id}
+              title={meeting.title}
+              onError={setActionError}
+            />
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               {/* One line with the tags, twice as far apart. */}
               <div className="contents text-[13px] text-fg-muted *:mr-1.5">

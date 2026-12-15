@@ -55,31 +55,35 @@ export const Button = forwardRef<
 );
 Button.displayName = "Button";
 
-export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
-  ({ className, ...rest }, ref) => (
-    <input
-      ref={ref}
-      className={clsx(
-        "selectable h-8 w-full rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg outline-none placeholder:text-fg-subtle focus:border-border-strong",
-        className,
-      )}
-      {...rest}
-    />
-  ),
-);
+/**
+ * A text field's look. Focus darkens the 1px border and grows a soft, flat
+ * ring out of it, lighter than the keyboard ring buttons get. `bare` has
+ * neither, for a field its container already frames (a picker's search line).
+ */
+function field(bare: boolean | undefined) {
+  return clsx(
+    "selectable w-full text-[13px] text-fg outline-none placeholder:text-fg-subtle",
+    bare
+      ? "bg-transparent"
+      : "rounded-md border border-border bg-bg ring-0 ring-field-ring transition-[border-color,box-shadow] duration-150 ease-out hover:border-border-strong focus:border-fg-subtle focus:ring-3",
+  );
+}
+
+export const Input = forwardRef<
+  HTMLInputElement,
+  InputHTMLAttributes<HTMLInputElement> & { bare?: boolean }
+>(({ className, bare, ...rest }, ref) => (
+  // Sizes a caller passes win only where no default competes (clsx doesn't
+  // merge Tailwind classes), so a bare field takes its size from the caller.
+  <input ref={ref} className={clsx(field(bare), !bare && "h-8 px-2.5", className)} {...rest} />
+));
 Input.displayName = "Input";
 
-export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  const { className, ...rest } = props;
-  return (
-    <textarea
-      className={clsx(
-        "selectable w-full rounded-md border border-border bg-bg px-2.5 py-2 text-[13px] text-fg outline-none placeholder:text-fg-subtle focus:border-border-strong",
-        className,
-      )}
-      {...rest}
-    />
-  );
+export function Textarea(
+  props: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { bare?: boolean },
+) {
+  const { className, bare, ...rest } = props;
+  return <textarea className={clsx(field(bare), !bare && "px-2.5 py-2", className)} {...rest} />;
 }
 
 export function Spinner({ className }: { className?: string }) {
@@ -157,7 +161,7 @@ export function Select({
       <S.Trigger
         aria-label={ariaLabel}
         className={clsx(
-          "inline-flex h-8 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg outline-none hover:bg-subtle",
+          "inline-flex h-8 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg hover:bg-subtle",
           className,
         )}
       >

@@ -1021,11 +1021,14 @@ export function install() {
         // A new object each time, as a real answer is: the page re-renders.
         if (!card) return structuredClone(detail);
         if (a.id === "m1")
-          return structuredClone({ ...detail, meeting: { ...detail.meeting, tags: card.tags } });
+          return structuredClone({
+            ...detail,
+            meeting: { ...detail.meeting, title: card.title, tags: card.tags },
+          });
         if (a.id === "m4")
           return structuredClone({
             ...reviewed,
-            meeting: { ...reviewed.meeting, tags: card.tags },
+            meeting: { ...reviewed.meeting, title: card.title, tags: card.tags },
           });
         const base =
           stt && (a.id === "m6" || a.id === "m3") ? withoutVoices(detail, a.id === "m6") : detail;
@@ -1108,6 +1111,14 @@ export function install() {
           void invalidateAll();
         }, 3000);
         setTimeout(() => void invalidateAll());
+        return null;
+      }
+      case "rename_meeting": {
+        const title = String(a.title ?? "").trim();
+        if (!title) throw "The title is empty.";
+        const card = cards.find((c) => c.id === a.id);
+        if (card) card.title = title;
+        changed();
         return null;
       }
       case "set_meeting_date": {

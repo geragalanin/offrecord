@@ -110,6 +110,11 @@ export function either(names: string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${last}` : last;
 }
 
+/** Text typed into a one-line field: pasted line breaks become spaces. */
+export function oneLine(text: string): string {
+  return text.replace(/[^\S\n\r]*[\n\r]+\s*/g, " ");
+}
+
 export function initials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   const first = words[0]?.[0] ?? "?";

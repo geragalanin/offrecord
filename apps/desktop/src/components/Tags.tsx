@@ -109,6 +109,9 @@ function TagPicker({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Keys that pick text while composing (Japanese, Chinese) are not for the
+    // list; Safari sends the last Enter after the composition, with keyCode 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((i) => Math.min(i + 1, rows.length - 1));
@@ -155,7 +158,8 @@ function TagPicker({
             onKeyDown={onKeyDown}
             placeholder={library.length ? "Find or create a tag" : "New tag"}
             aria-label="Tag"
-            className="h-7 border-0 px-1.5 focus:border-0"
+            bare
+            className="h-7 px-1.5"
           />
         </div>
         <div className="max-h-64 overflow-y-auto p-1" role="listbox" aria-label="Tags">

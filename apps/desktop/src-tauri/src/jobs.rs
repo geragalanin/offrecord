@@ -94,6 +94,15 @@ impl Job {
         }
     }
 
+    fn dir(&self) -> Option<&Path> {
+        match self {
+            Self::Finalize(_) => None,
+            Self::Transcribe { dir, .. }
+            | Self::NameSpeakers { dir, .. }
+            | Self::Summarize { dir, .. } => Some(dir),
+        }
+    }
+
     /// The same job with the meeting's folder as it is now: it may have been
     /// renamed while the job waited.
     fn at(mut self, place: PathBuf) -> Self {
@@ -385,21 +394,6 @@ pub fn spawn_library_watcher(app: AppHandle) {
                 last = None;
                 continue;
             };
-            // The library's disk was not there at launch, or a meeting could
-            // not be read then.
-            let is_new = last.is_none();
-            let app2 = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                let state = app2.state::<AppState>();
-                if state.unfinished.lock().expect("lock").left().0.is_empty() {
-                    return;
-                }
-                if is_new {
-                    state.rebuild_index();
-                }
-                resume_interrupted(&state);
-            })
-            .await;
             let scan = library.clone();
             let Ok(now) =
                 tauri::async_runtime::spawn_blocking(move || index::LibrarySnapshot::take(&scan))
@@ -409,18 +403,39 @@ pub fn spawn_library_watcher(app: AppHandle) {
             };
             // A new library folder was just indexed from scratch; only
             // later changes count.
-            if let Some((dir, before)) = &last
-                && *dir == library
-            {
-                let changes = index::diff_snapshots(before, &now);
-                if !changes.is_empty() {
-                    let app2 = app.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        app2.state::<AppState>().apply_library_changes(&changes)
-                    })
-                    .await;
-                    notify(&app, None);
+            let changes = match &last {
+                Some((dir, before)) if *dir == library => {
+                    let changes = index::diff_snapshots(before, &now);
+                    if changes.is_empty() {
+                        None
+                    } else {
+                        Some(changes)
+                    }
                 }
+                _ => None,
+            };
+            let is_new = last.as_ref().is_none_or(|(dir, _)| *dir != library);
+            if is_new || changes.is_some() {
+                let app2 = app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let state = app2.state::<AppState>();
+                    let is_changed = changes.is_some();
+                    if let Some(changes) = changes {
+                        state.apply_library_changes(&changes);
+                    }
+                    // Jobs that could not be queued at launch: the library's
+                    // disk was not there, or a meeting could not be read.
+                    if !state.unfinished.lock().expect("lock").left().0.is_empty() {
+                        if is_new {
+                            state.rebuild_index();
+                        }
+                        resume_interrupted(&state);
+                    }
+                    if is_changed {
+                        notify(&app2, None);
+                    }
+                })
+                .await;
             }
             last = Some((library, now));
         }
@@ -493,12 +508,22 @@ pub fn resume_interrupted(state: &AppState) {
         let row = index::get_meeting(&state.index.lock().expect("index lock"), &id);
         let row = match row {
             Ok(Some(row)) => row,
-            // Deleted, or in another library.
             Ok(None) => {
-                forget(&id);
+                // Its meeting.json is there and can't be read: a sync tool is
+                // still bringing it. Tried again when the library changes
+                // (`spawn_library_watcher`).
+                let is_there = job.dir().is_some_and(|dir| {
+                    dir.join("meeting.json").is_file() && Meeting::load(dir).is_err()
+                });
+                if is_there {
+                    tracing::warn!(meeting = %id, "a waiting job stays: meeting.json can't be read");
+                    had_job.insert(id);
+                } else {
+                    // Deleted, or in another library.
+                    forget(&id);
+                }
                 continue;
             }
-            // Asked again in a moment (`spawn_library_watcher`).
             Err(e) => {
                 tracing::warn!(meeting = %id, "a waiting job stays: {e}");
                 had_job.insert(id);
@@ -536,7 +561,8 @@ pub fn resume_interrupted(state: &AppState) {
         let Ok(m) = Meeting::load(&dir) else {
             continue;
         };
-        if had_job.contains(&m.id) {
+        // Busy: already queued since the launch.
+        if had_job.contains(&m.id) || state.busy.lock().expect("lock").contains(&m.id) {
             continue;
         }
         let id = m.id.clone();

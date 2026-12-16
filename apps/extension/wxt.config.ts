@@ -28,6 +28,7 @@ export default defineConfig({
     version_name: appVersion(),
     description: "Record Google Meet and Microsoft Teams calls to your own computer.",
     key: PUBLIC_KEY,
+    // Only the major version: lib/self-update.ts compares no more.
     minimum_chrome_version: "126",
     permissions: ["tabCapture", "offscreen", "activeTab", "nativeMessaging", "storage"],
     action: { default_title: "Offrecord" },

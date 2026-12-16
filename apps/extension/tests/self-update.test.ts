@@ -116,9 +116,18 @@ describe("after an update of the app", () => {
   });
 
   it("waits for a page that is loading, which may be a call, unless it never ends", async () => {
-    updateApp();
-    chrome.tabs.set(CALL, { id: CALL, url: "https://meet.google.com/", status: "loading" });
+    chrome.tabs.set(CALL, { id: CALL, url: "https://example.com/", status: "loading" });
     chrome.pageStatus(CALL, "loading");
+    chrome.pageStatus(CALL, "complete");
+    await wait(60_000);
+    updateApp();
+    // On its way to another page: Chrome tells only once the server answers.
+    chrome.tabs.set(CALL, { id: CALL, url: "https://example.com/", status: "loading" });
+    await browse();
+    expect(chrome.reload).not.toHaveBeenCalled();
+    await wait(20_000);
+    chrome.pageStatus(CALL, "loading");
+    await wait(20_000);
     await browse();
     expect(chrome.reload).not.toHaveBeenCalled();
     await wait(30_000);

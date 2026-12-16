@@ -192,7 +192,9 @@ export class FakeChrome {
     return {
       get: async (key: string) => (key in store ? { [key]: copy(store[key]) } : {}),
       set: async (values: Record<string, unknown>) => void Object.assign(store, copy(values)),
-      remove: async (key: string) => void delete store[key],
+      remove: async (keys: string | string[]) => {
+        for (const key of [keys].flat()) delete store[key];
+      },
     };
   }
 

@@ -24,6 +24,7 @@ const HOST = import.meta.env.MODE === "development" ? HOST_NAME_DEV : HOST_NAME;
 const STATE_KEY = "recorder";
 const OPTIONS_KEY = "options";
 const CALL_PREFIX = "call:";
+const LOADING_PREFIX = "loading:";
 const PAGE_KEY = "call-page";
 const MIN_FREE_BYTES = 1024 * 1024 * 1024;
 /** How often a call page that may be going away is asked for an answer. */
@@ -47,9 +48,6 @@ export default defineBackground(() => {
   // must not begin a second one, whose failure would end the first.
   let starting = false;
   let checkingPage = false;
-  // In memory: Chrome stops an idle worker only after PAGE_LOAD_MS, so a tab
-  // missing here after a restart has been loading for longer.
-  const loadingSince = new Map<number, number>();
 
   // In the session storage, not in memory: Chrome may restart the worker in
   // the middle of a call, and the page reports only changes.
@@ -401,6 +399,19 @@ export default defineBackground(() => {
   }
 
   /**
+   * The tab has not been loading for long. Chrome tells that a page loads only
+   * once its server has answered, so a tab still waiting for that counts from
+   * when it is first seen here. In the session storage, or a page that never
+   * ends would start anew with every worker.
+   */
+  async function loadsNow(tabId = -1): Promise<boolean> {
+    const key = `${LOADING_PREFIX}${tabId}`;
+    const since = (await browser.storage.session.get(key))[key] as number | undefined;
+    if (since === undefined) await browser.storage.session.set({ [key]: Date.now() });
+    return since === undefined || Date.now() - since < PAGE_LOAD_MS;
+  }
+
+  /**
    * Reloading the extension now would be noticed. It ends a recording, closes
    * the popup and the setup page, forgets an error the user may not have seen
    * and the news of a saved recording, and leaves open call pages without a
@@ -409,8 +420,8 @@ export default defineBackground(() => {
   async function inUse(): Promise<boolean> {
     const tabs = await browser.tabs.query({});
     // May become a call page any moment.
-    const loadsNow = (id = -1) => Date.now() - (loadingSince.get(id) ?? 0) < PAGE_LOAD_MS;
-    if (tabs.some((tab) => tab.status === "loading" && loadsNow(tab.id))) return true;
+    const loading = tabs.filter((tab) => tab.status === "loading").map((tab) => loadsNow(tab.id));
+    if ((await Promise.all(loading)).includes(true)) return true;
     const answers = Promise.all(tabs.map((tab) => tab.id !== undefined && askPage(tab.id)));
     const silence = new Promise<true[]>((resolve) =>
       setTimeout(() => resolve([true]), PAGE_ANSWER_MS),
@@ -522,13 +533,16 @@ export default defineBackground(() => {
 
   browser.tabs.onUpdated.addListener((tabId, change) => {
     void checkPage(tabId);
-    if (change.status === "loading") loadingSince.set(tabId, Date.now());
-    if (change.status === "complete") void updateSelf();
+    const key = `${LOADING_PREFIX}${tabId}`;
+    if (change.status === "loading") void browser.storage.session.set({ [key]: Date.now() });
+    if (change.status === "complete") {
+      void browser.storage.session.remove(key);
+      void updateSelf();
+    }
   });
 
   browser.tabs.onRemoved.addListener(async (tabId) => {
-    loadingSince.delete(tabId);
-    await browser.storage.session.remove(`${CALL_PREFIX}${tabId}`);
+    await browser.storage.session.remove([`${CALL_PREFIX}${tabId}`, `${LOADING_PREFIX}${tabId}`]);
     const state = await getState();
     if (state.tabId === tabId) await stop("tab-closed");
     void updateSelf();

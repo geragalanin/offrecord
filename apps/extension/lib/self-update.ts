@@ -1,4 +1,4 @@
-/** How often the folder is looked at; the worker wakes for every page the user opens. */
+/** How often a running worker looks at the folder while there is nothing new. */
 const CHECK_MS = 60_000;
 /** A call page that has just loaded answers only after a moment. */
 const SETTLE_MS = 1000;
@@ -12,11 +12,17 @@ interface Extension {
   inUse: () => Promise<boolean>;
 }
 
-/** The version in the extension's folder; `null` while the app is being replaced. */
+/**
+ * The version in the extension's folder; `null` while the app is being
+ * replaced, and when this Chrome is too old for it: Chrome would switch the
+ * extension off instead of keeping the version that works.
+ */
 async function versionOnDisk(): Promise<string | null> {
   try {
     const url = browser.runtime.getURL("/manifest.json" as "/popup.html");
     const manifest = await (await fetch(url, { cache: "no-store" })).json();
+    const chrome = Number(navigator.userAgent.match(/Chrome\/(\d+)/)?.[1]);
+    if (Number.parseInt(manifest.minimum_chrome_version, 10) > chrome) return null;
     return manifest.version_name ?? manifest.version ?? null;
   } catch {
     return null;

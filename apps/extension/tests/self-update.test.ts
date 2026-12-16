@@ -94,15 +94,48 @@ describe("after an update of the app", () => {
     await browse();
     expect(chrome.reload).not.toHaveBeenCalled();
     chrome.closeTab(CALL);
+    await browse();
+    // The popup still says that the recording was saved.
+    expect(chrome.reload).not.toHaveBeenCalled();
+    await wait(2 * 60_000);
+    await browse();
+    expect(chrome.reload).toHaveBeenCalledOnce();
+  });
+
+  it("waits for a call page that Chrome has frozen", async () => {
+    chrome.tabs.set(CALL, { id: CALL, url: "https://meet.google.com/", status: "complete" });
+    chrome.freeze(CALL);
+    updateApp();
+    await browse();
+    // Longer than it waits for the answers.
+    await wait(10_000);
+    expect(chrome.reload).not.toHaveBeenCalled();
+    chrome.closeTab(CALL);
     await wait();
     expect(chrome.reload).toHaveBeenCalledOnce();
   });
 
-  it("waits for a page that is still loading, which may be a call", async () => {
+  it("waits for a page that is loading, which may be a call, unless it never ends", async () => {
     updateApp();
     chrome.tabs.set(CALL, { id: CALL, url: "https://meet.google.com/", status: "loading" });
+    chrome.pageStatus(CALL, "loading");
     await browse();
     expect(chrome.reload).not.toHaveBeenCalled();
+    await wait(30_000);
+    await browse();
+    expect(chrome.reload).toHaveBeenCalledOnce();
+  });
+
+  it("stays with the version that works when Chrome is too old for the new one", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 Chrome/158.0.0.0 Safari/537.36" });
+    updateApp();
+    chrome.minimumChrome = "159";
+    await browse();
+    expect(chrome.reload).not.toHaveBeenCalled();
+    await wait(60_000);
+    chrome.minimumChrome = "158";
+    await browse();
+    expect(chrome.reload).toHaveBeenCalledOnce();
   });
 
   it("does not reload under a start that began while it was looking", async () => {
@@ -116,12 +149,19 @@ describe("after an update of the app", () => {
     expect(chrome.reload).not.toHaveBeenCalled();
   });
 
-  it("does not close the popup or the setup page", async () => {
+  it("does not close the popup", async () => {
     updateApp();
     await chrome.clickIcon();
-    chrome.openSetup();
     await browse();
+    expect(chrome.reload).not.toHaveBeenCalled();
     chrome.closePopup();
+    await browse();
+    expect(chrome.reload).toHaveBeenCalledOnce();
+  });
+
+  it("does not close the setup page", async () => {
+    updateApp();
+    chrome.openSetup();
     await browse();
     expect(chrome.reload).not.toHaveBeenCalled();
     chrome.closeSetup();

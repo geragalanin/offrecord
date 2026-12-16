@@ -421,10 +421,12 @@ reload it first.
 
 The extension ships inside the app, so an update of the app replaces its files,
 but Chrome reads a folder loaded with **Load unpacked** only when it starts.
-The extension therefore looks after itself (`lib/self-update.ts`): when a page
-has loaded or a tab is closed, at most once a minute, it reads `manifest.json`
+The extension therefore looks after itself (`lib/self-update.ts`): when its
+worker starts, a page has loaded or a tab is closed, it reads `manifest.json`
 from its folder, and reloads itself (`runtime.reload`) when that has another
-version than the one running. Checked in Chrome 158 (December 2026):
+version than the one running. A running worker looks once a minute while there
+is nothing new, and at each of these moments while an update waits. How Chrome
+reloads was checked in December 2026:
 
 - **Only when the app's helper has the same version.** Chrome switches off an
   extension that it reloads from a folder with a file missing, and it stays off
@@ -432,14 +434,20 @@ version than the one running. Checked in Chrome 158 (December 2026):
   manifest alone is not enough: the app copies `offrecord-host` to `bin/` when
   it starts, with its files in place. This also leaves alone an extension loaded
   from another folder, such as a source checkout.
-- **Only when nobody would notice.** A reload ends a recording, closes the popup
-  and the setup page, and forgets an error nobody has seen. Call pages that are
-  open lose the extension until they are reloaded, so it waits until they are
-  closed, and for pages still loading, which may be one. On other tabs the click
-  that let the extension record them has to be repeated.
-- **Not with Developer mode off.** Chrome switches such an extension off when it
-  reloads, and the extension can't tell the mode. Getting started says to leave
-  it on.
+- **Only when this Chrome is new enough for it.** Chrome switches the extension
+  off too when the new manifest asks for a later `minimum_chrome_version`.
+- **Only when hardly anybody would notice.** A reload ends a recording, closes
+  the popup and the setup page, and forgets the last error and, for the two
+  minutes it is news, that a recording was saved. An error waits until its card
+  is closed, the popup is opened or the next recording starts: only these tell
+  that it was seen. Call pages that are open lose the extension until they are
+  reloaded, so it waits until they are closed, and up to 30 seconds for pages
+  still loading, which may be one. With a Meet or Teams tab open all day, the
+  update comes when the browser restarts. On other tabs the click that let the
+  extension record them has to be repeated.
+- **Developer mode has to stay on.** With it off, Chrome switches the extension
+  off when it reloads, and the extension can't tell the mode. Settings → Chrome
+  extension and Getting started say to leave it on.
 
 A Chrome Web Store listing (ROADMAP) would leave updates to Chrome.
 

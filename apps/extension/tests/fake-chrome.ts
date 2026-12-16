@@ -40,6 +40,8 @@ export class FakeChrome {
   app = { library_configured: true, host_version: VERSION, delay: 0 };
   /** The version in the extension's folder; `null` while the app is being replaced. */
   onDisk: string | null = VERSION;
+  /** The oldest Chrome that the version in the folder works with. */
+  minimumChrome = "126";
   /** The extension has reloaded itself. */
   readonly reload = vi.fn();
   /** What the recorder was told. */
@@ -52,7 +54,13 @@ export class FakeChrome {
   async startWorker(): Promise<void> {
     vi.stubGlobal("fetch", async () => {
       if (this.onDisk === null) throw new TypeError("Failed to fetch");
-      return { json: async () => ({ version: "1.0.0", version_name: this.onDisk }) };
+      return {
+        json: async () => ({
+          version: "1.0.0",
+          version_name: this.onDisk,
+          minimum_chrome_version: this.minimumChrome,
+        }),
+      };
     });
     const { default: worker } = await this.load(
       this.open("worker"),
@@ -99,6 +107,11 @@ export class FakeChrome {
     this.tabs.delete(tabId);
     this.contexts = this.contexts.filter((c) => c.tabId !== tabId);
     for (const listener of this.removed) listener(tabId);
+  }
+
+  /** Chrome has frozen the page in the tab: it gets messages and doesn't answer. */
+  freeze(tabId: number): void {
+    this.open("page", tabId).listeners.push(() => true);
   }
 
   /** The page about the microphone, in a tab of its own. */

@@ -12,6 +12,7 @@ import {
   type PageMessage,
   type RecorderState,
   type RecordOptions,
+  SAVED_NEWS_MS,
   type StartHint,
   type StartResult,
 } from "@/lib/messages";
@@ -29,6 +30,8 @@ const MIN_FREE_BYTES = 1024 * 1024 * 1024;
 const PAGE_CHECK_MS = 1000;
 /** A page that doesn't answer in this time is frozen, not without our script. */
 const PAGE_ANSWER_MS = 2000;
+/** A page that loads for longer is stuck, or never ends, like a camera's picture. */
+const PAGE_LOAD_MS = 30_000;
 
 /** The call page that the recording follows; none when another tab is recorded. */
 interface CallPage {
@@ -44,6 +47,9 @@ export default defineBackground(() => {
   // must not begin a second one, whose failure would end the first.
   let starting = false;
   let checkingPage = false;
+  // In memory: Chrome stops an idle worker only after PAGE_LOAD_MS, so a tab
+  // missing here after a restart has been loading for longer.
+  const loadingSince = new Map<number, number>();
 
   // In the session storage, not in memory: Chrome may restart the worker in
   // the middle of a call, and the page reports only changes.
@@ -396,13 +402,15 @@ export default defineBackground(() => {
 
   /**
    * Reloading the extension now would be noticed. It ends a recording, closes
-   * the popup and the setup page, forgets an error nobody has seen, and leaves
-   * open call pages without a working button until they are reloaded.
+   * the popup and the setup page, forgets an error the user may not have seen
+   * and the news of a saved recording, and leaves open call pages without a
+   * working button until they are reloaded.
    */
   async function inUse(): Promise<boolean> {
     const tabs = await browser.tabs.query({});
     // May become a call page any moment.
-    if (tabs.some((tab) => tab.status === "loading")) return true;
+    const loadsNow = (id = -1) => Date.now() - (loadingSince.get(id) ?? 0) < PAGE_LOAD_MS;
+    if (tabs.some((tab) => tab.status === "loading" && loadsNow(tab.id))) return true;
     const answers = Promise.all(tabs.map((tab) => tab.id !== undefined && askPage(tab.id)));
     const silence = new Promise<true[]>((resolve) =>
       setTimeout(() => resolve([true]), PAGE_ANSWER_MS),
@@ -414,7 +422,8 @@ export default defineBackground(() => {
     });
     if (open.length > 0) return true;
     const state = await getState();
-    return starting || state.status !== "idle" || state.error !== undefined;
+    const savedNow = Date.now() - (state.lastSavedAt ?? 0) < SAVED_NEWS_MS;
+    return starting || state.status !== "idle" || state.error !== undefined || savedNow;
   }
 
   const updateSelf = selfUpdater({
@@ -513,10 +522,12 @@ export default defineBackground(() => {
 
   browser.tabs.onUpdated.addListener((tabId, change) => {
     void checkPage(tabId);
+    if (change.status === "loading") loadingSince.set(tabId, Date.now());
     if (change.status === "complete") void updateSelf();
   });
 
   browser.tabs.onRemoved.addListener(async (tabId) => {
+    loadingSince.delete(tabId);
     await browser.storage.session.remove(`${CALL_PREFIX}${tabId}`);
     const state = await getState();
     if (state.tabId === tabId) await stop("tab-closed");

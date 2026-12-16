@@ -12,20 +12,27 @@ import {
   type PageMessage,
   type RecorderState,
   type RecordOptions,
+  SAVED_NEWS_MS,
   type StartHint,
   type StartResult,
 } from "@/lib/messages";
 import { type CallPlatform, platformForUrl } from "@/lib/platforms";
+import { selfUpdater } from "@/lib/self-update";
 import { TOGGLE_COMMAND, toggleShortcut } from "@/lib/shortcut";
 
 const HOST = import.meta.env.MODE === "development" ? HOST_NAME_DEV : HOST_NAME;
 const STATE_KEY = "recorder";
 const OPTIONS_KEY = "options";
 const CALL_PREFIX = "call:";
+const LOADING_PREFIX = "loading:";
 const PAGE_KEY = "call-page";
 const MIN_FREE_BYTES = 1024 * 1024 * 1024;
 /** How often a call page that may be going away is asked for an answer. */
 const PAGE_CHECK_MS = 1000;
+/** A page that doesn't answer in this time is frozen, not without our script. */
+const PAGE_ANSWER_MS = 2000;
+/** A page that loads for longer is stuck, or never ends, like a camera's picture. */
+const PAGE_LOAD_MS = 30_000;
 
 /** The call page that the recording follows; none when another tab is recorded. */
 interface CallPage {
@@ -35,7 +42,8 @@ interface CallPage {
 
 export default defineBackground(() => {
   const manifest = browser.runtime.getManifest();
-  const client = `offrecord-extension/${manifest.version_name ?? manifest.version}`;
+  const version = manifest.version_name ?? manifest.version;
+  const client = `offrecord-extension/${version}`;
   // A start takes a second or two. Another click or key press in that time
   // must not begin a second one, whose failure would end the first.
   let starting = false;
@@ -390,6 +398,51 @@ export default defineBackground(() => {
     }
   }
 
+  /**
+   * The tab has not been loading for long. Chrome tells that a page loads only
+   * once its server has answered, so a tab still waiting for that counts from
+   * when it is first seen here. In the session storage, or a page that never
+   * ends would start anew with every worker.
+   */
+  async function loadsNow(tabId = -1): Promise<boolean> {
+    const key = `${LOADING_PREFIX}${tabId}`;
+    const since = (await browser.storage.session.get(key))[key] as number | undefined;
+    if (since === undefined) await browser.storage.session.set({ [key]: Date.now() });
+    return since === undefined || Date.now() - since < PAGE_LOAD_MS;
+  }
+
+  /**
+   * Reloading the extension now would be noticed. It ends a recording, closes
+   * the popup and the setup page, forgets an error the user may not have seen
+   * and the news of a saved recording, and leaves open call pages without a
+   * working button until they are reloaded.
+   */
+  async function inUse(): Promise<boolean> {
+    const tabs = await browser.tabs.query({});
+    // May become a call page any moment.
+    const loading = tabs.filter((tab) => tab.status === "loading").map((tab) => loadsNow(tab.id));
+    if ((await Promise.all(loading)).includes(true)) return true;
+    const answers = Promise.all(tabs.map((tab) => tab.id !== undefined && askPage(tab.id)));
+    const silence = new Promise<true[]>((resolve) =>
+      setTimeout(() => resolve([true]), PAGE_ANSWER_MS),
+    );
+    if ((await Promise.race([answers, silence])).some(Boolean)) return true;
+    const { ContextType } = browser.runtime;
+    const open = await browser.runtime.getContexts({
+      contextTypes: [ContextType.POPUP, ContextType.TAB],
+    });
+    if (open.length > 0) return true;
+    const state = await getState();
+    const savedNow = Date.now() - (state.lastSavedAt ?? 0) < SAVED_NEWS_MS;
+    return starting || state.status !== "idle" || state.error !== undefined || savedNow;
+  }
+
+  const updateSelf = selfUpdater({
+    running: version,
+    appVersion: async () => (await hostStatus()).hostVersion,
+    inUse,
+  });
+
   browser.runtime.onMessage.addListener((raw, sender, sendResponse) => {
     if (raw?.target === "offscreen") return;
     if (raw?.target === "background") {
@@ -478,12 +531,21 @@ export default defineBackground(() => {
     if (tab?.id !== undefined) await start(tab.id);
   });
 
-  browser.tabs.onUpdated.addListener((tabId) => void checkPage(tabId));
+  browser.tabs.onUpdated.addListener((tabId, change) => {
+    void checkPage(tabId);
+    const key = `${LOADING_PREFIX}${tabId}`;
+    if (change.status === "loading") void browser.storage.session.set({ [key]: Date.now() });
+    if (change.status === "complete") {
+      void browser.storage.session.remove(key);
+      void updateSelf();
+    }
+  });
 
   browser.tabs.onRemoved.addListener(async (tabId) => {
-    await browser.storage.session.remove(`${CALL_PREFIX}${tabId}`);
+    await browser.storage.session.remove([`${CALL_PREFIX}${tabId}`, `${LOADING_PREFIX}${tabId}`]);
     const state = await getState();
     if (state.tabId === tabId) await stop("tab-closed");
+    void updateSelf();
   });
 
   browser.runtime.onInstalled.addListener((details) => {
@@ -499,5 +561,6 @@ export default defineBackground(() => {
     if (state.status !== "idle" && !(await hasOffscreen())) {
       await setIdle(state.tabId, { error: "The recording was interrupted." });
     }
+    void updateSelf();
   })();
 });

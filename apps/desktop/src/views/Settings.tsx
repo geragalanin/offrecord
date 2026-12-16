@@ -840,7 +840,8 @@ export function ExtensionGuide({ info }: { info: AppInfo }) {
         </div>
       </Step>
       <Step n={2} title="Turn on Developer mode">
-        The switch is in the top-right corner of that page.
+        The switch is in the top-right corner of that page. Leave it on: without it, Chrome switches
+        the extension off when it updates.
       </Step>
       <Step n={3} title="Drag the Offrecord extension folder onto that page">
         {info.extension_dir ? (

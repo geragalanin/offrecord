@@ -10,6 +10,7 @@ import {
   type PageMessage,
   type RecorderState,
   type RecordOptions,
+  SAVED_NEWS_MS,
   type StartResult,
   type StateReply,
 } from "@/lib/messages";
@@ -36,9 +37,6 @@ let onPage = false;
 let pageSilent = false;
 let error: string | null = null;
 let asking = false;
-
-/** "Last recording saved" is news for this long, about what processing a call takes. */
-const SAVED_NEWS_MS = 2 * 60_000;
 
 function saveOptions(changes: Partial<RecordOptions>): void {
   options = { ...options, ...changes };

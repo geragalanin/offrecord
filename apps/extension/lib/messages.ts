@@ -32,6 +32,9 @@ export interface CallParticipants {
   others?: number;
 }
 
+/** "Last recording saved" is news for this long, about what processing a call takes. */
+export const SAVED_NEWS_MS = 2 * 60_000;
+
 export type RecorderStatus = "idle" | "starting" | "recording" | "stopping";
 
 export interface RecorderState {

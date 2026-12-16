@@ -16,6 +16,7 @@ import {
   type StartResult,
 } from "@/lib/messages";
 import { type CallPlatform, platformForUrl } from "@/lib/platforms";
+import { selfUpdater } from "@/lib/self-update";
 import { TOGGLE_COMMAND, toggleShortcut } from "@/lib/shortcut";
 
 const HOST = import.meta.env.MODE === "development" ? HOST_NAME_DEV : HOST_NAME;
@@ -26,6 +27,8 @@ const PAGE_KEY = "call-page";
 const MIN_FREE_BYTES = 1024 * 1024 * 1024;
 /** How often a call page that may be going away is asked for an answer. */
 const PAGE_CHECK_MS = 1000;
+/** A page that doesn't answer in this time is frozen, not without our script. */
+const PAGE_ANSWER_MS = 2000;
 
 /** The call page that the recording follows; none when another tab is recorded. */
 interface CallPage {
@@ -35,7 +38,8 @@ interface CallPage {
 
 export default defineBackground(() => {
   const manifest = browser.runtime.getManifest();
-  const client = `offrecord-extension/${manifest.version_name ?? manifest.version}`;
+  const version = manifest.version_name ?? manifest.version;
+  const client = `offrecord-extension/${version}`;
   // A start takes a second or two. Another click or key press in that time
   // must not begin a second one, whose failure would end the first.
   let starting = false;
@@ -390,6 +394,35 @@ export default defineBackground(() => {
     }
   }
 
+  /**
+   * Reloading the extension now would be noticed. It ends a recording, closes
+   * the popup and the setup page, forgets an error nobody has seen, and leaves
+   * open call pages without a working button until they are reloaded.
+   */
+  async function inUse(): Promise<boolean> {
+    const tabs = await browser.tabs.query({});
+    // May become a call page any moment.
+    if (tabs.some((tab) => tab.status === "loading")) return true;
+    const answers = Promise.all(tabs.map((tab) => tab.id !== undefined && askPage(tab.id)));
+    const silence = new Promise<true[]>((resolve) =>
+      setTimeout(() => resolve([true]), PAGE_ANSWER_MS),
+    );
+    if ((await Promise.race([answers, silence])).some(Boolean)) return true;
+    const { ContextType } = browser.runtime;
+    const open = await browser.runtime.getContexts({
+      contextTypes: [ContextType.POPUP, ContextType.TAB],
+    });
+    if (open.length > 0) return true;
+    const state = await getState();
+    return starting || state.status !== "idle" || state.error !== undefined;
+  }
+
+  const updateSelf = selfUpdater({
+    running: version,
+    appVersion: async () => (await hostStatus()).hostVersion,
+    inUse,
+  });
+
   browser.runtime.onMessage.addListener((raw, sender, sendResponse) => {
     if (raw?.target === "offscreen") return;
     if (raw?.target === "background") {
@@ -478,12 +511,16 @@ export default defineBackground(() => {
     if (tab?.id !== undefined) await start(tab.id);
   });
 
-  browser.tabs.onUpdated.addListener((tabId) => void checkPage(tabId));
+  browser.tabs.onUpdated.addListener((tabId, change) => {
+    void checkPage(tabId);
+    if (change.status === "complete") void updateSelf();
+  });
 
   browser.tabs.onRemoved.addListener(async (tabId) => {
     await browser.storage.session.remove(`${CALL_PREFIX}${tabId}`);
     const state = await getState();
     if (state.tabId === tabId) await stop("tab-closed");
+    void updateSelf();
   });
 
   browser.runtime.onInstalled.addListener((details) => {
@@ -499,5 +536,6 @@ export default defineBackground(() => {
     if (state.status !== "idle" && !(await hasOffscreen())) {
       await setIdle(state.tabId, { error: "The recording was interrupted." });
     }
+    void updateSelf();
   })();
 });

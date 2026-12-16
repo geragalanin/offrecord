@@ -417,6 +417,32 @@ open before the extension was installed or updated doesn't answer, and neither
 its mute button nor the end of the call can be read, so the popup says to
 reload it first.
 
+### Updating the extension
+
+The extension ships inside the app, so an update of the app replaces its files,
+but Chrome reads a folder loaded with **Load unpacked** only when it starts.
+The extension therefore looks after itself (`lib/self-update.ts`): when a page
+has loaded or a tab is closed, at most once a minute, it reads `manifest.json`
+from its folder, and reloads itself (`runtime.reload`) when that has another
+version than the one running. Checked in Chrome 158 (December 2026):
+
+- **Only when the app's helper has the same version.** Chrome switches off an
+  extension that it reloads from a folder with a file missing, and it stays off
+  until the user reloads it by hand. An installer may be halfway through, so the
+  manifest alone is not enough: the app copies `offrecord-host` to `bin/` when
+  it starts, with its files in place. This also leaves alone an extension loaded
+  from another folder, such as a source checkout.
+- **Only when nobody would notice.** A reload ends a recording, closes the popup
+  and the setup page, and forgets an error nobody has seen. Call pages that are
+  open lose the extension until they are reloaded, so it waits until they are
+  closed, and for pages still loading, which may be one. On other tabs the click
+  that let the extension record them has to be repeated.
+- **Not with Developer mode off.** Chrome switches such an extension off when it
+  reloads, and the extension can't tell the mode. Getting started says to leave
+  it on.
+
+A Chrome Web Store listing (ROADMAP) would leave updates to Chrome.
+
 ### The pill on the call page
 
 The pill (**Record**, the running time with **Stop**, "Saving…", "Saved") is

@@ -6,7 +6,7 @@ type Listener = (message: unknown, sender: { tab?: { id: number } }, respond: Re
 
 /** A place our code runs in. */
 interface Context {
-  kind: "worker" | "page" | "popup" | "recorder";
+  kind: "worker" | "page" | "popup" | "recorder" | "setup";
   tabId?: number;
   listeners: Listener[];
 }
@@ -16,6 +16,9 @@ interface Tab {
   url: string;
   status: "loading" | "complete";
 }
+
+/** The version Chrome runs. */
+export const VERSION = "1.0.0-rc.1";
 
 const NOT_INVOKED =
   "Extension has not been invoked for the current page (see activeTab permission). Chrome pages cannot be captured.";
@@ -34,13 +37,23 @@ export class FakeChrome {
   readonly tabs = new Map<number, Tab>();
   activeTab = 0;
   /** What the app answers about itself, and after how long. */
-  app = { library_configured: true, delay: 0 };
+  app = { library_configured: true, host_version: VERSION, delay: 0 };
+  /** The version in the extension's folder; `null` while the app is being replaced. */
+  onDisk: string | null = VERSION;
+  /** The extension has reloaded itself. */
+  readonly reload = vi.fn();
   /** What the recorder was told. */
   readonly commands: OffscreenCommand[] = [];
   private contexts: Context[] = [];
+  private updated: ((id: number, change: Partial<Tab>) => void)[] = [];
+  private removed: ((id: number) => void)[] = [];
   private shortcut: (command: string, tab: Tab | undefined) => unknown = () => {};
 
   async startWorker(): Promise<void> {
+    vi.stubGlobal("fetch", async () => {
+      if (this.onDisk === null) throw new TypeError("Failed to fetch");
+      return { json: async () => ({ version: "1.0.0", version_name: this.onDisk }) };
+    });
     const { default: worker } = await this.load(
       this.open("worker"),
       () => import("@/entrypoints/background"),
@@ -73,6 +86,28 @@ export class FakeChrome {
     document.body.append(app);
     window.close = () => this.closePopup();
     await this.load(this.open("popup"), () => import("@/entrypoints/popup/main"));
+  }
+
+  /** A page starts to load in the tab, or has loaded. */
+  pageStatus(tabId: number, status: Tab["status"]): void {
+    const tab = this.tabs.get(tabId);
+    if (tab) tab.status = status;
+    for (const listener of this.updated) listener(tabId, { status });
+  }
+
+  closeTab(tabId: number): void {
+    this.tabs.delete(tabId);
+    this.contexts = this.contexts.filter((c) => c.tabId !== tabId);
+    for (const listener of this.removed) listener(tabId);
+  }
+
+  /** The page about the microphone, in a tab of its own. */
+  openSetup(): void {
+    this.open("setup");
+  }
+
+  closeSetup(): void {
+    this.contexts = this.contexts.filter((c) => c.kind !== "setup");
   }
 
   closePopup(): void {
@@ -152,8 +187,10 @@ export class FakeChrome {
     return {
       runtime: {
         id: "offrecord",
-        ContextType: { POPUP: "popup", OFFSCREEN_DOCUMENT: "recorder" },
-        getManifest: () => ({ version: "1.0.0" }),
+        ContextType: { POPUP: "popup", TAB: "setup", OFFSCREEN_DOCUMENT: "recorder" },
+        getManifest: () => ({ version: "1.0.0", version_name: VERSION }),
+        getURL: (path: string) => `chrome-extension://offrecord${path}`,
+        reload: this.reload,
         getContexts: async ({ contextTypes }: { contextTypes: string[] }) =>
           this.contexts.filter((c) => contextTypes.includes(c.kind)),
         onMessage: { addListener: (listener: Listener) => context.listeners.push(listener) },
@@ -194,8 +231,10 @@ export class FakeChrome {
             context,
             this.contexts.filter((c) => c.kind === "page" && c.tabId === id),
           ),
-        onRemoved: event(),
-        onUpdated: event(),
+        onRemoved: { addListener: (l: (id: number) => void) => this.removed.push(l) },
+        onUpdated: {
+          addListener: (l: (id: number, change: Partial<Tab>) => void) => this.updated.push(l),
+        },
       },
       commands: {
         getAll: async () => [{ name: "toggle-recording", shortcut: "⌥⇧R" }],

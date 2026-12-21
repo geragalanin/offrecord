@@ -68,6 +68,7 @@ import {
   speakerColor,
 } from "../lib/format";
 import { isEnter } from "../lib/keys";
+import { notesStatus, writingNotes } from "../lib/notesStatus";
 import {
   asRead,
   changeFor,
@@ -366,9 +367,11 @@ function MixedVoices({
   const nobody = speakers.every(isNobody);
   // A name the video or the user gave them settles it.
   const others = speakers.some((s) => s.id === "remote" && s.name === "Others");
-  // The video may still tell who they are.
+  // The video may still tell who they are, or a new transcript.
   const reading =
-    detail.work?.kind === "reading_names" || detail.meeting.stages.speakers?.status === "running";
+    detail.work?.kind === "transcribing" ||
+    detail.work?.kind === "reading_names" ||
+    detail.meeting.stages.speakers?.status === "running";
   if (!(nobody || others) || reading) return null;
   // The video named those it clearly showed.
   const some = speakers.some((s) => s.id.startsWith("remote-"));
@@ -1087,24 +1090,6 @@ function MergeSpeaker({
 
 // ---------- notes ----------
 
-/** Why notes can't be written just now, or that they come by themselves. */
-function notesWaitFor({ work, transcript, summary_markdown }: MeetingDetail): string | null {
-  switch (work?.kind) {
-    case "transcribing":
-      return "Notes are written from the transcript, and the meeting is being transcribed.";
-    case "reading_names":
-      if (!work.notes_follow)
-        return "The speakers' names are being read from the video. You can write notes after that.";
-      return `${summary_markdown ? "New notes" : "Notes"} come next, once the speakers' names are read from the video.`;
-    case "keeping_audio":
-      // Without a transcript the panel says what has to come first.
-      if (!transcript) return null;
-      return "The video is being replaced by its audio. You can write notes after that.";
-    default:
-      return null;
-  }
-}
-
 function NotesPanel({
   detail,
   info,
@@ -1115,15 +1100,12 @@ function NotesPanel({
   onSeek: Seek;
 }) {
   const { meeting } = detail;
-  const stage = meeting.stages.summarize;
   const [template, setTemplate] = useState(
     meeting.summary?.template ?? info.config.summary.template,
   );
   const [error, setError] = useState<string | null>(null);
-  const running = stage.status === "running" || detail.work?.kind === "writing_notes";
+  const running = writingNotes(detail);
   const hasTranscript = !!detail.transcript;
-  const waits = running ? null : notesWaitFor(detail);
-  const follow = detail.work?.kind === "reading_names" && detail.work.notes_follow;
   // The notes still use the automatic names ("Speaker 2").
   const namesNewer =
     !!detail.summary_markdown &&
@@ -1185,22 +1167,21 @@ function NotesPanel({
     <div className="flex flex-col gap-4">
       {controls}
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {!hasTranscript && detail.work?.kind !== "transcribing" ? (
-        <Notice>Notes are written from the transcript. Transcribe the meeting first.</Notice>
-      ) : null}
-      {info.llm_error && hasTranscript ? <Notice tone="danger">{info.llm_error}</Notice> : null}
-      {stage.status === "failed" && stage.error && !follow ? (
-        <Notice tone="danger">
-          <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
-          {stage.error}
-        </Notice>
-      ) : null}
-      {running ? (
-        <div className="flex items-center gap-2 text-[13px] text-fg-muted">
-          <Spinner /> Writing notes…
-        </div>
-      ) : null}
-      {waits && !info.llm_error ? <p className="text-[13px] text-fg-muted">{waits}</p> : null}
+      {notesStatus(detail, info.llm_error).map(({ kind, text }) =>
+        kind === "error" ? (
+          <Notice key={text} tone="danger">
+            <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
+            {text}
+          </Notice>
+        ) : kind === "todo" ? (
+          <Notice key={text}>{text}</Notice>
+        ) : (
+          <div key={text} className="flex items-center gap-2 text-[13px] text-fg-muted">
+            {kind === "working" ? <Spinner /> : null}
+            {text}
+          </div>
+        ),
+      )}
       {namesNewer && !running && !detail.work ? (
         <Notice>
           Speaker names were read from the video after these notes were written.{" "}
@@ -1510,13 +1491,13 @@ function TranscriptPanel({
             <Spinner /> Transcribing with {detail.stt_provider ?? "your provider"}… Long meetings
             can take a few minutes.
           </div>
+        ) : detail.work?.kind === "keeping_audio" ? (
+          <p className="text-[13px] text-fg-muted">
+            The video is being replaced by its audio. You can transcribe the meeting after that.
+          </p>
         ) : (
           <div className="flex items-center gap-3">
-            <Button
-              variant="primary"
-              onClick={() => void transcribe()}
-              disabled={!!detail.work || !!info.stt_error}
-            >
+            <Button variant="primary" onClick={() => void transcribe()} disabled={!!info.stt_error}>
               {stage.status === "failed" ? "Try again" : "Transcribe"}
             </Button>
             {detail.stt_provider ? (
@@ -1528,7 +1509,7 @@ function TranscriptPanel({
               </span>
             ) : null}
             {stage.status === "failed" || stage.status === "pending" ? (
-              <Button className="ml-auto" onClick={() => void skip()} disabled={!!detail.work}>
+              <Button className="ml-auto" onClick={() => void skip()}>
                 Don't transcribe
               </Button>
             ) : null}

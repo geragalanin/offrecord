@@ -1067,9 +1067,9 @@ export function install() {
           const params = new URLSearchParams(location.search);
           const d = params.get("names") === "first" ? justTranscribed(detail) : detail;
           const kind = params.get("work");
-          if (kind) d.work = { kind, notes_follow: false } as MeetingDetail["work"];
           return structuredClone({
             ...d,
+            work: kind ? ({ kind, notes_follow: false } as MeetingDetail["work"]) : d.work,
             meeting: { ...d.meeting, title: card.title, tags: card.tags },
           });
         }

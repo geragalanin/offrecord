@@ -145,6 +145,37 @@ pub struct Stages {
     /// and one of them is written at a time. Tells which one failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summarize_from: Option<NotesFrom>,
+    /// The user's own instructions, from when notes are asked for until they are
+    /// written. They typed them for this meeting, so they stay when that fails,
+    /// also while other notes are written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwritten: Option<String>,
+}
+
+impl Stages {
+    /// Sets the stage of notes that are written `from` this (`None` while
+    /// nobody said from what).
+    pub fn set_notes(
+        &mut self,
+        status: StageStatus,
+        error: Option<String>,
+        from: Option<NotesFrom>,
+    ) {
+        self.summarize.set(status, error);
+        if let Some(NotesFrom::Instructions(words)) = &from {
+            let is_written = status == StageStatus::Done;
+            self.unwritten = (!is_written).then(|| words.trim().to_string());
+        }
+        self.summarize_from = from;
+    }
+
+    /// Whether notes are being written, or wait for it.
+    pub fn are_notes_coming(&self) -> bool {
+        matches!(
+            self.summarize.status,
+            StageStatus::Pending | StageStatus::Running
+        )
+    }
 }
 
 /// What notes are written from, which makes their kind.

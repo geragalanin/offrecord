@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { MeetingWork, NotesFrom, NotesVersion, Stage, Template } from "./api";
+import type { MeetingWork, NotesFrom, NotesVersion, StageStatus, Template } from "./api";
 import {
-  againKind,
   firstWords,
   foundText,
   kindOf,
@@ -10,7 +9,6 @@ import {
   notesView,
   outdated,
   type Picked,
-  usualKind,
 } from "./notes";
 
 const at = (hour: number) => `2026-12-22T${String(hour).padStart(2, "0")}:00:00.123456789Z`;
@@ -49,24 +47,26 @@ const template = (id: string, name: string, over: Partial<Template> = {}): Templ
   customized: false,
   ...over,
 });
-const info = {
-  templates: [
-    template("general-notes", "General notes"),
-    template("key-takeaways", "Key takeaways"),
-    template("mine", "My own", { description: "", prompt: "Say who won.", builtin: false }),
-  ],
-  config: { summary: { template: "key-takeaways" } },
-};
+const templates = [
+  template("general-notes", "General notes"),
+  template("key-takeaways", "Key takeaways"),
+  template("mine", "My own", { description: "", prompt: "Say who won.", builtin: false }),
+];
 
+/** With `from`, what the last run was about; own instructions stay until it is done. */
 function detail(
   notes: NotesVersion[],
-  over: { work?: MeetingWork; summarize?: Stage; from?: NotesFrom } = {},
+  over: { work?: MeetingWork; status?: StageStatus; from?: NotesFrom; unwritten?: string } = {},
 ) {
-  const summarize = over.summarize ?? { status: "done" as const };
+  const { work = null, status = "done", from } = over;
+  const words = status !== "done" && from && "instructions" in from ? from.instructions : undefined;
+  const summarize = { status };
+  const unwritten = over.unwritten ?? words;
   return {
     notes,
-    work: over.work ?? null,
-    meeting: { stages: { summarize, summarize_from: over.from } },
+    work,
+    usual_notes: { template: "key-takeaways" },
+    meeting: { stages: { summarize, summarize_from: from, unwritten } },
   };
 }
 const names = (...args: Parameters<typeof notesKinds>) => notesKinds(...args).map((k) => k.name);
@@ -74,7 +74,7 @@ const names = (...args: Parameters<typeof notesKinds>) => notesKinds(...args).ma
 describe("the kinds of a meeting", () => {
   it("are the templates, then the others it has notes of", () => {
     const notes = [sales(1, { template_name: "Sales" }), custom(2, "An email"), sales(3)];
-    const kinds = notesKinds(detail([general(0), ...notes, general(4)]), info.templates);
+    const kinds = notesKinds(detail([general(0), ...notes, general(4)]), templates);
     expect(kinds.map((k) => [k.name, k.versions.length])).toEqual([
       ["General notes", 2],
       ["Key takeaways", 0],
@@ -89,35 +89,26 @@ describe("the kinds of a meeting", () => {
 
   it("have custom notes from when they are asked for", () => {
     const from = { instructions: "An email" };
-    const has = (d: ReturnType<typeof detail>) => names(d, info.templates).includes("Custom notes");
+    const has = (d: ReturnType<typeof detail>) => names(d, templates).includes("Custom notes");
     expect(has(detail([general(0)]))).toBe(false);
-    expect(has(detail([general(0)], { work: { kind: "writing_notes", from } }))).toBe(true);
-    expect(has(detail([], { summarize: { status: "running" }, from }))).toBe(true);
-    expect(has(detail([], { summarize: { status: "failed" }, from }))).toBe(true);
+    expect(has(detail([], { status: "running", from }))).toBe(true);
+    expect(has(detail([], { status: "failed", from }))).toBe(true);
+    // Also after others were written: the words are still waiting for theirs.
+    const others = { from: { template: "general-notes" }, unwritten: "An email" };
+    expect(has(detail([general(0)], others))).toBe(true);
     // Written, and then deleted.
     expect(has(detail([general(0)], { from }))).toBe(false);
   });
 
-  it("know the usual one, as the backend does", () => {
-    const usual = (notes: NotesVersion[], over = info) => usualKind({ notes }, over);
-    expect(usual([])).toBe("key-takeaways");
-    expect(usual([general(0, { main: true })])).toBe("general-notes");
-    // Written once for this meeting, or from a template that is gone.
-    expect(usual([{ ...custom(0, "An email"), main: true }])).toBe("key-takeaways");
-    expect(usual([sales(0, { main: true })])).toBe("key-takeaways");
-    const settings = { ...info, config: { summary: { template: "sales" } } };
-    expect(usual([], settings)).toBe("general-notes");
-    // `summary.md` was deleted in Finder: the newest kind is the main one then.
-    expect(usual([sales(0), general(1), sales(2), custom(3, "An email")])).toBe("general-notes");
-  });
-
-  it("know what the main notes are written from again", () => {
-    const again = (...notes: NotesVersion[]) => againKind({ notes }, info);
-    expect(again(general(0, { main: true }), custom(1, "An email"))).toBe("general-notes");
-    expect(again({ ...custom(0, "An email"), main: true })).toBeNull();
-    // Its template is gone: others take the place.
-    expect(again(sales(0, { main: true }))).toBe("key-takeaways");
-    expect(again()).toBe("key-takeaways");
+  it("have a name also when their template is on another computer", () => {
+    const from = { template: "sales-1a2b3c" };
+    for (const status of ["failed", "running"] as const) {
+      const last = notesKinds(detail([general(0)], { status, from }), templates).at(-1);
+      expect([last?.name, last?.about]).toEqual(["Another template", NO_TEMPLATE]);
+    }
+    // Notes know what it was called.
+    const known = { ...sales(1), template: "sales-1a2b3c" };
+    expect(names(detail([known], { status: "failed", from }), templates).at(-1)).toBe("Sales call");
   });
 
   it("take a file that tells nothing about itself for general notes", () => {
@@ -128,7 +119,7 @@ describe("the kinds of a meeting", () => {
 describe("the notes on the screen", () => {
   const notes = [general(1), sales(2), general(3), custom(4, "An email about pricing")];
   const view = (d: ReturnType<typeof detail>, picked: Picked | null = null, found?: string) => {
-    const v = notesView(d, info, picked, found);
+    const v = notesView(d, templates, picked, found);
     return [v.shown.name, v.version?.at ?? null, v.index];
   };
 
@@ -160,29 +151,39 @@ describe("the notes on the screen", () => {
   });
 
   it("are the ones that are being written", () => {
-    const running = { summarize: { status: "running" as const }, from: { template: "mine" } };
+    const running = { status: "running" as const, from: { template: "mine" } };
     expect(view(detail([], running))).toEqual(["My own", null, -1]);
     expect(view(detail(notes, running))).toEqual(["My own", null, -1]);
     const work = { kind: "writing_notes" as const, from: { template: "sales" } };
     expect(view(detail(notes, { work }))).toEqual(["Sales call", at(2), 0]);
+    // Nobody said which: the usual ones.
+    const usual = { work: { kind: "writing_notes" as const, from: null } };
+    expect(view(detail(notes, usual))).toEqual(["Key takeaways", null, -1]);
   });
 
   it("are the ones that failed, unless they would hide others", () => {
-    const failed = (from: NotesFrom) => ({ summarize: { status: "failed" as const }, from });
-    expect(view(detail([], failed({ template: "mine" })))[0]).toBe("My own");
-    expect(view(detail(notes, failed({ template: "mine" })))[0]).toBe("Custom notes");
-    expect(view(detail(notes, failed({ template: "sales" })))).toEqual(["Sales call", at(2), 0]);
+    const failed = (from: NotesFrom, work?: MeetingWork) =>
+      detail(notes, { status: "failed", from, work });
+    expect(view({ ...failed({ template: "mine" }), notes: [] })[0]).toBe("My own");
+    expect(view(failed({ template: "mine" }))[0]).toBe("Custom notes");
+    expect(view(failed({ template: "sales" }))).toEqual(["Sales call", at(2), 0]);
+    // Whatever else the app does with the meeting meanwhile.
+    const work = { kind: "keeping_audio" as const };
+    expect(view(failed({ template: "sales" }, work))).toEqual(["Sales call", at(2), 0]);
   });
 
   it("leave a place for own instructions that have no notes yet", () => {
-    const from = { instructions: " A post " };
     const tried = (over: Parameters<typeof detail>[1], picked: Picked | null = null) => {
-      const v = notesView(detail(notes, over), info, picked);
+      const v = notesView(detail(notes, over), templates, picked);
       return [v.shown.name, v.version?.at ?? null, v.index, v.attempt];
     };
-    const failed = { summarize: { status: "failed" as const }, from };
+    const failed = { status: "failed" as const, from: { instructions: "A post" } };
     expect(tried(failed)).toEqual(["Custom notes", null, 1, "A post"]);
-    expect(tried({ summarize: { status: "running" }, from })).toEqual(tried(failed));
+    expect(tried({ ...failed, status: "running" })).toEqual(tried(failed));
+    expect(tried({ ...failed, work: { kind: "keeping_audio" } })).toEqual(tried(failed));
+    // Others were written since.
+    const later = { from: { template: "general-notes" }, unwritten: "A post" };
+    expect(tried(later, { kind: null })).toEqual(tried(failed));
     // The notes there are stay in reach.
     expect(tried(failed, { kind: null, at: at(4) })).toEqual(["Custom notes", at(4), 0, "A post"]);
     // The same words again: a new version of the same.

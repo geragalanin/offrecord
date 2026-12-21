@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
-use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
+use offrecord_core::index::{self, ListFilter};
 use offrecord_core::meeting::{ChosenBy, Meeting, NotesFrom, StageStatus};
 use offrecord_core::native_host::EXTENSION_ID;
 use offrecord_core::note_files;
@@ -515,6 +515,10 @@ pub struct MeetingDetail {
     transcript: Option<Transcript>,
     /// Every version of every kind, the oldest first.
     notes: Vec<note_files::Version>,
+    /// What notes come from by themselves, as after a new transcript.
+    usual_notes: NotesFrom,
+    /// What the main notes are written from again.
+    notes_again: NotesFrom,
     /// What the app does with it, waiting or running.
     work: Option<Work>,
     estimated_cost_usd: Option<f64>,
@@ -537,13 +541,16 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
     let config = state.config();
     let stt = providers::resolve_stt(&config, &has_key).ok();
     let transcript = Transcript::load(&dir).ok();
+    let notes = note_files::versions(&dir, &meeting);
     Ok(MeetingDetail {
         labels_speakers: transcript
             .as_ref()
             .and_then(|t| stt::capabilities(&t.provider, &t.model))
             .map(|c| c.diarization),
         transcript,
-        notes: note_files::versions(&dir, &meeting),
+        usual_notes: note_files::usual_of(&notes, &meeting, &config),
+        notes_again: note_files::again_of(&notes, &meeting, &config),
+        notes,
         work: state.busy.lock().expect("lock").get(&id).cloned(),
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
             (Some(s), Some(d)) => {
@@ -728,9 +735,10 @@ pub fn apply_names(
     let _ = std::fs::remove_dir_all(naming::review_frames_dir(&id));
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
-    if rewrite_notes && named + merged > 0 && dir.join(SUMMARY_MD).is_file() {
-        let m = Meeting::load(&dir).map_err(err)?;
-        let from = Some(note_files::again(&dir, &m, &state.config()));
+    let m = Meeting::load(&dir).map_err(err)?;
+    let notes = note_files::versions(&dir, &m);
+    if rewrite_notes && named + merged > 0 && !notes.is_empty() {
+        let from = Some(note_files::again_of(&notes, &m, &state.config()));
         let id = id.clone();
         jobs::enqueue(&state, Job::Summarize { id, dir, from });
     }
@@ -1044,23 +1052,33 @@ pub fn delete_notes(app: AppHandle, id: String, at: String) -> CmdResult<()> {
     deleted.map(drop).map_err(err)
 }
 
-/// Makes a template of the instructions that a meeting's notes were written
-/// from. The notes become its first ones. Returns the template's id.
+/// The notes of a meeting by these instructions become the first ones of a
+/// template that was made of them.
 #[tauri::command]
-pub fn save_instructions(
+pub fn notes_to_template(
     app: AppHandle,
     id: String,
     instructions: String,
-    name: String,
-) -> CmdResult<String> {
+    template: String,
+) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
-    let template = write_template("", &name, "", &instructions)?;
+    let template = templates::get(&template).ok_or("The template is gone.")?;
     let moved = note_files::move_to_template(&dir, &instructions, &template);
     state.reindex(&dir);
     changed(&app, Some(id));
-    moved.map_err(err)?;
-    Ok(template.id)
+    moved.map(drop).map_err(err)
+}
+
+/// Forgets instructions of the user's own that gave no notes.
+#[tauri::command]
+pub fn discard_instructions(app: AppHandle, id: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    note_files::discard_unwritten(&dir).map_err(err)?;
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    Ok(())
 }
 
 /// Searches the library, or only the meetings with `tag` or from `source`.

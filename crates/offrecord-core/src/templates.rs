@@ -86,30 +86,36 @@ pub fn list() -> Vec<Template> {
 
 pub fn list_with_user_dir(dir: &Path) -> Vec<Template> {
     let mut out: Vec<Template> = BUILTIN.iter().filter_map(|t| parse(t, true)).collect();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        let mut files: Vec<_> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "md"))
-            .collect();
-        files.sort();
-        for path in files {
-            let Some(t) = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|s| parse(&s, false))
-            else {
-                tracing::warn!(file = %path.display(), "skipping invalid template");
-                continue;
-            };
-            if let Some(existing) = out.iter_mut().find(|e| e.id == t.id) {
-                let customized = existing.builtin || existing.customized;
-                *existing = Template { customized, ..t };
-            } else {
-                out.push(t);
-            }
+    for (_, t) in files(dir) {
+        if let Some(existing) = out.iter_mut().find(|e| e.id == t.id) {
+            let customized = existing.builtin || existing.customized;
+            *existing = Template { customized, ..t };
+        } else {
+            out.push(t);
         }
     }
     out
+}
+
+/// The user's templates with their files, by name. A file that people made
+/// themselves can be called anything, and of two with the same id the last one
+/// counts.
+fn files(dir: &Path) -> Vec<(PathBuf, Template)> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut paths: Vec<_> = entries
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .collect();
+    paths.sort();
+    let read = |path: PathBuf| {
+        let text = std::fs::read_to_string(&path).ok();
+        let template = text.and_then(|text| parse(&text, false));
+        if template.is_none() {
+            tracing::warn!(file = %path.display(), "skipping invalid template");
+        }
+        Some((path, template?))
+    };
+    paths.into_iter().filter_map(read).collect()
 }
 
 /// An id for a new template. Ids are file names in plain letters, and a name in
@@ -151,29 +157,37 @@ fn save_in(
 ) -> io::Result<Template> {
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let (name, description) = (one_line(name), one_line(description));
-    let id = if id.trim().is_empty() {
-        new_id(&name)
-    } else {
-        id.trim()
-            .to_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect()
-    };
+    let there = files(dir).into_iter().rfind(|(_, t)| t.id == id.trim());
+    let (path, id) = there.map_or_else(
+        || {
+            let id = if id.trim().is_empty() {
+                new_id(&name)
+            } else {
+                let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+                id.trim().to_lowercase().chars().map(plain).collect()
+            };
+            (dir.join(format!("{id}.md")), id)
+        },
+        |(path, t)| (path, t.id),
+    );
     let text = format!(
         "---\nid: {id}\nname: {name}\ndescription: {description}\n---\n{}\n",
         prompt.trim()
     );
-    fsutil::write_atomic(&dir.join(format!("{id}.md")), text.as_bytes())?;
+    fsutil::write_atomic(&path, text.as_bytes())?;
     parse(&text, false).ok_or_else(|| io::Error::other("the template can't be read back"))
 }
 
 /// Deletes a template of the user's own. A built-in it replaced is back then.
 pub fn delete(id: &str) -> io::Result<()> {
-    match std::fs::remove_file(user_dir().join(format!("{id}.md"))) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+    delete_in(&user_dir(), id)
+}
+
+fn delete_in(dir: &Path, id: &str) -> io::Result<()> {
+    for (path, _) in files(dir).iter().filter(|(_, t)| t.id == id) {
+        std::fs::remove_file(path)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -218,6 +232,26 @@ mod tests {
             (changed.name.as_str(), changed.prompt.as_str()),
             ("Follow-up", "Short.")
         );
+    }
+
+    #[test]
+    fn a_file_made_by_hand_is_changed_and_deleted_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("z my sales.md");
+        std::fs::write(&file, "---\nid: Sales_Call\nname: Sales\n---\nQualify.").unwrap();
+        let own = || {
+            let all = list_with_user_dir(dir.path()).into_iter();
+            all.filter(|t| !t.builtin).collect::<Vec<_>>()
+        };
+        save_in(dir.path(), "Sales_Call", "Sales call", "", "Qualify them.").unwrap();
+        let [changed] = &own()[..] else {
+            panic!("{:?}", own());
+        };
+        assert_eq!((&*changed.id, &*changed.name), ("Sales_Call", "Sales call"));
+        assert!(file.is_file());
+        delete_in(dir.path(), "Sales_Call").unwrap();
+        assert!(own().is_empty());
+        delete_in(dir.path(), "Sales_Call").unwrap();
     }
 
     #[test]

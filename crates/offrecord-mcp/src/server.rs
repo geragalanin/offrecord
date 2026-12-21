@@ -316,19 +316,23 @@ fn stage(s: StageStatus) -> String {
 }
 
 /// Notes of every kind, each with a name to ask for it by. Two templates can be
-/// called the same: the second of them has its id added.
+/// called the same: they all have their ids added then, so that a name means the
+/// same notes whichever were written last.
 fn named(notes: Vec<note_files::Version>) -> Vec<(String, note_files::Version)> {
-    let mut out: Vec<(String, note_files::Version)> = Vec::new();
-    for v in notes {
-        let mut name = v.written.kind_name();
-        let is_taken = |(taken, _): &(String, _)| taken.to_lowercase() == name.to_lowercase();
-        if out.iter().any(is_taken) {
-            let id = v.written.by.template.as_deref();
-            name = format!("{name} ({})", id.unwrap_or("own instructions"));
-        }
-        out.push((name, v));
-    }
-    out
+    let names: Vec<String> = notes.iter().map(|v| v.written.kind_name()).collect();
+    let is_alone = |name: &str| {
+        let is_same = |other: &&String| other.to_lowercase() == name.to_lowercase();
+        names.iter().filter(is_same).count() == 1
+    };
+    let full_name = |name: &String, v: &note_files::Version| {
+        let id = v.written.by.template.as_deref();
+        format!("{name} ({})", id.unwrap_or("own instructions"))
+    };
+    let of = |(name, v): (&String, note_files::Version)| match is_alone(name) {
+        true => (name.clone(), v),
+        false => (full_name(name, &v), v),
+    };
+    names.iter().zip(notes).map(of).collect()
 }
 
 fn source(m: &Meeting) -> String {
@@ -1353,6 +1357,7 @@ mod tests {
         let (tmp, server, id) = fixture();
         let year = tmp.path().join("lib/2026");
         let dir = year.join("2026-12-01 10.00 Budget review");
+        let cfg = offrecord_core::config::Config::default();
         /// A template's id and name.
         type Of<'a> = Option<(&'a str, &'a str)>;
         let write = |text: &str, template: Of<'_>, instructions: Option<&str>| {
@@ -1372,7 +1377,7 @@ mod tests {
                 ..Default::default()
             };
             let (_, saved) =
-                Meeting::update(&dir, |m| note_files::add(&dir, m, &notes, written)).unwrap();
+                Meeting::update(&dir, |m| note_files::add(&dir, m, &notes, written, &cfg)).unwrap();
             saved.unwrap();
         };
         let read = async |notes: Option<&str>| {
@@ -1416,9 +1421,12 @@ mod tests {
         write("Nothing to do.", Some(("test-2", "To Do")), None);
         let details = read(None).await.unwrap_or_else(|e| panic!("{e}"));
         let names: Vec<_> = details.other_notes.iter().map(|n| &n.name).collect();
-        assert_eq!(names, ["To Do", note_files::CUSTOM_NOTES, "To do (test-1)"]);
+        assert_eq!(
+            names,
+            ["To Do (test-2)", note_files::CUSTOM_NOTES, "To do (test-1)"]
+        );
         for (name, text) in [
-            ("to do", "Nothing to do.\n"),
+            ("to do (test-2)", "Nothing to do.\n"),
             ("To do (test-1)", "Anna sends all numbers.\n"),
         ] {
             let details = read(Some(name)).await.unwrap_or_else(|e| panic!("{e}"));

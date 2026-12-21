@@ -1,5 +1,5 @@
 import type { MeetingDetail } from "./api";
-import { failedFrom, isWriting, type Kind, kindFrom, writtenFrom } from "./notes";
+import { failedFrom, isWriting, type Kind, kindFrom, writtenKind } from "./notes";
 
 /** What the Notes tab says above the notes, and how. */
 export interface NotesStatus {
@@ -18,6 +18,8 @@ export interface Shown {
   kind: Kind;
   /** It has notes already. */
   written: boolean;
+  /** Nothing comes after it: not an earlier version, nor one with an attempt behind it. */
+  newest: boolean;
   /** The kind that comes by itself. */
   usual: Kind;
   nameOf: (kind: Kind) => string;
@@ -25,10 +27,7 @@ export interface Shown {
 
 /** Whether notes of the kind on the screen are being written, or come next by themselves. */
 export function isComing(detail: Facts, { kind, usual }: Pick<Shown, "kind" | "usual">): boolean {
-  if (isWriting(detail)) {
-    const from = writtenFrom(detail);
-    return !from || kindFrom(from) === kind;
-  }
+  if (isWriting(detail)) return writtenKind(detail, usual) === kind;
   const { work } = detail;
   return work?.kind === "reading_names" && work.notes_follow && kind === usual;
 }
@@ -37,7 +36,7 @@ export function isComing(detail: Facts, { kind, usual }: Pick<Shown, "kind" | "u
  * While the app works on the meeting only that is said: an error of earlier
  * notes would read as the outcome of what is still going on. Notes can't be
  * written then, nor without a transcript or a provider, so each of these says
- * why. An error of another kind of notes is said where that kind is.
+ * why. The error of notes is said where they would be.
  */
 export function notesStatus(detail: Facts, llmError: string | null, shown: Shown): NotesStatus[] {
   const { transcript, meeting } = detail;
@@ -45,9 +44,9 @@ export function notesStatus(detail: Facts, llmError: string | null, shown: Shown
   // transcribing it.
   const elsewhere = !transcript && meeting.stages.transcribe.status === "running";
   const work = detail.work ?? (elsewhere ? { kind: "transcribing" as const } : null);
-  if (isWriting(detail)) {
-    const from = writtenFrom(detail);
-    const what = isComing(detail, shown) || !from ? "notes" : `“${shown.nameOf(kindFrom(from))}”`;
+  const written = writtenKind(detail, shown.usual);
+  if (written !== undefined) {
+    const what = written === shown.kind ? "notes" : `“${shown.nameOf(written)}”`;
     return [{ kind: "working", text: `Writing ${what}…` }];
   }
   const noProvider: NotesStatus[] =
@@ -67,7 +66,7 @@ export function notesStatus(detail: Facts, llmError: string | null, shown: Shown
   // Notes that failed for want of a provider say the same.
   if (status !== "failed" || !error || error === llmError) return noProvider;
   const from = failedFrom(detail);
-  if (from && kindFrom(from) !== shown.kind) return noProvider;
+  if (!shown.newest || (from && kindFrom(from) !== shown.kind)) return noProvider;
   return [...noProvider, { kind: "error", text: error }];
 }
 
@@ -79,7 +78,7 @@ export function whyNotNow(detail: Facts, llmError: string | null): string | null
   if (isWriting(detail)) return "Other notes are being written. You can write these after that.";
   const { work } = detail;
   const asked = work?.kind === "reading_names" ? { ...work, notes_follow: false } : work;
-  const other: Shown = { kind: "", written: false, usual: "", nameOf: () => "" };
+  const other: Shown = { kind: "", written: false, newest: true, usual: "", nameOf: () => "" };
   const [first] = notesStatus({ ...detail, work: asked }, llmError, other);
   const isInTheWay = !!work || !!llmError || !detail.transcript;
   return isInTheWay ? (first?.text ?? null) : null;

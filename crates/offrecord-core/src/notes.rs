@@ -297,8 +297,8 @@ pub async fn summarize_meeting(
 ) -> (Result<Notes, NotesError>, Vec<UsageRecord>) {
     let started = Meeting::update(dir, |m| {
         let from = from.unwrap_or_else(|| note_files::usual(dir, m, cfg));
-        m.stages.summarize.set(StageStatus::Running, None);
-        m.stages.summarize_from = Some(from.clone());
+        let stages = &mut m.stages;
+        stages.set_notes(StageStatus::Running, None, Some(from.clone()));
         from
     });
     let (meeting, from) = match started {
@@ -322,9 +322,12 @@ async fn summarize(
     let old_title = meeting.title.clone();
     let (meeting, result) = Meeting::update_or(&dir, meeting, |m| {
         let result = result.and_then(|(notes, written)| {
-            note_files::add(&dir, m, &notes, written)?;
+            note_files::add(&dir, m, &notes, written, cfg)?;
             Ok(notes)
         });
+        if result.is_err() {
+            note_files::keep_going(&dir, m);
+        }
         // Under the name that the meeting has now: most notes don't give it one.
         for record in usage.iter_mut() {
             record.meeting_title = Some(m.title.clone());
@@ -334,9 +337,9 @@ async fn summarize(
             Ok(_) => (StageStatus::Done, None),
             Err(e) => (StageStatus::Failed, Some(e.to_string())),
         };
-        m.stages.summarize.set(status, error);
-        // Again: an older MCP server that saved the meeting meanwhile left it out.
-        m.stages.summarize_from = Some(from.clone());
+        // From what: an older MCP server that saved the meeting meanwhile left it
+        // out.
+        m.stages.set_notes(status, error, Some(from.clone()));
         result
     })?;
     // The heading of transcript.md has the title.

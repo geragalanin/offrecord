@@ -65,7 +65,7 @@ import {
   speakerColor,
 } from "../lib/format";
 import { isEnter } from "../lib/keys";
-import { againKind, notesKinds, type Picked } from "../lib/notes";
+import { kindFrom, notesKinds, type Picked } from "../lib/notes";
 import {
   asRead,
   changeFor,
@@ -627,11 +627,11 @@ function NamesReviewDialog({
     ...rows.flatMap((r) => r.segments.map((s) => s.end_ms)),
     1,
   );
-  const hasNotes = detail.notes.some((v) => v.main);
+  const hasNotes = detail.notes.length > 0;
   // Only the main notes are written again: each kind is a paid request. Their
   // template may be gone, and then others take their place.
   const kinds = notesKinds(detail, info.templates);
-  const next = kinds.find((k) => k.kind === againKind(detail, info));
+  const next = kinds.find((k) => k.kind === kindFrom(detail.notes_again));
   const isAgain = !!next?.versions.some((v) => v.main);
   const hasOthers = kinds.filter((k) => k.versions.length).length > 1;
   const which = isAgain && !hasOthers ? "the notes" : `“${next?.name}”`;
@@ -1499,7 +1499,7 @@ export function MeetingView({
   tab: MeetingTab;
   onTab: (tab: MeetingTab) => void;
 }) {
-  const { data: detail, error } = useMeeting(id);
+  const { data: detail, error, isFetching } = useMeeting(id);
   // Kept here: both hold while the user looks into the transcript.
   const [pickedNotes, setPickedNotes] = useState<Picked | null>(null);
   const [openedAt] = useState(() => Date.now());
@@ -1768,6 +1768,7 @@ export function MeetingView({
             onPick={setPickedNotes}
             found={found}
             since={openedAt}
+            isFetching={isFetching}
             onSeek={seek}
           />
         ) : (

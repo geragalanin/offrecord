@@ -47,6 +47,7 @@ const NAMES: Record<string, string> = {
 const shown = (kind: Shown["kind"] = "general-notes", written = false): Shown => ({
   kind,
   written,
+  newest: true,
   usual: "general-notes",
   nameOf: (k) => (k === null ? "Custom notes" : (NAMES[k] ?? k)),
 });
@@ -110,9 +111,10 @@ describe("notesStatus", () => {
     const elsewhere = facts(null, { status: "running", from: email });
     expect(texts(elsewhere)).toEqual(["Writing “Custom notes”…"]);
     expect(texts(elsewhere, null, shown(null))).toEqual(["Writing notes…"]);
-    // The usual ones, before it is known which.
-    const unknown = facts({ kind: "writing_notes", from: null });
-    expect(texts(unknown, null, shown("key-takeaways"))).toEqual(["Writing notes…"]);
+    // Nobody said which: the usual ones, and no others.
+    const usual = facts({ kind: "writing_notes", from: null });
+    expect(texts(usual)).toEqual(["Writing notes…"]);
+    expect(texts(usual, null, shown("key-takeaways"))).toEqual(["Writing “General notes”…"]);
     // What comes by itself is not what the user looks at.
     const names = facts({ kind: "reading_names", notes_follow: true });
     expect(texts(names, null, shown("key-takeaways"))[0]).toMatch(/^“General notes” comes next/);
@@ -124,6 +126,9 @@ describe("notesStatus", () => {
     expect(texts(failed)).toEqual([]);
     // A meeting from before kinds doesn't say which.
     expect(texts(facts(null, { status: "failed" }))).toEqual(["HTTP 402"]);
+    // Nor over an earlier version, which was written fine.
+    const earlier = { ...shown("key-takeaways", true), newest: false };
+    expect(texts(failed, null, earlier)).toEqual([]);
   });
 });
 
@@ -162,6 +167,8 @@ it("tells the kind that is on its way from the others", () => {
     true,
     false,
   ]);
+  const usual: MeetingWork = { kind: "writing_notes", from: null };
+  expect([coming(usual, "key-takeaways"), coming(usual, "general-notes")]).toEqual([false, true]);
   const names: MeetingWork = { kind: "reading_names", notes_follow: true };
   expect([coming(names, "key-takeaways"), coming(names, "general-notes")]).toEqual([false, true]);
   expect(coming({ kind: "reading_names", notes_follow: false }, "general-notes")).toBe(false);

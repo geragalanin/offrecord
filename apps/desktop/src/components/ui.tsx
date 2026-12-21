@@ -3,10 +3,14 @@ import { Check, ChevronDown, ChevronUp, Loader2, X } from "lucide-react";
 import { Dialog as D, DropdownMenu as DM, Popover as P, Select as S, Switch as Sw } from "radix-ui";
 import {
   type ButtonHTMLAttributes,
+  createContext,
   Fragment,
   forwardRef,
   type InputHTMLAttributes,
   type ReactNode,
+  type Ref,
+  type RefObject,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -142,7 +146,34 @@ export interface Option {
   state?: string;
   /** A line above sets it apart from the options before it. */
   divided?: boolean;
+  /** It does something, such as open a dialog, and is never the value. */
+  action?: boolean;
   disabled?: boolean;
+}
+
+/**
+ * A list or a menu gives the focus back to its button once it is closed, and
+ * would take it from a dialog that opened in the meantime. What was picked runs
+ * after that.
+ */
+function useAfterClose() {
+  const isOpen = useRef(false);
+  const picked = useRef<(() => void) | null>(null);
+  return {
+    onOpenChange: (open: boolean) => {
+      isOpen.current = open;
+    },
+    onCloseAutoFocus: () => {
+      const run = picked.current;
+      picked.current = null;
+      run?.();
+    },
+    /** At once when nothing is open: a letter picks from a closed list, too. */
+    run: (action: () => void) => {
+      if (isOpen.current) picked.current = action;
+      else action();
+    },
+  };
 }
 
 /** Radix Select; the empty string stands for "no value" (Auto/Default). */
@@ -153,24 +184,35 @@ export function Select({
   className,
   ariaLabel,
   onCloseAutoFocus,
+  ref,
 }: {
   value: string;
+  /** Also called with the value of an option that is an `action`. */
   onChange: (v: string) => void;
   options: Option[];
   className?: string;
   ariaLabel?: string;
   /** The list gives focus back to its button; prevent that to focus something else. */
   onCloseAutoFocus?: (e: Event) => void;
+  /** The button of the list. */
+  ref?: Ref<HTMLButtonElement>;
 }) {
   const EMPTY = "__none__";
   const current = options.find((o) => o.value === value);
   const id = useId();
+  const afterClose = useAfterClose();
   return (
     <S.Root
       value={value === "" ? EMPTY : value}
-      onValueChange={(v) => onChange(v === EMPTY ? "" : v)}
+      onOpenChange={afterClose.onOpenChange}
+      onValueChange={(v) => {
+        const isAction = options.some((o) => o.value === v && o.action);
+        if (isAction) afterClose.run(() => onChange(v));
+        else onChange(v === EMPTY ? "" : v);
+      }}
     >
       <S.Trigger
+        ref={ref}
         aria-label={ariaLabel}
         className={cn(
           "inline-flex h-8 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 text-[13px] text-fg hover:bg-subtle",
@@ -184,7 +226,10 @@ export function Select({
         <S.Content
           position="popper"
           sideOffset={4}
-          onCloseAutoFocus={onCloseAutoFocus}
+          onCloseAutoFocus={(e) => {
+            afterClose.onCloseAutoFocus();
+            onCloseAutoFocus?.(e);
+          }}
           className="z-50 max-h-[min(26rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] max-w-[min(26rem,var(--radix-select-content-available-width))] overflow-hidden rounded-lg border border-border bg-bg"
         >
           {/* The list has no scroll bar: these say that it goes on. */}
@@ -307,6 +352,7 @@ export function Dialog({
   children,
   footer,
   width = "max-w-md",
+  returnTo,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -315,6 +361,8 @@ export function Dialog({
   children?: ReactNode;
   footer?: ReactNode;
   width?: string;
+  /** What gets the focus when the button that opened the dialog is gone after it. */
+  returnTo?: RefObject<HTMLElement | null>;
 }) {
   // What had the focus when it opened gets it back. Radix looks for that only
   // when a field of the dialog has the focus already.
@@ -330,10 +378,12 @@ export function Dialog({
         <D.Overlay className="fixed inset-0 z-40 bg-black/40" />
         <D.Content
           onCloseAutoFocus={(e) => {
-            if (!(opener instanceof HTMLElement) || !opener.isConnected) return;
+            const isThere = opener instanceof HTMLElement && opener.isConnected;
+            const back = isThere ? opener : returnTo?.current;
+            if (!back) return;
             e.preventDefault();
             // The page may have been scrolled to something else meanwhile.
-            opener.focus({ preventScroll: true });
+            back.focus({ preventScroll: true });
           }}
           className={clsx(
             "fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-bg p-5 outline-none",
@@ -341,7 +391,7 @@ export function Dialog({
           )}
         >
           <div className="mb-3 flex items-start justify-between gap-4">
-            <div>
+            <div className="min-w-0 wrap-anywhere">
               <D.Title className="text-[15px] font-semibold">{title}</D.Title>
               {description ? (
                 <D.Description className="mt-1 text-[13px] text-fg-muted">
@@ -365,15 +415,27 @@ export function Dialog({
   );
 }
 
+/** The menu that an item or the list of them belongs to. */
+const MenuContext = createContext<ReturnType<typeof useAfterClose> | null>(null);
+
 export const Menu = {
-  Root: DM.Root,
+  Root({ children }: { children: ReactNode }) {
+    const afterClose = useAfterClose();
+    return (
+      <MenuContext.Provider value={afterClose}>
+        <DM.Root onOpenChange={afterClose.onOpenChange}>{children}</DM.Root>
+      </MenuContext.Provider>
+    );
+  },
   Trigger: DM.Trigger,
   Content({ children, align = "end" }: { children: ReactNode; align?: "start" | "end" }) {
+    const menu = useContext(MenuContext);
     return (
       <DM.Portal>
         <DM.Content
           align={align}
           sideOffset={4}
+          onCloseAutoFocus={menu?.onCloseAutoFocus}
           className="z-50 min-w-44 rounded-lg border border-border bg-bg p-1"
         >
           {children}
@@ -392,9 +454,10 @@ export const Menu = {
     danger?: boolean;
     disabled?: boolean;
   }) {
+    const menu = useContext(MenuContext);
     return (
       <DM.Item
-        onSelect={onSelect}
+        onSelect={() => (menu ? menu.run(onSelect) : onSelect())}
         disabled={disabled}
         className={clsx(
           "flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-subtle",

@@ -65,9 +65,13 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
 
 const CUSTOM = "__custom__";
 
+/** After a change here. The pages of meetings say what theirs would be made with. */
 function useRefresh() {
   const client = useQueryClient();
-  return () => client.invalidateQueries({ queryKey: keys.app });
+  return async () => {
+    const changed = [keys.app, ["meeting"]];
+    await Promise.all(changed.map((queryKey) => client.invalidateQueries({ queryKey })));
+  };
 }
 
 function Section({
@@ -724,26 +728,49 @@ function Notes({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void
 
 // ---------- templates ----------
 
+/** What the editor has of a template. */
+type Edited = Pick<Template, "id" | "name" | "description" | "prompt">;
+/** Without an id the backend makes one up that no template has. */
+const NEW_TEMPLATE: Edited = { id: "", name: "", description: "", prompt: "" };
+/**
+ * What was typed into the editor and not saved, by the template's id. It stays
+ * when the editor is closed by accident.
+ */
+const edits = new Map<string, Edited>();
+
 function Templates({ info }: { info: AppInfo }) {
   const refresh = useRefresh();
-  const [editing, setEditing] = useState<Partial<Template> | null>(null);
+  const [editing, setEditing] = useState<Edited | null>(null);
   const [deleting, setDeleting] = useState<Template | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const saveTemplate = async () => {
+  const edit = ({ id, name, description, prompt }: Edited) => {
+    setError(null);
+    setEditing(edits.get(id) ?? { id, name, description, prompt });
+  };
+  const change = (part: Partial<Edited>) => {
     if (!editing) return;
+    const next = { ...editing, ...part };
+    edits.set(next.id, next);
+    setEditing(next);
+  };
+  /** Closes the editor for good: it was saved, or the user wants none of it. */
+  const finish = () => {
+    if (editing) edits.delete(editing.id);
+    setEditing(null);
+  };
+  const saveTemplate = async () => {
+    if (!editing || busy) return;
+    setBusy(true);
     setError(null);
     try {
-      await api.saveTemplate({
-        // Without one the backend makes one up that no template has.
-        id: editing.id ?? "",
-        name: editing.name ?? "",
-        description: editing.description ?? "",
-        prompt: editing.prompt ?? "",
-      });
-      setEditing(null);
+      await api.saveTemplate(editing);
+      finish();
       await refresh();
     } catch (e) {
       setError(errorText(e));
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -752,14 +779,14 @@ function Templates({ info }: { info: AppInfo }) {
       description="What the AI notes should contain. Change a built-in template or write your own."
     >
       <div className="mb-4">
-        <Button onClick={() => setEditing({ name: "", description: "", prompt: "" })}>
+        <Button onClick={() => edit(NEW_TEMPLATE)}>
           <Plus className="h-3.5 w-3.5" /> New template
         </Button>
       </div>
       {info.templates.map((t) => (
         <Field key={t.id} label={t.name} hint={aboutTemplate(t)}>
           {t.builtin ? <Badge>Built-in</Badge> : t.customized ? <Badge>Customized</Badge> : null}
-          <Button size="sm" onClick={() => setEditing({ ...t, id: t.id })}>
+          <Button size="sm" onClick={() => edit(t)}>
             {t.builtin ? "Customize" : "Edit"}
           </Button>
           {!t.builtin ? (
@@ -776,13 +803,17 @@ function Templates({ info }: { info: AppInfo }) {
       ))}
       <Dialog
         open={editing !== null}
-        onOpenChange={(o) => !o && setEditing(null)}
+        onOpenChange={(open) => {
+          if (!open && !busy) setEditing(null);
+        }}
         title={editing?.id ? "Edit template" : "New template"}
         width="max-w-xl"
         footer={
           <>
-            <Button onClick={() => setEditing(null)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void saveTemplate()}>
+            <Button onClick={finish} disabled={busy}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={busy} onClick={() => void saveTemplate()}>
               Save
             </Button>
           </>
@@ -792,33 +823,40 @@ function Templates({ info }: { info: AppInfo }) {
           <Input
             placeholder="Name"
             value={editing?.name ?? ""}
-            onChange={(e) => setEditing((t) => ({ ...t, name: e.target.value }))}
+            onChange={(e) => change({ name: e.target.value })}
           />
           <Input
             placeholder="Short description"
             value={editing?.description ?? ""}
-            onChange={(e) => setEditing((t) => ({ ...t, description: e.target.value }))}
+            onChange={(e) => change({ description: e.target.value })}
           />
           <Textarea
             rows={10}
             placeholder="What the notes should contain, which sections, what to focus on…"
             value={editing?.prompt ?? ""}
-            onChange={(e) => setEditing((t) => ({ ...t, prompt: e.target.value }))}
+            onChange={(e) => change({ prompt: e.target.value })}
           />
           {error ? <Notice tone="danger">{error}</Notice> : null}
         </div>
       </Dialog>
-      <DeleteTemplateDialog template={deleting} onClose={() => setDeleting(null)} />
+      <DeleteTemplateDialog
+        template={deleting}
+        isDefault={deleting?.id === info.config.summary.template}
+        onClose={() => setDeleting(null)}
+      />
     </Section>
   );
 }
 
 function DeleteTemplateDialog({
   template,
+  isDefault,
   onClose,
 }: {
   /** `null` while it is closed. */
   template: Template | null;
+  /** New meetings get notes from it. */
+  isDefault: boolean;
   onClose: () => void;
 }) {
   const refresh = useRefresh();
@@ -834,6 +872,7 @@ function DeleteTemplateDialog({
     setError(null);
     try {
       await api.deleteTemplate(template.id);
+      edits.delete(template.id);
       await refresh();
       onClose();
     } catch (e) {
@@ -854,11 +893,15 @@ function DeleteTemplateDialog({
           ? `Delete your version of “${template.name}”?`
           : `Delete the template “${template?.name}”?`
       }
-      description={`${
+      description={[
         template?.customized
           ? "The built-in template comes back in its place."
-          : "Its instructions will be deleted for good."
-      } Notes that are already written stay in their meetings.`}
+          : "Its instructions will be deleted for good.",
+        isDefault && !template?.customized ? "New meetings get general notes then." : "",
+        "Notes that are already written stay in their meetings.",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>

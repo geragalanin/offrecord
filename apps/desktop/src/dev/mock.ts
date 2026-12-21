@@ -525,6 +525,8 @@ const detail: MeetingDetail = {
     segments,
   },
   notes,
+  usual_notes: { template: "general-notes" },
+  notes_again: { template: "general-notes" },
   work: null,
   estimated_cost_usd: 0.17,
   stt_provider: "OpenRouter",
@@ -755,6 +757,7 @@ function writeNotes(from: NotesFrom) {
   const { stages } = detail.meeting;
   stages.summarize = { status: "running" };
   stages.summarize_from = from;
+  if ("instructions" in from) stages.unwritten = from.instructions;
   detail.work = { kind: "writing_notes", from };
   changed();
   setTimeout(() => {
@@ -765,6 +768,7 @@ function writeNotes(from: NotesFrom) {
       stages.summarize = { status: "failed", error, updated_at: new Date().toISOString() };
     } else {
       stages.summarize = { status: "done" };
+      if ("instructions" in from) stages.unwritten = undefined;
       const template = info.templates.find((t) => "template" in from && t.id === from.template);
       const main = notes.find((v) => v.main);
       const replaces = !main || main.template === template?.id || !main.template;
@@ -779,9 +783,21 @@ function writeNotes(from: NotesFrom) {
         main: replaces,
         markdown: `# Weekly product sync\n\nWritten just now: ${title}, number ${number}.\n\n## Key points\n\n- The release stays on Friday [00:09].\n`,
       });
+      setNext();
     }
     void invalidateAll();
   }, 3_000);
+}
+
+/** What notes are written from by themselves, and again: `note_files.rs` in short. */
+function setNext() {
+  const main = notes.find((v) => v.main);
+  const has = (id: string | undefined) => info.templates.some((t) => t.id === id);
+  const template = main?.template;
+  const usual = template && has(template) ? template : info.config.summary.template;
+  detail.usual_notes = { template: usual };
+  const words = main?.instructions;
+  detail.notes_again = words == null ? detail.usual_notes : { instructions: words };
 }
 
 function deleteNotes(at: string) {
@@ -794,6 +810,7 @@ function deleteNotes(at: string) {
     newest.find((v) => v.template) ??
     newest[0];
   if (gone?.main && next) next.main = true;
+  setNext();
   changed();
 }
 
@@ -1375,16 +1392,37 @@ export function install() {
       case "delete_template": {
         const original = builtins.find((t) => t.id === a.id);
         info.templates = info.templates.flatMap((t) => (t.id === a.id ? (original ?? []) : t));
+        const { summary } = info.config;
+        if (!original && summary.template === a.id) summary.template = "general-notes";
+        setNext();
         return null;
       }
-      case "save_instructions": {
-        const template = saveTemplate(String(a.name), String(a.instructions));
+      case "notes_to_template": {
+        const template = info.templates.find((t) => t.id === a.template);
+        if (!template) throw "The template is gone.";
+        const moved = { template: template.id, template_name: template.name };
         for (const v of notes) {
           if (v.instructions !== a.instructions) continue;
-          Object.assign(v, { template, template_name: a.name, instructions: undefined });
+          Object.assign(v, { ...moved, instructions: undefined });
+        }
+        const { stages } = detail.meeting;
+        const from = stages.summarize_from;
+        if (stages.unwritten === a.instructions) stages.unwritten = undefined;
+        if (from && "instructions" in from && from.instructions === a.instructions)
+          stages.summarize_from = { template: template.id };
+        setNext();
+        changed();
+        return null;
+      }
+      case "discard_instructions": {
+        const { stages } = detail.meeting;
+        stages.unwritten = undefined;
+        if (stages.summarize_from && "instructions" in stages.summarize_from) {
+          stages.summarize = { status: notes.length ? "done" : "skipped" };
+          stages.summarize_from = undefined;
         }
         changed();
-        return template;
+        return null;
       }
       case "skip_transcription": {
         const card = cards.find((c) => c.id === a.id);

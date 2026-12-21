@@ -43,6 +43,8 @@ fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()
             f.set_permissions(meta.permissions())?;
         }
         f.write_all(bytes)?;
+        // Slow on a Mac, and no unit test could tell.
+        #[cfg(not(test))]
         f.sync_all()?;
         drop(f);
         fs::rename(&tmp, path)

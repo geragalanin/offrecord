@@ -404,6 +404,8 @@ function detail(c: MeetingCard): MeetingDetail {
     media_path: `/Users/you/Offrecord/${c.title}/video.mp4`,
     transcript: { language: "en", ...stt, segments: conversation(duration) },
     notes: [{ ...llm, at: when, template: "general-notes", markdown: notes, main: true }],
+    usual_notes: { template: "general-notes" },
+    notes_again: { template: "general-notes" },
     work: null,
     estimated_cost_usd: 0.08,
     stt_provider: "xAI (Grok)",

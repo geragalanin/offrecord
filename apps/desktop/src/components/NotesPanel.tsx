@@ -8,7 +8,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -20,6 +20,7 @@ import {
   type NotesVersion,
 } from "../lib/api";
 import { keys } from "../lib/data";
+import { type Draft, dropDraft, keepDraft, openDraft } from "../lib/drafts";
 import { formatDateTime, parseTimestamp } from "../lib/format";
 import { isEnter } from "../lib/keys";
 import {
@@ -33,13 +34,12 @@ import {
   notesView,
   outdated,
   type Picked,
-  usualKind,
 } from "../lib/notes";
 import { isComing, notesStatus, whyNotNow } from "../lib/notesStatus";
 import { showStart } from "../lib/scroll";
 import { markTimes } from "../lib/times";
 import { ProducedBy } from "./ProducedBy";
-import { Button, Dialog, Input, Notice, Select, Spinner, Textarea } from "./ui";
+import { Button, clsx, Dialog, Input, Notice, Select, Spinner, Textarea } from "./ui";
 
 type Seek = (ms: number) => void;
 
@@ -65,6 +65,7 @@ export function NotesPanel({
   onPick,
   found,
   since,
+  isFetching = false,
   onSeek,
 }: {
   detail: MeetingDetail;
@@ -75,20 +76,23 @@ export function NotesPanel({
   found?: string;
   /** When the page was opened. */
   since: number;
+  /** `detail` is from before, and the present one is on its way. */
+  isFetching?: boolean;
   onSeek: Seek;
 }) {
   const { meeting } = detail;
   const client = useQueryClient();
-  const { kinds, shown, version, index, attempt } = notesView(detail, info, picked, found);
+  const view = notesView(detail, info.templates, picked, found);
+  const { kinds, shown, version, index, attempt } = view;
   const [error, setError] = useState<string | null>(null);
   /** Between a click and the page knowing about it: a second one would ask twice. */
   const [sending, setSending] = useState(false);
   /** Own instructions being typed; `null` while nobody does. */
   const [asking, setAsking] = useState<string | null>(null);
-  const opensDialog = useRef(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Deleting | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLButtonElement | null>(null);
 
   /** The words on the screen: of this version, or of notes that aren't there yet. */
   const words = shown.kind === null ? (version ? version.instructions : attempt) : undefined;
@@ -102,23 +106,24 @@ export function NotesPanel({
 
   const nameOf = (kind: Kind) =>
     kinds.find((k) => k.kind === kind)?.name ?? (kind === null ? CUSTOM_NOTES : kind);
-  const usual = usualKind(detail, info);
-  const status = { kind: shown.kind, written: !!version, usual, nameOf };
+  const newest = index === shown.versions.length - (attempt === undefined ? 1 : 0);
+  const usual = kindFrom(detail.usual_notes);
+  const status = { kind: shown.kind, written: !!version, newest, usual, nameOf };
   const writing = isWriting(detail);
   const coming = isComing(detail, status);
   const blocked = whyNotNow(detail, info.llm_error);
   const canWrite = !blocked && !sending;
-  const isNewest = index === shown.versions.length - 1 && attempt === undefined;
-  const old = version && isNewest && canWrite ? outdated(version, meeting) : null;
+  const old = version && newest && canWrite ? outdated(version, meeting) : null;
   const failed = failedFrom(detail);
   const isFailed = !!failed && kindFrom(failed) === shown.kind;
   const failedAt = Date.parse(meeting.stages.summarize.updated_at ?? "");
   /** Others that failed while the page was open: nothing on the screen tells. */
-  const missed = failed && !isFailed && failedAt > since ? kindFrom(failed) : undefined;
+  const isMissed = failed && !isFailed && failedAt > since && !detail.work;
+  const missed = isMissed ? kindFrom(failed) : undefined;
 
   // Notes that come from elsewhere (the command line tool, another computer)
   // don't take the place of the ones the user is reading.
-  const isReading = !picked && !!version;
+  const isReading = !picked && !!version && !isFetching;
   useEffect(() => {
     if (isReading) onPick({ kind: shown.kind });
   }, [isReading, shown.kind, onPick]);
@@ -177,12 +182,13 @@ export function NotesPanel({
     <div ref={panelRef} className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <Select
+          ref={listRef}
           ariaLabel="Kind of notes"
           value={optionOf(shown.kind)}
           onChange={(value) => {
-            opensDialog.current = value === NEW;
             const kind = kinds.find((k) => optionOf(k.kind) === value);
             if (kind) pick({ kind: kind.kind });
+            else setAsking("");
           }}
           options={[
             ...kinds.map((k) => ({
@@ -196,14 +202,9 @@ export function NotesPanel({
               label: kinds.some((k) => k.kind === null) ? "New custom notes…" : "Custom notes…",
               hint: "Say in your own words what to write",
               divided: true,
+              action: true,
             },
           ]}
-          onCloseAutoFocus={() => {
-            // Only now: the list gives the focus back to its button, and would
-            // take it from the dialog.
-            if (opensDialog.current) setAsking("");
-            opensDialog.current = false;
-          }}
           className="w-48"
         />
         {version && from ? (
@@ -217,7 +218,9 @@ export function NotesPanel({
             Regenerate
           </Button>
         ) : null}
-        {version && !from ? <span className="text-[12px] text-fg-muted">{NO_TEMPLATE}</span> : null}
+        {shown.kind && !shown.template ? (
+          <span className="text-[12px] text-fg-muted">{NO_TEMPLATE}</span>
+        ) : null}
         <Versions
           versions={shown.versions}
           index={index}
@@ -286,30 +289,32 @@ export function NotesPanel({
           </article>
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <ProducedBy info={info} p={version} what="Written" dated />
-            <button
-              type="button"
-              onClick={() => setDeleting(toDelete(shown, version, index))}
+            <DeleteButton
               title={shown.versions.length > 1 ? "Delete this version" : "Delete these notes"}
-              className="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-muted hover:bg-subtle hover:text-fg"
-            >
-              <Trash2 className="h-3 w-3" />
-              Delete
-            </button>
+              onClick={() => setDeleting(versionToDelete(shown, version, index))}
+            />
           </div>
         </>
       ) : detail.transcript && !coming && from ? (
-        <NotWritten
-          about={shown.template && shown.about}
-          label={isFailed ? "Try again" : "Write notes"}
-          disabled={!canWrite}
-          onWrite={writeAgain}
-        />
+        <>
+          <NotWritten
+            about={shown.template && shown.about}
+            label={isFailed ? "Try again" : "Write notes"}
+            disabled={!canWrite}
+            onWrite={writeAgain}
+          />
+          {attempt !== undefined ? (
+            <DeleteButton
+              title="Delete these instructions"
+              onClick={() => setDeleting(attemptToDelete(detail.notes.length > 0))}
+            />
+          ) : null}
+        </>
       ) : null}
 
       <CustomNotesDialog
         meetingId={meeting.id}
         text={asking}
-        written={detail.notes}
         blocked={blocked}
         onClose={() => setAsking(null)}
         onWrite={write}
@@ -317,12 +322,14 @@ export function NotesPanel({
       <SaveInstructionsDialog
         meetingId={meeting.id}
         instructions={saving}
+        returnTo={listRef}
         onClose={() => setSaving(null)}
         onSaved={(kind) => pick({ kind })}
       />
       <DeleteNotesDialog
         meetingId={meeting.id}
-        notes={deleting}
+        what={deleting}
+        returnTo={listRef}
         onClose={() => setDeleting(null)}
         onDeleted={() => {
           pick({ kind: shown.kind });
@@ -348,22 +355,29 @@ function Versions({
   versions: NotesVersion[];
   index: number;
   hasAttempt: boolean;
-  /** When the version was written; nothing for the one that isn't yet. */
+  /** When the version was written; nothing for the last of them, whichever that is. */
   onPick: (at: string | undefined) => void;
 }) {
-  const count = versions.length + (hasAttempt ? 1 : 0);
+  const last = versions.length - (hasAttempt ? 0 : 1);
   // A kind without notes, or with one version of them.
-  if (count < 2 || index < 0) return null;
+  if (last < 1 || index < 0) return null;
   const step = (to: number, label: string, icon: ReactNode) => {
     const at = versions[to]?.at;
+    const isEnd = to < 0 || to > last;
     return (
       <button
         type="button"
         aria-label={label}
         title={at ? `${label}, ${formatDateTime(at)}` : label}
-        disabled={to < 0 || to >= count}
-        onClick={() => onPick(at)}
-        className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-subtle hover:text-fg disabled:pointer-events-none disabled:opacity-40"
+        // Not `disabled`, which takes the focus from the arrow that was pressed.
+        aria-disabled={isEnd}
+        onClick={() => {
+          if (!isEnd) onPick(to === last ? undefined : at);
+        }}
+        className={clsx(
+          "flex h-7 w-7 items-center justify-center rounded-md",
+          isEnd ? "cursor-default opacity-40" : "hover:bg-subtle hover:text-fg",
+        )}
       >
         {icon}
       </button>
@@ -413,6 +427,21 @@ function Instructions({
   );
 }
 
+/** At the end of what it deletes: that is rare, and shouldn't be in the way. */
+function DeleteButton({ title, onClick }: { title: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      className="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-muted hover:bg-subtle hover:text-fg"
+    >
+      <Trash2 className="h-3 w-3" />
+      Delete
+    </button>
+  );
+}
+
 /** In place of notes of a kind that the meeting doesn't have yet. */
 function NotWritten({
   about,
@@ -437,13 +466,6 @@ function NotWritten({
   );
 }
 
-/**
- * What was typed into the dialog and has no notes yet, per meeting: `text` in
- * place of `base`, the words it started with. It stays when the dialog is closed
- * by accident, for a look at the transcript, and when writing fails.
- */
-const drafts = new Map<string, { base: string; text: string }>();
-
 /** For a field that opens with text in it: typing goes on after that. */
 const caretAtEnd = (field: HTMLTextAreaElement | null) =>
   field?.setSelectionRange(field.value.length, field.value.length);
@@ -456,24 +478,20 @@ const caretAtEnd = (field: HTMLTextAreaElement | null) =>
 function CustomNotesDialog({
   meetingId,
   text,
-  written,
   blocked,
   onClose,
   onWrite,
 }: {
   meetingId: string;
   text: string | null;
-  /** The notes there are: their instructions are no drafts any more. */
-  written: NotesVersion[];
   /** Why nothing can be written now. */
   blocked: string | null;
   onClose: () => void;
   onWrite: (from: NotesFrom) => Promise<void>;
 }) {
   const client = useQueryClient();
-  const [words, setWords] = useState("");
-  const [keep, setKeep] = useState(false);
-  const [name, setName] = useState("");
+  const base = text ?? "";
+  const [draft, setDraft] = useState<Draft>({ text: "", keep: false, name: "" });
   /** The template it was saved as, when writing failed after that. */
   const [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false);
@@ -482,17 +500,19 @@ function CustomNotesDialog({
   if (text !== wasText) {
     setWasText(text);
     if (text !== null) {
-      const draft = drafts.get(meetingId);
-      const isDone = written.some((v) => v.instructions === draft?.text.trim());
-      setWords(draft && draft.base === text && !isDone ? draft.text : text);
-      setKeep(false);
-      setName("");
+      setDraft(openDraft(meetingId, text));
       setSaved("");
       setError(null);
     }
   }
+  const change = (part: Partial<Draft>) => {
+    const next = { ...draft, ...part };
+    setDraft(next);
+    keepDraft(meetingId, base, next);
+  };
 
-  const instructions = words.trim();
+  const { keep, name } = draft;
+  const instructions = draft.text.trim();
   const isReady = !blocked && !!instructions && (!keep || !!name.trim());
   const submit = async () => {
     if (busy || !isReady) return;
@@ -508,10 +528,11 @@ function CustomNotesDialog({
         });
         // Another try changes it, and doesn't make a second one.
         setSaved(template);
-        drafts.delete(meetingId);
         await client.invalidateQueries({ queryKey: keys.app });
         await onWrite({ template });
       } else await onWrite({ instructions });
+      // The meeting has the words from now on, also when writing fails.
+      dropDraft(meetingId, base);
       onClose();
     } catch (e) {
       setError(errorText(e));
@@ -533,7 +554,7 @@ function CustomNotesDialog({
         <>
           <Button
             onClick={() => {
-              drafts.delete(meetingId);
+              dropDraft(meetingId, base);
               onClose();
             }}
             disabled={busy}
@@ -555,11 +576,8 @@ function CustomNotesDialog({
         ref={caretAtEnd}
         autoFocus
         rows={6}
-        value={words}
-        onChange={(e) => {
-          setWords(e.target.value);
-          drafts.set(meetingId, { base: text ?? "", text: e.target.value });
-        }}
+        value={draft.text}
+        onChange={(e) => change({ text: e.target.value })}
         aria-label="What to write"
         placeholder="A short follow-up email to the client: what we agreed on, who does what, and when we talk next."
       />
@@ -567,7 +585,7 @@ function CustomNotesDialog({
         <input
           type="checkbox"
           checked={keep}
-          onChange={(e) => setKeep(e.target.checked)}
+          onChange={(e) => change({ keep: e.target.checked })}
           className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg)]"
         />
         <span>
@@ -581,7 +599,7 @@ function CustomNotesDialog({
         <Input
           autoFocus
           value={name}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => change({ name: e.target.value })}
           onKeyDown={(e) => {
             if (isEnter(e)) void submit();
           }}
@@ -604,22 +622,27 @@ function CustomNotesDialog({
 function SaveInstructionsDialog({
   meetingId,
   instructions,
+  returnTo,
   onClose,
   onSaved,
 }: {
   meetingId: string;
   /** `null` while it is closed. */
   instructions: string | null;
+  returnTo: RefObject<HTMLElement | null>;
   onClose: () => void;
   onSaved: (template: string) => void;
 }) {
   const client = useQueryClient();
   const [name, setName] = useState("");
+  /** The template, when the notes couldn't be moved to it. */
+  const [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (instructions === null) return;
     setName("");
+    setSaved("");
     setError(null);
   }, [instructions]);
 
@@ -628,7 +651,11 @@ function SaveInstructionsDialog({
     setBusy(true);
     setError(null);
     try {
-      const template = await api.saveInstructions(meetingId, instructions, name);
+      const words = { description: "", prompt: instructions };
+      const template = await api.saveTemplate({ id: saved, name, ...words });
+      // Another try goes on with it, and doesn't make a second one.
+      setSaved(template);
+      await api.notesToTemplate(meetingId, instructions, template);
       // Both know about the new kind before it is shown.
       await Promise.all(
         [keys.app, keys.meeting(meetingId)].map((queryKey) =>
@@ -650,6 +677,7 @@ function SaveInstructionsDialog({
       onOpenChange={(open) => {
         if (!open && !busy) onClose();
       }}
+      returnTo={returnTo}
       title="Save as a template"
       description="You can then pick it in any meeting, and change it in Settings → Templates."
       footer={
@@ -687,14 +715,20 @@ function SaveInstructionsDialog({
   );
 }
 
-/** The version to delete, and how the question names it. */
+/** What to delete, and how the question names it. */
 interface Deleting {
-  at: string;
+  /** When the version was written; nothing for instructions without notes. */
+  at?: string;
   title: string;
   text: string;
 }
 
-function toDelete(k: NotesKind, { at }: NotesVersion, index: number): Deleting {
+const attemptToDelete = (hasNotes: boolean): Deleting => ({
+  title: "Delete these instructions?",
+  text: `Nothing was written from them.${hasNotes ? " Your notes stay." : ""}`,
+});
+
+function versionToDelete(k: NotesKind, { at }: NotesVersion, index: number): Deleting {
   return k.versions.length > 1
     ? {
         at,
@@ -712,28 +746,34 @@ function toDelete(k: NotesKind, { at }: NotesVersion, index: number): Deleting {
 
 function DeleteNotesDialog({
   meetingId,
-  notes,
+  what,
+  returnTo,
   onClose,
   onDeleted,
 }: {
   meetingId: string;
   /** `null` while it is closed. */
-  notes: Deleting | null;
+  what: Deleting | null;
+  returnTo: RefObject<HTMLElement | null>;
   onClose: () => void;
   onDeleted: () => void;
 }) {
+  const client = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    if (notes) setError(null);
-  }, [notes]);
+    if (what) setError(null);
+  }, [what]);
 
   const run = async () => {
-    if (!notes) return;
+    if (!what) return;
     setBusy(true);
     setError(null);
     try {
-      await api.deleteNotes(meetingId, notes.at);
+      if (what.at) await api.deleteNotes(meetingId, what.at);
+      else await api.discardInstructions(meetingId);
+      // What comes in their place is there when the dialog closes.
+      await client.invalidateQueries({ queryKey: keys.meeting(meetingId) });
       onDeleted();
       onClose();
     } catch (e) {
@@ -745,12 +785,13 @@ function DeleteNotesDialog({
 
   return (
     <Dialog
-      open={notes !== null}
+      open={what !== null}
       onOpenChange={(open) => {
         if (!open && !busy) onClose();
       }}
-      title={notes?.title ?? ""}
-      description={notes?.text}
+      returnTo={returnTo}
+      title={what?.title ?? ""}
+      description={what?.text}
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>

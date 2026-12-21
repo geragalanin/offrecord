@@ -165,8 +165,7 @@ fn start_over(job: &Job, m: &mut Meeting) {
             stages.transcribe.set(StageStatus::Pending, None);
         }
         Job::Summarize { from, .. } if stages.summarize.status != StageStatus::Running => {
-            stages.summarize.set(StageStatus::Pending, None);
-            stages.summarize_from = from.clone();
+            stages.set_notes(StageStatus::Pending, None, from.clone());
         }
         _ => {}
     }
@@ -176,13 +175,24 @@ fn start_over(job: &Job, m: &mut Meeting) {
 /// list: the app ended between the result and the list, or the user skipped it.
 /// While it waited its stage said something else ([`start_over`]). Otherwise
 /// notes would be written, and paid for, twice.
-fn is_over(job: &Job, m: &Meeting) -> bool {
-    let stage = match job {
-        Job::Transcribe { .. } => &m.stages.transcribe,
-        Job::Summarize { .. } => &m.stages.summarize,
-        Job::Finalize(_) | Job::NameSpeakers { .. } => return false,
-    };
-    matches!(stage.status, StageStatus::Done | StageStatus::Skipped)
+fn is_over(job: &Job, m: &Meeting, config: &Config) -> bool {
+    match job {
+        Job::Transcribe { .. } => matches!(
+            m.stages.transcribe.status,
+            StageStatus::Done | StageStatus::Skipped
+        ),
+        // These notes, and not others that somebody wrote while it waited (the
+        // command line tool, another computer). A job from before kinds left the
+        // stage alone, and nothing says what that is about.
+        Job::Summarize { from, dir, .. } => {
+            let usual = || note_files::usual(dir, m, config);
+            m.stages.summarize.status == StageStatus::Done
+                && m.stages.summarize_from.as_ref().is_some_and(|written| {
+                    from.as_ref().map_or_else(usual, Clone::clone) == *written
+                })
+        }
+        Job::Finalize(_) | Job::NameSpeakers { .. } => false,
+    }
 }
 
 /// The meeting's job is done, and it can get another.
@@ -358,8 +368,9 @@ async fn run(app: &AppHandle, job: Job) {
             let mut from = from;
             mark_running(app, &state, &id, &dir, |m| {
                 let from = from.get_or_insert_with(|| note_files::usual(&dir, m, &config));
-                m.stages.summarize_from = Some(from.clone());
-                &mut m.stages.summarize
+                let stages = &mut m.stages;
+                stages.set_notes(StageStatus::Running, None, Some(from.clone()));
+                &mut stages.summarize
             });
             // Every paid request counts, also when no notes came out.
             let (result, records) = summarize_meeting(&dir, &config, from).await;
@@ -583,6 +594,15 @@ pub fn resume_interrupted(state: &AppState) {
         }
         Some(go_on)
     };
+    // The notes are there, and only the end of their job couldn't be saved.
+    let are_written = |dir: &Path| {
+        let finished = Meeting::update(dir, |m| note_files::finish(dir, m));
+        let is_done = finished.is_ok_and(|(_, is_done)| is_done);
+        if is_done {
+            state.reindex(dir);
+        }
+        is_done
+    };
     let mut had_job = BTreeSet::new();
     for job in left {
         let Some(id) = job.meeting().map(String::from) else {
@@ -620,7 +640,9 @@ pub fn resume_interrupted(state: &AppState) {
         if !is_indexed {
             state.reindex(&dir);
         }
-        let is_over = is_over(&job, &meeting);
+        let job = job.at(dir.clone());
+        let is_over = is_over(&job, &meeting, &state.config())
+            || (matches!(job, Job::Summarize { .. }) && are_written(&dir));
         let stage: fn(&mut Meeting) -> &mut Stage = match &job {
             Job::Transcribe { .. } => |m| &mut m.stages.transcribe,
             Job::NameSpeakers { .. } => |m| &mut m.stages.speakers,
@@ -633,7 +655,7 @@ pub fn resume_interrupted(state: &AppState) {
         };
         match go_on {
             Some(true) => {
-                enqueue(state, job.at(dir));
+                enqueue(state, job);
             }
             Some(false) => forget(&id),
             None => {}
@@ -670,7 +692,9 @@ pub fn resume_interrupted(state: &AppState) {
             if may_go_on(&dir, |m| &mut m.stages.speakers) == Some(true) {
                 enqueue(state, Job::NameSpeakers { id, dir, run });
             }
-        } else if running(&m.stages.summarize)
+        } else if m.stages.summarize.status == StageStatus::Running
+            && !are_written(&dir)
+            && running(&m.stages.summarize)
             && may_go_on(&dir, |m| &mut m.stages.summarize) == Some(true)
         {
             let from = m.stages.summarize_from;
@@ -775,31 +799,44 @@ mod tests {
 
     #[test]
     fn a_job_that_is_done_does_not_run_again() {
-        let (id, dir) = ("c".to_string(), PathBuf::from("/lib/c"));
-        let from = Some(NotesFrom::Template("sales-call".into()));
-        let notes = Job::Summarize {
+        let tmp = tempfile::tempdir().unwrap();
+        let (id, dir) = ("c".to_string(), tmp.path().join("c"));
+        let config = Config::default();
+        let actions = NotesFrom::Template("action-items".into());
+        let notes = |from: Option<NotesFrom>| Job::Summarize {
             id: id.clone(),
             dir: dir.clone(),
-            from: from.clone(),
+            from,
         };
+        let job = notes(Some(actions.clone()));
         let mut m = Meeting::new("Call", Source::Recorded, Timestamp::now());
-        // Notes that were there before are not what the job waits to write.
+        // A list by a version that left the stage alone while the job waited.
         m.stages.summarize = Stage::done();
-        start_over(&notes, &mut m);
+        assert!(!is_over(&job, &m, &config));
+
+        start_over(&job, &mut m);
         assert_eq!(m.stages.summarize.status, StageStatus::Pending);
-        assert_eq!(m.stages.summarize_from, from);
         for (status, over) in [
             (StageStatus::Pending, false),
             (StageStatus::Running, false),
             // It may work the next time.
             (StageStatus::Failed, false),
             (StageStatus::Done, true),
-            (StageStatus::Skipped, true),
         ] {
-            m.stages.summarize.set(status, None);
-            assert_eq!(is_over(&notes, &m), over, "{status:?}");
+            m.stages.set_notes(status, None, Some(actions.clone()));
+            assert_eq!(is_over(&job, &m, &config), over, "{status:?}");
         }
-        assert!(!is_over(&Job::Transcribe { id, dir }, &m));
+        // Others were written meanwhile, by the command line tool say.
+        let post = NotesFrom::Instructions("Write a post.".into());
+        for other in [notes(Some(post)), notes(None)] {
+            assert!(!is_over(&other, &m, &config), "{other:?}");
+        }
+        // The usual ones, which the job found out when it began.
+        let general = NotesFrom::Template("general-notes".into());
+        m.stages.set_notes(StageStatus::Done, None, Some(general));
+        assert!(is_over(&notes(None), &m, &config));
+        let transcribe = Job::Transcribe { id, dir };
+        assert!(!is_over(&transcribe, &m, &config));
     }
 
     #[test]

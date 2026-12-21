@@ -1,0 +1,171 @@
+// @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AppInfo, MeetingDetail, NotesFrom, NotesVersion, Template } from "../lib/api";
+import { keys } from "../lib/data";
+import type { Router } from "../lib/route";
+import { MeetingView } from "./Meeting";
+
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), open: vi.fn() }));
+vi.mock("../components/MediaPlayer", () => ({ MediaPlayer: () => null, useSpans: () => [] }));
+
+const at = (hour: number) => `2026-12-22T0${hour}:00:00Z`;
+const by = { provider: "anthropic", model: "m" };
+const written = (hour: number, template: string, markdown: string, main = false): NotesVersion => ({
+  ...by,
+  at: at(hour),
+  template,
+  markdown,
+  main,
+});
+const template = (id: string, name: string): Template => ({
+  id,
+  name,
+  description: "",
+  prompt: "…",
+  builtin: true,
+  customized: false,
+});
+const info = {
+  config: { summary: { template: "general-notes" } },
+  providers: [],
+  llm_error: null,
+  stt_chain: [],
+  templates: [
+    template("general-notes", "General notes"),
+    template("key-takeaways", "Key takeaways"),
+  ],
+} as unknown as AppInfo;
+
+const meeting = (notes: NotesVersion[], facts: object = {}, again?: NotesFrom) =>
+  ({
+    meeting: {
+      id: "m",
+      title: "Sync",
+      source: "recorded",
+      started_at: at(1),
+      stages: Object.fromEntries(
+        ["finalize", "transcribe", "speakers", "summarize"].map((s) => [s, { status: "done" }]),
+      ),
+      media: { kind: "video", file: "v.mp4" },
+      ...facts,
+    },
+    dir: "",
+    size: { total_bytes: 1, video_bytes: 0 },
+    transcript: {
+      segments: [{ speaker: "s1", start_ms: 0, end_ms: 9_000, text: "Hi" }],
+    },
+    notes,
+    usual_notes: { template: "general-notes" },
+    notes_again: again ?? { template: "general-notes" },
+    work: null,
+    labels_speakers: true,
+  }) as unknown as MeetingDetail;
+
+let answer: MeetingDetail;
+beforeEach(() => {
+  invoke.mockReset().mockImplementation(async (command: string) => {
+    if (command === "list_meetings") return [];
+    if (command !== "get_meeting") return undefined;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return answer;
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.assign(Element.prototype, { scrollIntoView() {}, hasPointerCapture: () => false });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+
+/** Opens the page as it is `now`, after it was open `before`. */
+async function open(now: MeetingDetail, before?: MeetingDetail, found?: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } });
+  if (before) {
+    client.setQueryData(keys.meeting("m"), before);
+    // What `library-changed` does while the page isn't open.
+    await client.invalidateQueries({ queryKey: keys.meeting("m") });
+  }
+  answer = now;
+  render(
+    <QueryClientProvider client={client}>
+      <MeetingView
+        id="m"
+        found={found}
+        router={{ go() {}, back() {} } as unknown as Router}
+        info={info}
+        tab="notes"
+        onTab={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+  await settle();
+}
+const kind = () => screen.getByLabelText("Kind of notes").textContent;
+
+it("opens with the present notes, also when the page was open before", async () => {
+  const old = [written(1, "general-notes", "What we decided", true)];
+  const now = [...old, written(3, "key-takeaways", "- The budget is approved")];
+  await open(meeting(now), meeting(old));
+  expect(kind()).toBe("Key takeaways");
+  cleanup();
+  // What a search found in notes that came since.
+  const later = [...now, written(4, "general-notes", "Again", true)];
+  await open(meeting(later), meeting(old), "- The budget is approved");
+  expect(kind()).toBe("Key takeaways");
+});
+
+it("gives the focus back to the menu that a dialog came from", async () => {
+  await open(meeting([]));
+  const more = screen.getByLabelText("More");
+  more.focus();
+  fireEvent.keyDown(more, { key: "Enter" });
+  await settle();
+  const item = screen.getByRole("menuitem", { name: /Move to Trash/ });
+  item.focus();
+  fireEvent.keyDown(item, { key: "Enter" });
+  await settle();
+  expect(screen.getByRole("dialog").textContent).toContain("Trash");
+  fireEvent.click(screen.getByText("Cancel"));
+  await settle();
+  expect(document.activeElement).toBe(more);
+});
+
+it("names the notes that are written again with the new names", async () => {
+  const review = {
+    speakers: { s1: { name: "Speaker 1" } },
+    names_review: {
+      info: { ...by, at: at(2) },
+      frames_read: 1,
+      changes: [{ kind: "rename", id: "s1", name: "Anna", frames: [] }],
+    },
+  };
+  const line = async (notes: NotesVersion[], again: NotesFrom) => {
+    await open(meeting(notes, review, again));
+    fireEvent.click(screen.getAllByText("Review")[0] as HTMLElement);
+    await settle();
+    const text = screen.getByRole("dialog").textContent;
+    cleanup();
+    return /Write .*? the new names/.exec(text ?? "")?.[0];
+  };
+  const general = { template: "general-notes" };
+  const main = written(1, "general-notes", "What we decided", true);
+  expect(await line([main], general)).toBe("Write the notes again with the new names");
+  const others = [main, written(2, "key-takeaways", "- The budget")];
+  expect(await line(others, general)).toBe("Write “General notes” again with the new names");
+  // The template of the main ones is gone: others come in their place.
+  const gone = [written(1, "sales", "Who buys what", true)];
+  expect(await line(gone, general)).toBe("Write “General notes” with the new names");
+});

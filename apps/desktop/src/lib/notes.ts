@@ -1,4 +1,4 @@
-import type { AppInfo, MeetingDetail, NotesFrom, NotesVersion, Template } from "./api";
+import type { MeetingDetail, NotesFrom, NotesVersion, Template } from "./api";
 
 /** A kind of notes: a template's id, or `null` for the user's own instructions. */
 export type Kind = string | null;
@@ -33,28 +33,37 @@ export const kindOf = (v: NotesVersion): Kind =>
 
 export const kindFrom = (from: NotesFrom): Kind => ("template" in from ? from.template : null);
 
-type Facts = Pick<MeetingDetail, "notes" | "work"> & {
-  meeting: {
-    stages: Pick<MeetingDetail["meeting"]["stages"], "summarize" | "summarize_from">;
-  };
+type Stages = MeetingDetail["meeting"]["stages"];
+/** What tells about notes that are being written, or were to be. */
+type Run = Pick<MeetingDetail, "work"> & {
+  meeting: { stages: Pick<Stages, "summarize" | "summarize_from"> };
 };
-type Settings = Pick<AppInfo, "templates"> & { config: { summary: { template: string } } };
+type Facts = Pick<MeetingDetail, "notes" | "work" | "usual_notes"> & {
+  meeting: { stages: Pick<Stages, "summarize" | "summarize_from" | "unwritten"> };
+};
 
 /** Whether notes are being written, or are next in the queue. */
-export const isWriting = ({ work, meeting }: Omit<Facts, "notes">) =>
+export const isWriting = ({ work, meeting }: Run) =>
   meeting.stages.summarize.status === "running" || work?.kind === "writing_notes";
 
 /** What notes are being written from; `null` when that isn't known (yet). */
-export function writtenFrom({ work, meeting }: Omit<Facts, "notes">): NotesFrom | null {
+export function writtenFrom({ work, meeting }: Run): NotesFrom | null {
   if (work?.kind === "writing_notes" && work.from) return work.from;
   const { summarize, summarize_from } = meeting.stages;
   return summarize.status === "running" ? (summarize_from ?? null) : null;
 }
 
 /** What the last notes were to be written from, when that failed. */
-export function failedFrom({ work, meeting }: Omit<Facts, "notes">): NotesFrom | null {
-  const { summarize, summarize_from } = meeting.stages;
-  return !work && summarize.status === "failed" ? (summarize_from ?? null) : null;
+export function failedFrom(detail: Run): NotesFrom | null {
+  const { summarize, summarize_from } = detail.meeting.stages;
+  return summarize.status === "failed" && !isWriting(detail) ? (summarize_from ?? null) : null;
+}
+
+/** The kind that is being written: the usual one as long as nobody said which. */
+export function writtenKind(detail: Run, usual: Kind): Kind | undefined {
+  if (!isWriting(detail)) return undefined;
+  const from = writtenFrom(detail);
+  return from ? kindFrom(from) : usual;
 }
 
 /** The first words of a text, for a line of a menu. */
@@ -69,6 +78,8 @@ export function firstWords(text: string, max = 64): string {
 
 /** Why notes of a kind can't be written again. */
 export const NO_TEMPLATE = "Its template isn't on this computer";
+/** The name of such a kind before it has notes, which know what it was called. */
+const OTHER_TEMPLATE = "Another template";
 
 /** What a template is for: one made of own instructions has no description. */
 export const aboutTemplate = (t: Template) => t.description || firstWords(t.prompt);
@@ -93,38 +104,11 @@ export function notesKinds(detail: Facts, templates: Template[]): NotesKind[] {
   }
   // Also before the first ones are there: they are being written, or failed.
   const asked = writtenFrom(detail) ?? failedFrom(detail);
-  const words =
-    asked && "instructions" in asked ? asked.instructions : of(null).at(-1)?.instructions;
+  if (asked && "template" in asked) add(asked.template, OTHER_TEMPLATE, NO_TEMPLATE);
+  const words = detail.meeting.stages.unwritten ?? of(null).at(-1)?.instructions;
   if (words != null) add(null, CUSTOM_NOTES, firstWords(words));
   return kinds;
 }
-
-/** The kind of the main notes (`note_files::current` has them first). */
-function mainKind(notes: NotesVersion[], templates: Template[]): Kind | undefined {
-  const newest = [...notes].reverse();
-  const main =
-    notes.find((v) => v.main) ??
-    // Without `summary.md`, as `note_files::lead` picks the next.
-    newest.find((v) => templates.some((t) => t.id === kindOf(v))) ??
-    newest.find((v) => kindOf(v) !== null) ??
-    newest[0];
-  return main && kindOf(main);
-}
-
-/**
- * The kind that comes by itself, as after a transcription: that of the main
- * notes, or the one in Settings (`note_files::usual` decides the same).
- */
-export function usualKind(detail: Pick<Facts, "notes">, info: Settings): string {
-  const wanted = [mainKind(detail.notes, info.templates), info.config.summary.template];
-  return (
-    wanted.find((id): id is string => info.templates.some((t) => t.id === id)) ?? DEFAULT_TEMPLATE
-  );
-}
-
-/** The kind that writing the main notes again gives (`note_files::again`). */
-export const againKind = (detail: Pick<Facts, "notes">, info: Settings): Kind =>
-  mainKind(detail.notes, info.templates) === null ? null : usualKind(detail, info);
 
 /**
  * What a search found in the notes, from the piece of them it shows: the line
@@ -155,7 +139,7 @@ export interface NotesView {
   /** Which one it is among the versions of its kind, from 0. */
   index: number;
   /**
-   * Own instructions that have no notes yet, because they are being written or
+   * Own instructions that have no notes yet: they are being written, or that
    * failed. They come after the versions, as the one that isn't there.
    */
   attempt?: string;
@@ -168,22 +152,22 @@ export interface NotesView {
  */
 export function notesView(
   detail: Facts,
-  info: Settings,
+  templates: Template[],
   picked: Picked | null,
   found?: string,
 ): NotesView {
-  const kinds = notesKinds(detail, info.templates);
+  const kinds = notesKinds(detail, templates);
   const versionsOf = (kind: Kind) => kinds.find((k) => k.kind === kind)?.versions ?? [];
-  const running = writtenFrom(detail);
   const failed = failedFrom(detail);
   const last = detail.notes.at(-1);
+  const usual = kindFrom(detail.usual_notes);
   const wanted: (Kind | undefined)[] = [
     picked?.kind,
     kindWith(found, kinds),
-    running ? kindFrom(running) : undefined,
+    writtenKind(detail, usual),
     failed && (!last || versionsOf(kindFrom(failed)).length) ? kindFrom(failed) : undefined,
     last && kindOf(last),
-    usualKind(detail, info),
+    usual,
   ];
   const shown = wanted
     .filter((kind) => kind !== undefined)
@@ -194,8 +178,7 @@ export function notesView(
     return { kinds, shown: { kind: "", name: "Notes", about: "", versions: [] }, index: -1 };
 
   const { versions } = shown;
-  const run = running ?? failed;
-  const words = run && "instructions" in run ? run.instructions.trim() : undefined;
+  const words = detail.meeting.stages.unwritten;
   const isNew = shown.kind === null && words !== versions.at(-1)?.instructions;
   const attempt = isNew ? words : undefined;
   const at = shown.kind === picked?.kind ? versions.findIndex((v) => v.at === picked.at) : -1;

@@ -7,6 +7,7 @@
 //! [`open_for_update`], which never migrates.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -390,7 +391,11 @@ const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD, NOTE
 /// file's own time, not the newest: a sync tool may bring an older transcript
 /// after `meeting.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LibrarySnapshot(BTreeMap<PathBuf, [Option<SystemTime>; INDEXED_FILES.len()]>);
+pub struct LibrarySnapshot(BTreeMap<PathBuf, [Times; INDEXED_FILES.len()]>);
+
+/// When a file changed last, or a folder and every file in it by name. All of
+/// them, as one from a computer whose clock is ahead would hide the others.
+type Times = BTreeMap<OsString, SystemTime>;
 
 impl LibrarySnapshot {
     pub fn take(library: &Path) -> Self {
@@ -398,7 +403,7 @@ impl LibrarySnapshot {
             scan_library(library)
                 .into_iter()
                 .map(|dir| {
-                    let times = std::array::from_fn(|i| modified(&dir.join(INDEXED_FILES[i])));
+                    let times = std::array::from_fn(|i| times(&dir.join(INDEXED_FILES[i])));
                     (dir, times)
                 })
                 .collect(),
@@ -406,20 +411,19 @@ impl LibrarySnapshot {
     }
 }
 
-/// When a file changed last, or a folder: its own time changes when a file in it
-/// comes or goes, and not when one is edited.
-fn modified(path: &Path) -> Option<SystemTime> {
-    let meta = std::fs::metadata(path).ok()?;
-    let files = meta
-        .is_dir()
-        .then(|| std::fs::read_dir(path).ok())
-        .flatten();
-    let times = files
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|file| file.metadata().ok()?.modified().ok());
-    meta.modified().ok().into_iter().chain(times).max()
+fn times(path: &Path) -> Times {
+    let mut out = Times::new();
+    let Ok(meta) = std::fs::metadata(path) else {
+        return out;
+    };
+    out.extend(meta.modified().map(|at| (OsString::new(), at)));
+    if meta.is_dir() {
+        // Its own time doesn't change when a file in it is edited in place.
+        let files = std::fs::read_dir(path).into_iter().flatten().flatten();
+        let time = |file: &std::fs::DirEntry| file.metadata()?.modified();
+        out.extend(files.filter_map(|file| Some((file.file_name(), time(&file).ok()?))));
+    }
+    out
 }
 
 /// Meeting folders that appeared or changed, and folders that are gone.
@@ -832,6 +836,7 @@ pub fn lines_around(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     use crate::meeting::{NotesFrom, ProviderInfo, Source, Speaker};
     use crate::notes::Notes;
     use crate::time::Timestamp;
@@ -1038,7 +1043,7 @@ mod tests {
         };
         let (_, saved) = Meeting::update(dir, |m| {
             m.stages.summarize.set(StageStatus::Done, None);
-            note_files::add(dir, m, &notes, written)
+            note_files::add(dir, m, &notes, written, &Config::default())
         })
         .unwrap();
         saved.unwrap();
@@ -1091,7 +1096,12 @@ mod tests {
         assert!(changed(&with).0.is_empty());
         // In place, as many editors save: the folder doesn't notice.
         edited(10);
-        assert_eq!(changed(&with).0, std::slice::from_ref(&dir));
+        let (dirs, with) = changed(&with);
+        assert_eq!(dirs, std::slice::from_ref(&dir));
+        // Replaced by one from another computer, which changed it earlier.
+        edited(7);
+        let (dirs, _) = changed(&with);
+        assert_eq!(dirs, std::slice::from_ref(&dir));
     }
 
     #[test]

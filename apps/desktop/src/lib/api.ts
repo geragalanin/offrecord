@@ -290,6 +290,8 @@ export interface Meeting {
     summarize: Stage;
     /** Which notes `summarize` is about; not in meetings from before kinds. */
     summarize_from?: NotesFrom;
+    /** The user's own instructions, until there are notes from them. */
+    unwritten?: string;
   };
   recording?: { interrupted?: boolean; mic_captured?: boolean };
   import?: { original_path: string; imported_at: string; mode: string };
@@ -394,6 +396,10 @@ export interface MeetingDetail {
   transcript: Transcript | null;
   /** Every version of every kind, the oldest first. */
   notes: NotesVersion[];
+  /** What notes come from by themselves, as after a new transcript. */
+  usual_notes: NotesFrom;
+  /** What the main notes are written from again. */
+  notes_again: NotesFrom;
   /** What the app does with it, waiting or running. */
   work: MeetingWork | null;
   estimated_cost_usd: number | null;
@@ -482,10 +488,11 @@ export const api = {
   summarize: (id: string, from: NotesFrom) => invoke<void>("summarize", { id, from }),
   /** Deletes the version written `at` that time, for good. */
   deleteNotes: (id: string, at: string) => invoke<void>("delete_notes", { id, at }),
-  /** Makes a template of what notes were written from, and them its first ones.
-   * Returns its id. */
-  saveInstructions: (id: string, instructions: string, name: string) =>
-    invoke<string>("save_instructions", { id, instructions, name }),
+  /** Makes the notes by these instructions the first ones of a template. */
+  notesToTemplate: (id: string, instructions: string, template: string) =>
+    invoke<void>("notes_to_template", { id, instructions, template }),
+  /** Forgets instructions that gave no notes. */
+  discardInstructions: (id: string) => invoke<void>("discard_instructions", { id }),
   importFiles: (paths: string[], moveFiles: boolean) =>
     invoke<number>("import_files", { paths, moveFiles }),
   search: (query: string, filter: LibraryFilter) =>

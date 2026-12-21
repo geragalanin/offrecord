@@ -728,11 +728,13 @@ A recording shows up in the library at once, not when it is saved
   layout (`MeetingFrame`), so the page fills in without jumping. Sound and
   video can be played only once they are saved: until then the recording is
   pieces that players can't seek in. If saving fails, the page says so and
-  offers **Try again**.
+  offers **Try again**; if nothing was recorded, it says that.
 - The page fills in step by step: the player, the transcript, the speakers'
-  names, the notes. **Notes** says what they wait for. A long call shows no
-  transcript of its first part meanwhile: the parts are joined, so that a
-  speaker keeps one id, when all of them are there.
+  names, the notes. **Notes** says what they wait for. The page promises a
+  transcript or notes only when the app will make them by itself: switched on,
+  with a provider, and within the budget (`automatic` in `lib/data.ts`). A long
+  call shows no transcript of its first part meanwhile: the parts are joined,
+  so that a speaker keeps one id, when all of them are there.
 - The staging watcher sends `library-changed` whenever the sessions or their
   states change, and the call recorder sends it when it starts and stops.
 - A transcription, naming or notes job marks its stage `running` in

@@ -288,6 +288,7 @@ const info: AppInfo = {
   host_installed: true,
   mcp_path: "/Users/you/Library/Application Support/Offrecord/bin/offrecord-mcp",
   recording: true,
+  over_budget: false,
   failed_recordings: [],
   pending_recordings: [
     {

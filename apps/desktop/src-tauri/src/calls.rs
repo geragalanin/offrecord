@@ -1214,7 +1214,7 @@ pub fn calls_setup_done(app: AppHandle) {
 
 /// A page of the main window that another window opens (`Route` in
 /// `lib/route.ts`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "view", rename_all = "snake_case")]
 pub enum Page {
     /// A recording's page, also while it is still being saved.
@@ -1308,5 +1308,30 @@ fn sync_menu(app: &AppHandle, inner: &mut Inner) {
     if inner.menu != Some(item) {
         inner.menu = Some(item);
         crate::tray::set_call_item(app, item);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The main window's router gets the page as it is (`lib/route.ts`).
+    #[test]
+    fn a_page_is_sent_as_the_router_names_it() {
+        for (page, json) in [
+            (
+                Page::Meeting { id: "a".into() },
+                serde_json::json!({ "view": "meeting", "id": "a" }),
+            ),
+            (
+                Page::Settings {
+                    section: "keys".into(),
+                },
+                serde_json::json!({ "view": "settings", "section": "keys" }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&page).unwrap(), json);
+            assert_eq!(serde_json::from_value::<Page>(json).unwrap(), page);
+        }
     }
 }

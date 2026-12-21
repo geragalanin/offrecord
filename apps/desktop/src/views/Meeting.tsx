@@ -52,7 +52,7 @@ import {
   type Segment,
   type UsageRecord,
 } from "../lib/api";
-import { useMeeting, useMeetings, useReviewFrames } from "../lib/data";
+import { automatic, useMeeting, useMeetings, useReviewFrames } from "../lib/data";
 import { followDelta, isVisible } from "../lib/follow";
 import {
   either,
@@ -1109,8 +1109,11 @@ function NotesPanel({
   const { transcribe, speakers: naming } = meeting.stages;
   let before: string | null = null;
   if (!hasTranscript) {
-    if (transcribe.status === "running" || detail.busy) before = "Transcribing…";
+    if (transcribe.status === "running" || detail.busy) {
+      before = automatic(info).notes ? "Transcribing… Notes come after that." : "Transcribing…";
+    }
   } else if (stage.status === "pending" && (naming?.status === "running" || detail.naming_queued)) {
+    // Only sometimes on the way to notes: the user can ask for names alone.
     before = "Reading names from the video…";
   }
   // The notes still use the automatic names ("Speaker 2").
@@ -1176,7 +1179,7 @@ function NotesPanel({
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {before ? (
         <div className="flex items-center gap-2 text-[13px] text-fg-muted">
-          <Spinner /> {before} Notes come after that.
+          <Spinner /> {before}
         </div>
       ) : !hasTranscript ? (
         <Notice>Notes are written from the transcript. Transcribe the meeting first.</Notice>

@@ -82,6 +82,8 @@ export interface AppInfo {
   host_installed: boolean;
   mcp_path: string | null;
   recording: boolean;
+  /** The month's budget is spent: nothing is transcribed or written by itself. */
+  over_budget: boolean;
   failed_recordings: string[];
   /** Recordings not in the library yet, newest first. */
   pending_recordings: PendingRecording[];

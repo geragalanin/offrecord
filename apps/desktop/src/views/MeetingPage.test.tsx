@@ -80,9 +80,22 @@ it("shows the meeting when the list of recordings on their way is behind", async
   expect(await screen.findByText("The meeting a, notes")).toBeTruthy();
 });
 
-it("promises no transcript that nobody will make", () => {
-  open(info({ pending_recordings: [processing], stt_error: "Add an API key." }));
-  expect(screen.getByText("Saving the recording. Then you can transcribe it.")).toBeTruthy();
+it.each([
+  ["no provider", { stt_error: "Add an API key." }, "Then you can transcribe it."],
+  ["the budget spent", { over_budget: true }, "Then you can transcribe it."],
+  ["no provider for notes", { llm_error: "Add an API key." }, "The transcript will follow."],
+  ["everything set up", {}, "The transcript and notes will follow."],
+])("promises only what gets done by itself: %s", (_, over, promise) => {
+  open(info({ pending_recordings: [processing], ...over }));
+  expect(screen.getByText(`Saving the recording. ${promise}`)).toBeTruthy();
+});
+
+it("says so when nothing was recorded", async () => {
+  invoke.mockRejectedValue("This meeting no longer exists.");
+  const show = open(info({ pending_recordings: [recording] }));
+  show(info({}));
+  expect(await screen.findByText("Nothing was recorded.")).toBeTruthy();
+  expect(screen.getByText("Weekly sync")).toBeTruthy();
 });
 
 it("offers another try when the recording could not be saved", () => {

@@ -24,7 +24,6 @@ import {
   fileUrl,
   type MeetingCard,
   type PendingRecording,
-  type SearchHit,
 } from "../lib/api";
 import { useNow, useSearch } from "../lib/data";
 import { dateGroup, formatClock, formatDateTime } from "../lib/format";
@@ -231,16 +230,15 @@ function Highlight({ text }: { text: string }) {
 
 function SearchResults({
   query,
-  hits,
-  isFetching,
+  filter,
   router,
 }: {
   query: string;
-  hits: SearchHit[] | undefined;
-  isFetching: boolean;
+  filter: LibraryFilter;
   router: Router;
 }) {
-  if (!hits?.length) {
+  const { data, isFetching } = useSearch(query, filter);
+  if (!data?.length) {
     return (
       <div className="py-16 text-center text-[13px] text-fg-muted">
         {isFetching ? <Spinner className="mx-auto" /> : `Nothing found for “${query}”.`}
@@ -249,7 +247,7 @@ function SearchResults({
   }
   return (
     <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
-      {hits.map((h, i) => (
+      {data.map((h, i) => (
         <button
           // biome-ignore lint/suspicious/noArrayIndexKey: hits have no stable id
           key={i}
@@ -327,8 +325,9 @@ export function LibraryView({
     place.query = query;
   }, [place, query]);
   const isSearch = query.trim() !== "";
-  const { data: hits, isFetching } = useSearch(query, filter);
-  const { ref: boxRef, onScroll, leaveFor } = useKeptScroll(place, !isSearch || !!hits);
+  // Only whether the results are there to scroll to; they show themselves.
+  const hasHits = !!useSearch(query, filter).data;
+  const { ref: boxRef, onScroll, leaveFor } = useKeptScroll(place, !isSearch || hasHits);
   const open = (id: string) => {
     leaveFor(id);
     router.go({ view: "meeting", id });
@@ -385,8 +384,7 @@ export function LibraryView({
   const onImport = () => void pickAndImport(onImportError);
 
   let body: ReactNode;
-  if (isSearch)
-    body = <SearchResults query={query} hits={hits} isFetching={isFetching} router={router} />;
+  if (isSearch) body = <SearchResults query={query} filter={filter} router={router} />;
   else if (!meetings.length && !pending.length)
     body = <EmptyLibrary router={router} onImport={onImport} />;
   else if (!shown.length && !pending.length)

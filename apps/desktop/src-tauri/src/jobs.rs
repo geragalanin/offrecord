@@ -656,23 +656,23 @@ fn names_from_video(config: &Config, dir: &Path) -> bool {
 
 /// Automatic processing pauses once this month's spend reaches the budget
 /// (when the user set one); manual runs still work.
-pub fn within_budget(config: &Config) -> bool {
+pub fn over_budget(config: &Config) -> bool {
     let Some(budget) = config.monthly_budget_usd.filter(|b| *b > 0.0) else {
-        return true;
+        return false;
     };
     if !config.pause_when_over_budget {
-        return true;
+        return false;
     }
     let now = offrecord_core::time::now_local();
-    let spent =
-        usage::summarize(&usage::read(), usage::Period::ThisMonth.start(&now), &now).this_month_usd;
-    let ok = spent < budget;
+    let month = usage::Period::ThisMonth.start(&now);
+    usage::summarize(&usage::read(), month, &now).this_month_usd >= budget
+}
+
+/// Whether the next automatic job may start; the log says when it may not.
+pub fn within_budget(config: &Config) -> bool {
+    let ok = !over_budget(config);
     if !ok {
-        tracing::info!(
-            spent,
-            budget,
-            "monthly budget reached; automatic processing paused"
-        );
+        tracing::info!("monthly budget reached; automatic processing paused");
     }
     ok
 }

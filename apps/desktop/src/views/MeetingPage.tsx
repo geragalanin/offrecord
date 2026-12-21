@@ -1,20 +1,19 @@
 import { ArrowLeft } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { MeetingFrame, type MeetingTab } from "../components/MeetingFrame";
 import { Live, NoFfmpeg, Working } from "../components/Status";
 import { Badge, Button, clsx, Notice } from "../components/ui";
 import { type AppInfo, api, type MeetingCard, type PendingRecording } from "../lib/api";
-import { useMeeting, useNow } from "../lib/data";
+import { automatic, useMeeting, useNow } from "../lib/data";
 import { formatClock, formatDateTime, formatDuration, sourceLabel } from "../lib/format";
 import type { Router } from "../lib/route";
 import { MeetingView } from "./Meeting";
 
 /** What follows by itself once the recording is saved, if anything does. */
 function whatFollows(info: AppInfo): string | null {
-  if (!info.config.auto_transcribe || info.stt_error) return null;
-  return info.config.auto_summarize && !info.llm_error
-    ? "The transcript and notes"
-    : "The transcript";
+  const { transcript, notes } = automatic(info);
+  if (!transcript) return null;
+  return notes ? "The transcript and notes" : "The transcript";
 }
 
 /**
@@ -80,20 +79,23 @@ function PendingMeeting({
   );
 }
 
-/** The recording could not be saved; it waits in staging for another try. */
-function NotSaved({ title, onBack }: { title?: string; onBack: () => void }) {
+/** Nothing came of the recording, or not yet: only a notice. */
+function NotSaved({
+  title,
+  onBack,
+  children,
+}: {
+  title?: string;
+  onBack: () => void;
+  children: ReactNode;
+}) {
   return (
     <div className="p-8">
       <Button variant="ghost" onClick={onBack}>
         <ArrowLeft className="h-4 w-4" /> Back
       </Button>
       {title ? <h1 className="mt-4 text-xl font-semibold tracking-tight">{title}</h1> : null}
-      <Notice tone="danger" className="mt-4 flex items-center justify-between gap-4">
-        This recording could not be saved to the library.
-        <Button size="sm" onClick={() => void api.retryFailedRecordings()}>
-          Try again
-        </Button>
-      </Notice>
+      <div className="mt-4">{children}</div>
     </div>
   );
 }
@@ -130,7 +132,28 @@ export function MeetingPage({
   if (pending && pending !== last) setLast(pending);
   const { data, error } = useMeeting(id, !pending && !isFailed);
 
-  if (isFailed) return <NotSaved title={last?.title} onBack={router.back} />;
+  if (isFailed) {
+    // It waits in staging for another try.
+    return (
+      <NotSaved title={last?.title} onBack={router.back}>
+        <Notice tone="danger" className="flex items-center justify-between gap-4">
+          This recording could not be saved to the library.
+          <Button size="sm" onClick={() => void api.retryFailedRecordings()}>
+            Try again
+          </Button>
+        </Notice>
+      </NotSaved>
+    );
+  }
+  // It was on its way and is nowhere now: `finalize_session` drops a recording
+  // that got no sound or picture, as when the tab is closed while it starts.
+  if (last && !pending && !isSaved && error && !data) {
+    return (
+      <NotSaved title={last.title} onBack={router.back}>
+        <Notice>Nothing was recorded.</Notice>
+      </NotSaved>
+    );
+  }
   const waiting = pending ?? (data || error ? undefined : last);
   if (waiting) {
     return <PendingMeeting p={waiting} info={info} onBack={router.back} tab={tab} onTab={setTab} />;

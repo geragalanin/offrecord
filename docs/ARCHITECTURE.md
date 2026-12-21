@@ -1450,9 +1450,12 @@ bring their own.
 - **What the license asks for.** The text and the notices are in the app
   (`licenses/ffmpeg.txt`, and Settings → About names FFmpeg), with those of
   the files inside FFmpeg and of the MinGW-w64 runtime that ask for it. Every
-  release
-  carries `Offrecord_<version>_ffmpeg-sources.tar`: the unchanged sources of
-  FFmpeg, libopus and dav1d with the script that builds them.
+  release carries `Offrecord_<version>_ffmpeg-sources.tar`: the unchanged
+  sources of FFmpeg, libopus and dav1d with the script that builds them. The
+  script stops when a file it compiled says it is under the GPL. Three files
+  for Apple silicon do in 9.1, by a mistake that their authors corrected
+  afterwards; the script names them, and they can go from there with the first
+  FFmpeg release that has both corrections.
 - **Built by us from pinned sources** (`scripts/build-ffmpeg.sh`), by version
   and SHA-256. Ready-made builds are several times larger, change under the
   same address or come from one person's site, and none for macOS was both LGPL
@@ -1480,11 +1483,11 @@ bring their own.
   doesn't bring one either: Linux has no H.264 encoder of its own that an LGPL
   build could use, so ours would do less than the distribution's, and people
   who use AppImages have a package manager.
-- **Size.** The macOS download and update grow from 21 to 44 MB, the
-  Windows installer from 8 to 18 MB. Updates carry the whole app, so each one
-  is that much larger; most of it is there twice (two programs, on macOS for two architectures). Sharing it through
-  libraries would save almost half of that, for one more thing to sign, load and
-  get wrong.
+- **Size.** The macOS download and update grow from 21 to 44 MB, the Windows
+  installer from 7.7 to 18.5 MB. Updates carry the whole app, so each one is
+  that much larger. Most of it is there twice (two programs, on macOS for two
+  architectures). Sharing it through libraries would save almost half of that,
+  for one more thing to sign, load and get wrong.
 - **Security updates are ours now** on macOS and Windows: a fixed ffmpeg
   reaches people with a release of Offrecord (docs/development.md, "Offrecord's
   own ffmpeg").

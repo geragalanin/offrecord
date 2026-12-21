@@ -142,12 +142,6 @@ build() {
   rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
   ensure_dmgbuild
   bash scripts/build-ffmpeg.sh "$target"
-  # Here, not after signing: it was compiled a moment ago, and this step has
-  # no secrets it could reach.
-  local tool
-  for tool in ffmpeg ffprobe; do
-    "apps/desktop/src-tauri/binaries/$tool-$target" -version >/dev/null || fail "$tool doesn't run."
-  done
   # Turns on the updater in this build (src-tauri/src/updates.rs).
   export OFFRECORD_UPDATES=1
   bun run --cwd apps/desktop tauri build --ci --target "$target" --no-bundle \
@@ -226,6 +220,12 @@ package() {
     -D background="$root/scripts/dmg/background.png" \
     -D icon="$root/apps/desktop/src-tauri/icons/icon.icns" \
     Offrecord "$dmg"
+  # The signed ffmpeg has to run under the hardened runtime. It was compiled a
+  # moment ago, so it gets no secrets either.
+  local tool
+  for tool in ffmpeg ffprobe; do
+    env -i "$app/Contents/MacOS/$tool" -version >/dev/null || fail "the signed $tool doesn't run."
+  done
   if [[ -n "$keychain" ]]; then
     security unlock-keychain -p "$keychain_password" "$keychain"
   fi

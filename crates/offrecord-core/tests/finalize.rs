@@ -401,7 +401,8 @@ fn without_an_h264_encoder_the_recording_stays_webm() {
     std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o755)).unwrap();
     // Linux doesn't run a file that is open for writing, and a program that
     // another test starts right now holds it open for a moment.
-    while Command::new(&refusing).arg("-version").output().is_err() {
+    while let Err(e) = Command::new(&refusing).arg("-version").output() {
+        assert_eq!(e.kind(), std::io::ErrorKind::ExecutableFileBusy, "{e}");
         std::thread::yield_now();
     }
     let seg = tmp.path().join("a.webm");

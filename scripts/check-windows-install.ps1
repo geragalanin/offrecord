@@ -1,4 +1,4 @@
-# Installs Offrecord for Windows on a throwaway machine (the release dry run)
+# Installs Offrecord for Windows on a throwaway machine (the release workflow)
 # and checks that its own ffmpeg came along and runs, that the app finds it,
 # and that Offrecord can be installed again, as an update does, while both are
 # running.

@@ -275,8 +275,8 @@ format, an encoder), add it to the lists in the script. **To update** ffmpeg
 or one of its libraries, change the version and the SHA-256 there, after
 comparing the hash with another source (the project's signature, Homebrew's
 formula), read the release notes for removed options, look for new notices in
-files we compile (`licenses/ffmpeg.txt`), and run the tests as above. Do it soon after a security release: people open files from others with
-it.
+files we compile (`licenses/ffmpeg.txt`), and run the tests as above. Do it
+soon after a security release: people open files from others with it.
 
 ## Releases
 
@@ -311,11 +311,11 @@ then one that puts it all together.
 
 Compiling runs without secrets; only the signing steps get them. Each
 platform script checks its own result before anything is uploaded. macOS:
-the signatures, the hardened runtime, both architectures, notarization and
-that ffmpeg is there.
-Linux: the helpers, the extension, the ffmpeg dependency and the package type
-in both packages. Windows: the code signatures, when it signs, and then the installer itself: it is
-run twice, the second time while the app and its ffmpeg are running
+the signatures, the hardened runtime, both architectures, notarization, and
+that ffmpeg is there and runs. Linux: the helpers, the extension, the ffmpeg
+dependency and the package type in both packages. Windows: the code
+signatures, when it signs. The workflow then runs the Windows installer, and
+runs it again as an update while the app and its ffmpeg are running
 (`scripts/check-windows-install.ps1`).
 
 A pull request that changes the release (the workflow, these scripts,

@@ -14,7 +14,11 @@ Public License, version 2.1 or later. The two programs also contain:
 
 A few files of FFmpeg are under permissive licenses of their own; their notices
 are below. This software is based in part on the work of the Independent JPEG
-Group.
+Group. Three files for Apple silicon say in FFmpeg 9.1 that they are under the
+GNU General Public License: libavutil/aarch64/crc.S and
+libavcodec/aarch64/ac3dsp_neon.S and ac3dsp_init_aarch64.c. That was a mistake.
+Their authors put them under the LGPL 2.1 or later in December 2026, without
+changing the code (commits 2f2d6f21eb19 and 6fa44faf5d61 of FFmpeg).
 
 The complete source code of FFmpeg, libopus and dav1d, unchanged, with the
 script that builds them, is next to each release of Offrecord:

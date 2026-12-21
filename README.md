@@ -324,4 +324,4 @@ bun run dev:extension    # the extension, in watch mode
 | [MCP server](docs/mcp.md) | tools for AI agents, and connecting them by hand |
 | [Contributing](CONTRIBUTING.md) | checks to run and design rules |
 
-Contributions are welcome. License: [MIT](LICENSE). Offrecord for macOS and Windows comes with [FFmpeg](https://ffmpeg.org), which is under the [LGPL 2.1](apps/desktop/src-tauri/licenses/ffmpeg.txt); its source code is attached to every [release](https://github.com/geragalanin/offrecord/releases).
+Contributions are welcome. License: [MIT](LICENSE). Offrecord for macOS and Windows comes with [FFmpeg](https://ffmpeg.org), which is under the [LGPL 2.1](apps/desktop/src-tauri/licenses/ffmpeg.txt); its source code is attached to the same [release](https://github.com/geragalanin/offrecord/releases).

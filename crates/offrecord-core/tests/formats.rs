@@ -131,6 +131,8 @@ fn videos_that_are_converted() {
     if let Some(av1) = av1.iter().find(|e| ff.for_test_files().has_encoder(e)) {
         let args = ["-c:v", av1, "-pix_fmt", "yuv420p", "-c:a", "libopus"];
         goes_through("av1.mkv", &args);
+    } else {
+        assert!(std::env::var_os("OFFRECORD_TEST_FFMPEG").is_none(), "AV1");
     }
     goes_through("a.avi", &["-c:v", "mpeg4", "-c:a", "libmp3lame"]);
     goes_through("camera.avi", &["-c:v", "mjpeg", "-c:a", "pcm_s16le"]);

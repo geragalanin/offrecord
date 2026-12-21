@@ -205,6 +205,44 @@ quoted() {
   for flag in "${flags[@]}"; do printf "'%s', " "$flag"; done
 }
 
+# has <kind> <name>...: configure drops a name it doesn't know, or one whose
+# dependency is missing, without failing.
+has() {
+  local kind="$1" name
+  shift
+  for name; do
+    [[ "$name" != *'*'* ]] || continue
+    grep -q "^#define CONFIG_$(tr '[:lower:]' '[:upper:]' <<<"${name}_$kind") 1\$" config_components.h ||
+      fail "this ffmpeg has no $kind '$name'."
+  done
+}
+
+# The license configure reports knows only what --enable-gpl adds, not what a
+# file says about itself.
+only_lgpl() {
+  local source marked
+  # The source of every object that was compiled. xargs and grep report what
+  # they don't find as failures.
+  marked="$(find libav* libsw* fftools compat -name '*.o' | while read -r source; do
+    for ext in c S asm m; do
+      [[ ! -f "${source%o}$ext" ]] || echo "${source%o}$ext"
+    done
+  done | xargs grep -l "GNU General Public License" || true)"
+  # It is there in every version: without it, nothing was looked at.
+  [[ "$marked" == *fftools/opt_common.c* ]] || fail "couldn't read the licenses of the sources."
+  while read -r source; do
+    case "$source" in
+      # Prints the texts of the licenses.
+      fftools/opt_common.c) ;;
+      # Marked GPL by mistake in 9.1. Their authors corrected that right
+      # after, with no other change: commits 2f2d6f21eb19 and 6fa44faf5d61.
+      libavutil/aarch64/crc.S) ;;
+      libavcodec/aarch64/ac3dsp_neon.S | libavcodec/aarch64/ac3dsp_init_aarch64.c) ;;
+      *) fail "$source is under the GPL." ;;
+    esac
+  done <<<"$marked"
+}
+
 # build_one <target>: ffmpeg and ffprobe for one architecture, in
 # target/ffmpeg/<target>/.
 build_one() {
@@ -224,21 +262,21 @@ build_one() {
   write_pkg_config "$dir/tools/pkg-config" "$prefix"
   ln -s "$nasm" "$dir/tools/nasm"
 
-  local cc cflags ldflags host cpu system cross="" ext="" flags=()
+  local cc cflags ldflags host cpu system h264 cross="" ext="" flags=()
   case "$target" in
     *-apple-darwin)
       cpu="${target%%-*}"
       local arch="$cpu"
       [[ "$cpu" != aarch64 ]] || arch=arm64
-      cc=clang system=darwin host="$target"
+      cc=clang system=darwin host="$target" h264=h264_videotoolbox
       cflags="-O2 -arch $arch -mmacosx-version-min=13.0"
       ldflags="-arch $arch -mmacosx-version-min=13.0"
       flags=(--arch="$arch" --target-os=darwin --enable-cross-compile --cc=clang
-        --enable-videotoolbox --enable-encoder=h264_videotoolbox
+        --enable-videotoolbox --enable-encoder="$h264"
         --extra-ldflags="$ldflags -Wl,-dead_strip")
       ;;
     x86_64-pc-windows-msvc)
-      cpu=x86_64 system=windows ext=.exe
+      cpu=x86_64 system=windows ext=.exe h264=h264_mf
       host=x86_64-w64-mingw32 cross="$host-"
       # Windows' own threads and a static runtime: no DLLs come along. The
       # stack protector is on by itself in Apple's compiler, not in this one.
@@ -246,7 +284,7 @@ build_one() {
       ldflags="-static -fstack-protector-strong"
       flags=(--arch=x86_64 --target-os=mingw32 --enable-cross-compile --cross-prefix="$cross"
         --disable-pthreads --enable-w32threads
-        --enable-mediafoundation --enable-encoder=h264_mf
+        --enable-mediafoundation --enable-encoder="$h264"
         --extra-ldflags="$ldflags")
       ;;
     *) fail "ffmpeg is not built for $target." ;;
@@ -285,12 +323,17 @@ EOF
     cd "$dir/src/ffmpeg-$ffmpeg_version"
     PATH="$dir/tools:$PATH" run "$log" ./configure "${configure_flags[@]}" "${flags[@]}" --extra-cflags="$cflags" \
       --x86asmexe=nasm --pkg-config=pkg-config
-    # Only a warning for configure: a name in the lists above that this
-    # version doesn't have.
-    ! grep "did not match anything" "$log" >&2 || fail "the lists in this script name something unknown."
+    has demuxer "${demuxers[@]}"
+    has decoder "${decoders[@]}"
+    has parser "${parsers[@]}"
+    has muxer "${muxers[@]}"
+    has encoder "${encoders[@]}" "$h264"
+    has bsf "${bsfs[@]}"
+    has filter "${filters[@]}"
     PATH="$dir/tools:$PATH" run "$log" make -j"$jobs" "ffmpeg$ext" "ffprobe$ext"
     grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"$' config.h ||
       fail "this ffmpeg is not under the LGPL 2.1."
+    only_lgpl
     cp "ffmpeg$ext" "ffprobe$ext" "$dir/"
   )
   # Half a gigabyte of objects and sources.

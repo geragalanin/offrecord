@@ -69,10 +69,11 @@ fn llm_price_on(provider: &str, model: &str, day: Date) -> Option<LlmPrice> {
         ("anthropic", "claude-haiku-5-5") => cached(0.10, 0.50, 0.01, 0.125),
         ("anthropic", "claude-fable-5-2") => cached(8.0, 40.0, 0.20, 10.0),
         ("anthropic", "claude-opus-4-8") => cached(5.0, 25.0, 0.50, 6.25),
-        ("openai", "gpt-6.2-astra") => price(8.0, 40.0),
-        ("openai", "gpt-6.2-sol") => price(2.0, 10.0),
-        ("openai", "gpt-6.1-terra") => price(1.0, 5.0),
-        ("openai", "gpt-6-luna") => price(0.10, 0.50),
+        // OpenAI caches on its own; writes cost 1.25x input here too.
+        ("openai", "gpt-6.2-astra") => cached(8.0, 40.0, 0.40, 10.0),
+        ("openai", "gpt-6.2-sol") => cached(2.0, 10.0, 0.10, 2.5),
+        ("openai", "gpt-6.1-terra") => cached(1.0, 5.0, 0.05, 1.25),
+        ("openai", "gpt-6-luna") => cached(0.10, 0.50, 0.01, 0.125),
         ("xai", "grok-4.7") => price(2.0, 6.0),
         // Half price until the end of 2026.
         ("gemini", "gemini-3.8-flash" | "gemini-3.6-flash") if day.year() < 2027 => {
@@ -107,7 +108,7 @@ pub struct TokenUsage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
-    /// Cost the provider reported itself (OpenRouter).
+    /// Cost the provider reported itself (OpenRouter, xAI).
     pub reported_cost_usd: Option<f64>,
 }
 
@@ -119,12 +120,31 @@ impl TokenUsage {
             output: self.output + other.output,
             cache_read: self.cache_read + other.cache_read,
             cache_write: self.cache_write + other.cache_write,
+            // Only when both say it: part of the cost would pass for all of it.
             reported_cost_usd: match (self.reported_cost_usd, other.reported_cost_usd) {
-                (None, None) => None,
-                (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+                (Some(a), Some(b)) => Some(a + b),
+                (a, None) if *other == TokenUsage::default() => a,
+                (None, b) if *self == TokenUsage::default() => b,
+                _ => None,
             },
         }
     }
+}
+
+/// What the provider says a request cost, from the `usage` of its answer:
+/// OpenRouter in dollars, xAI in ticks, 10^10 to the dollar. When OpenRouter
+/// used the user's own key of a provider, `cost` is only its fee, and the
+/// provider's bill is in the details.
+pub fn reported_cost(usage: &serde_json::Value) -> Option<f64> {
+    let number = |ptr: &str| usage.pointer(ptr).and_then(|x| x.as_f64());
+    if let Some(ticks) = number("/cost_in_usd_ticks") {
+        return Some(ticks / 1e10);
+    }
+    let charged = number("/cost")?;
+    if usage.get("is_byok").and_then(|b| b.as_bool()) != Some(true) {
+        return Some(charged);
+    }
+    Some(charged + number("/cost_details/upstream_inference_cost")?)
 }
 
 /// Estimated cost of one request, or `None` when the model's price is unknown.
@@ -209,9 +229,50 @@ mod tests {
             reported_cost_usd: Some(0.5),
             ..a
         };
-        let sum = a.plus(&b);
+        let sum = b.plus(&b);
         assert_eq!((sum.input, sum.output, sum.cache_write), (20, 4, 200));
-        assert_eq!(sum.reported_cost_usd, Some(0.5));
+        assert_eq!(sum.reported_cost_usd, Some(1.0));
         assert_eq!(a.plus(&a).reported_cost_usd, None);
+        // The first request of a sum.
+        let none = TokenUsage::default();
+        assert_eq!(none.plus(&b), b);
+        assert_eq!(b.plus(&none), b);
+        // One answer without a cost: estimate both instead.
+        assert_eq!(a.plus(&b).reported_cost_usd, None);
+        assert_eq!(b.plus(&a).reported_cost_usd, None);
+    }
+
+    #[test]
+    fn openai_caching_has_its_own_prices() {
+        let u = TokenUsage {
+            input: 1_000,
+            output: 0,
+            cache_read: 20_000,
+            cache_write: 10_000,
+            reported_cost_usd: None,
+        };
+        let c = llm_cost("openai", "gpt-6.2-sol", &u).unwrap();
+        assert!((c - (0.002 + 0.002 + 0.025)).abs() < 1e-12, "{c}");
+    }
+
+    #[test]
+    fn takes_the_cost_the_provider_reports() {
+        use serde_json::json;
+        assert_eq!(reported_cost(&json!({"cost": 0.0123})), Some(0.0123));
+        let xai = reported_cost(&json!({"cost_in_usd_ticks": 37_756_000u64})).unwrap();
+        assert!((xai - 0.0037756).abs() < 1e-12, "{xai}");
+        assert_eq!(reported_cost(&json!({"prompt_tokens": 10})), None);
+
+        // OpenRouter's own key: the details repeat what it charged.
+        let own = json!({"cost": 0.02, "is_byok": false,
+            "cost_details": {"upstream_inference_cost": 0.02}});
+        assert_eq!(reported_cost(&own), Some(0.02));
+        // The user's key: a fee, and the provider's bill.
+        let byok = json!({"cost": 0.001, "is_byok": true,
+            "cost_details": {"upstream_inference_cost": 0.02}});
+        assert!((reported_cost(&byok).unwrap() - 0.021).abs() < 1e-12);
+        let unsaid = json!({"cost": 0.001, "is_byok": true,
+            "cost_details": {"upstream_inference_cost": null}});
+        assert_eq!(reported_cost(&unsaid), None);
     }
 }

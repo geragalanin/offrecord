@@ -61,8 +61,8 @@ import {
   formatDate,
   formatDuration,
   formatTimestamp,
-  formatUsd,
   initials,
+  meetingCost,
   parseTimestamp,
   sourceLabel,
   speakerColor,
@@ -1632,19 +1632,10 @@ function DiskSize({ size }: { size: MeetingDetail["size"] }) {
 /** What processing this meeting cost so far. */
 function CostBadge({ usage }: { usage?: UsageRecord[] }) {
   if (!usage?.length) return null;
-  const sum = (kind: UsageRecord["kind"]) =>
-    usage.filter((u) => u.kind === kind).reduce((a, u) => a + (u.cost_usd ?? 0), 0);
-  const stt = sum("transcription");
-  const notes = sum("notes");
-  const names = sum("speaker_names");
+  const { spent, details } = meetingCost(usage);
   return (
-    <span
-      className="tabular"
-      title={`Transcription ${formatUsd(stt)} · Notes ${formatUsd(notes)}${
-        names ? ` · Names from the video ${formatUsd(names)}` : ""
-      } (estimate)`}
-    >
-      {formatUsd(stt + notes + names)} spent
+    <span className="tabular" title={details}>
+      {spent}
     </span>
   );
 }

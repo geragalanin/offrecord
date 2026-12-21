@@ -1385,14 +1385,23 @@ length, not the overlap between parts (only the speech when it goes line by
 line); parts a failed provider already transcribed are not counted. A model
 that answers under a dated name costs what the one that was asked for does.
 Costs are estimated from a dated price table
-(`offrecord_core::pricing`); OpenRouter reports the real cost (`usage.cost` in
-every answer, for notes and for each transcription part, overlaps included),
-which is used instead. Records are stored in the meeting's `meeting.json` and
-appended to `<app data>/usage.jsonl`, so the history survives deleting
-meetings. The **Usage and costs** screen aggregates them by period, provider
-and meeting. An optional monthly budget pauses automatic transcription and
-notes once reached (a switch in the budget dialog, on by default); manual runs
-still work.
+(`offrecord_core::pricing`). Where the provider reports the real cost, that is
+used instead: OpenRouter does in every answer (`usage.cost`, for notes and for
+each transcription part, overlaps included), xAI for notes and names
+(`usage.cost_in_usd_ticks`). With the user's own provider key in OpenRouter,
+`usage.cost` is only its fee, so the provider's bill from the details is added.
+A cost some of the answers leave out is estimated for all of them. Thinking is
+billed as output, but xAI and Gemini leave it out of `completion_tokens`, so
+the output is what the total has beyond the prompt. Records are stored in the
+meeting's `meeting.json` and appended to `<app data>/usage.jsonl`, so the
+history survives deleting meetings. The **Usage and costs** screen aggregates
+them by period, provider and meeting, and says there that sums are estimates
+and the provider's invoice is the final word. A meeting's page shows its sums
+without that remark: they come from the token counts the provider returned or
+the length of the audio, and some are the real cost. A request to a model whose
+price isn't in the table reads "price unknown" there, not $0. An optional
+monthly budget pauses automatic transcription and notes once reached (a switch
+in the budget dialog, on by default); manual runs still work.
 
 Periods and the spend per day count calendar days of the system time zone,
 read afresh each time (a laptop changes zones on arrival):

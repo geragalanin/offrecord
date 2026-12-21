@@ -1,3 +1,5 @@
+import type { UsageRecord } from "./api";
+
 /** `1:05`, `12:30`, `1:02:05` */
 export function formatClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -177,6 +179,33 @@ export function formatUsd(usd: number): string {
   if (usd === 0) return "$0";
   if (usd < 0.01) return "<$0.01";
   return `$${usd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * What processing a meeting cost: `$0.19 spent`, and what it was spent on. A
+ * request to a model without a known price is named in both, not shown as $0.
+ */
+export function meetingCost(usage: UsageRecord[]): { spent: string; details: string } {
+  const add = (records: UsageRecord[]) =>
+    formatUsd(records.reduce((a, u) => a + (u.cost_usd ?? 0), 0));
+  const part = (label: string, kind: UsageRecord["kind"]) => {
+    const records = usage.filter((u) => u.kind === kind);
+    const priced = records.filter((u) => u.cost_usd != null);
+    if (records.length === priced.length) return `${label} ${add(records)}`;
+    return priced.length
+      ? `${label} ${add(priced)} and some at an unknown price`
+      : `${label}: price unknown`;
+  };
+  const details = [part("Transcription", "transcription"), part("Notes", "notes")];
+  // Free or not read at all: nothing to say.
+  if (usage.some((u) => u.kind === "speaker_names" && u.cost_usd !== 0)) {
+    details.push(part("Names from the video", "speaker_names"));
+  }
+  const unknown = usage.some((u) => u.cost_usd == null);
+  const paid = usage.some((u) => u.cost_usd);
+  let spent = `${add(usage)} spent`;
+  if (unknown) spent = paid ? `${add(usage)} + unknown price` : "Price unknown";
+  return { spent, details: details.join(" · ") };
 }
 
 /** `1.2 h`, `45 min` of audio. */

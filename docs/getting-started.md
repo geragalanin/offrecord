@@ -284,8 +284,9 @@ added.
 ## 10. Watch what you spend
 
 **Usage and costs** in the sidebar shows what transcription and notes cost per
-service, per meeting and per period. Prices are estimates from Offrecord's
-price table; your provider's bill is the final word. Set a monthly budget to
+service, per meeting and per period. OpenRouter reports what each request cost,
+and so does xAI for notes and names; the rest are estimates from Offrecord's
+price table. Your provider's bill is the final word. Set a monthly budget to
 pause automatic processing once it is reached.
 
 ## 11. Save disk space

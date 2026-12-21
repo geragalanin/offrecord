@@ -591,13 +591,13 @@ async fn attempt_whole(
 }
 
 /// The total the provider charged, when every answer says what it cost
-/// (`usage.cost`, as OpenRouter reports it); `None` otherwise.
+/// (as OpenRouter does); `None` otherwise.
 fn reported_cost(raws: &[serde_json::Value]) -> Option<f64> {
     if raws.is_empty() {
         return None;
     }
     raws.iter()
-        .map(|r| r.pointer("/usage/cost").and_then(|c| c.as_f64()))
+        .map(|r| r.get("usage").and_then(pricing::reported_cost))
         .sum()
 }
 

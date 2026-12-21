@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::pricing::TokenUsage;
+use crate::pricing::{TokenUsage, reported_cost};
 
 use super::{
     JsonRequest, JsonResponse, LlmError, MAX_RETRIES, error_message, is_retryable, parse_json_text,
@@ -137,13 +137,16 @@ impl Client {
         let n = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_u64()).unwrap_or(0);
         let prompt = n("/usage/prompt_tokens");
         let cached = n("/usage/prompt_tokens_details/cached_tokens").min(prompt);
+        let written = n("/usage/prompt_tokens_details/cache_write_tokens").min(prompt - cached);
+        // xAI and Gemini leave the thinking, billed as output, out of
+        // `completion_tokens`; the total has it. Some servers send no total.
+        let answered = n("/usage/total_tokens").saturating_sub(prompt);
         *spent = spent.plus(&TokenUsage {
-            input: prompt - cached,
-            output: n("/usage/completion_tokens"),
+            input: prompt - cached - written,
+            output: n("/usage/completion_tokens").max(answered),
             cache_read: cached,
-            cache_write: 0,
-            // OpenRouter reports what the request actually cost.
-            reported_cost_usd: v.pointer("/usage/cost").and_then(|c| c.as_f64()),
+            cache_write: written,
+            reported_cost_usd: v.get("usage").and_then(reported_cost),
         });
         let choice = v
             .pointer("/choices/0")
@@ -196,6 +199,61 @@ mod tests {
             "model": "grok-4.7",
             "choices": [{"finish_reason": "stop", "message": {"content": content}}]
         }))
+    }
+
+    fn spent(usage: Value) -> TokenUsage {
+        let c = Client::new(reqwest::Client::new(), "xai", "http://x", None, "grok-4.7");
+        let answer = json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+            "usage": usage,
+        });
+        let mut spent = TokenUsage::default();
+        c.parse(&answer.to_string(), &mut spent).unwrap();
+        spent
+    }
+
+    #[test]
+    fn thinking_counts_as_output() {
+        // xAI: 94 tokens of thinking are only in the total and the details.
+        let xai = spent(json!({
+            "prompt_tokens": 32, "completion_tokens": 9, "total_tokens": 135,
+            "prompt_tokens_details": {"cached_tokens": 6},
+            "completion_tokens_details": {"reasoning_tokens": 94},
+        }));
+        assert_eq!((xai.input, xai.cache_read, xai.output), (26, 6, 103));
+        // OpenAI: already in `completion_tokens`.
+        let openai = spent(json!({
+            "prompt_tokens": 1486, "completion_tokens": 651, "total_tokens": 2137,
+            "completion_tokens_details": {"reasoning_tokens": 512},
+        }));
+        assert_eq!(openai.output, 651);
+        assert_eq!(openai.input, 1486);
+        // No total.
+        let local = spent(json!({"prompt_tokens": 10, "completion_tokens": 5}));
+        assert_eq!(local.output, 5);
+    }
+
+    #[test]
+    fn cache_reads_and_writes_are_told_apart() {
+        let u = spent(json!({
+            "prompt_tokens": 12_000, "completion_tokens": 5, "total_tokens": 12_005,
+            "prompt_tokens_details": {"cached_tokens": 4_000, "cache_write_tokens": 7_000},
+        }));
+        assert_eq!(
+            (u.input, u.cache_read, u.cache_write),
+            (1_000, 4_000, 7_000)
+        );
+        assert_eq!(u.reported_cost_usd, None);
+    }
+
+    #[test]
+    fn keeps_the_cost_the_provider_reports() {
+        assert_eq!(
+            spent(json!({"cost": 0.0123})).reported_cost_usd,
+            Some(0.0123)
+        );
+        let xai = spent(json!({"prompt_tokens": 1, "cost_in_usd_ticks": 10_000_000_000u64}));
+        assert_eq!(xai.reported_cost_usd, Some(1.0));
     }
 
     #[tokio::test]

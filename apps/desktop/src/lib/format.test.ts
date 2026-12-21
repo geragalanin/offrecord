@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { either, formatAgo, fromLocalInput, oneLine, toLocalInput } from "./format";
+import type { UsageRecord } from "./api";
+import { either, formatAgo, fromLocalInput, meetingCost, oneLine, toLocalInput } from "./format";
 
 const now = Date.UTC(2026, 11, 10, 18, 0);
 const ago = (minutes: number) => formatAgo(now - minutes * 60_000, now);
@@ -42,6 +43,53 @@ describe("oneLine", () => {
 
   it("keeps the spaces someone types", () => {
     expect(oneLine("Weekly  sync ")).toBe("Weekly  sync ");
+  });
+});
+
+describe("meetingCost", () => {
+  const record = (kind: UsageRecord["kind"], cost_usd: number | null): UsageRecord => ({
+    at: "2026-12-16T01:38:40Z",
+    kind,
+    provider: "anthropic",
+    model: "m",
+    cost_usd,
+  });
+
+  it("adds up each kind of work", () => {
+    expect(
+      meetingCost([
+        record("transcription", 0.068),
+        record("speaker_names", 0.0415),
+        record("speaker_names", 0.0445),
+        record("notes", 0.0313),
+      ]),
+    ).toEqual({
+      spent: "$0.19 spent",
+      details: "Transcription $0.07 · Notes $0.03 · Names from the video $0.09",
+    });
+  });
+
+  it("leaves out names that cost nothing", () => {
+    expect(meetingCost([record("transcription", 0.1), record("speaker_names", 0)]).details).toBe(
+      "Transcription $0.10 · Notes $0",
+    );
+  });
+
+  it("says when a price is unknown instead of $0", () => {
+    expect(meetingCost([record("transcription", 0.1), record("notes", null)])).toEqual({
+      spent: "$0.10 + unknown price",
+      details: "Transcription $0.10 · Notes: price unknown",
+    });
+    expect(meetingCost([record("notes", 0.03), record("notes", null)]).details).toBe(
+      "Transcription $0 · Notes $0.03 and some at an unknown price",
+    );
+    expect(meetingCost([record("notes", null)]).spent).toBe("Price unknown");
+    // Free notes of a local model don't make the rest free.
+    expect(meetingCost([record("transcription", null), record("notes", 0)])).toEqual({
+      spent: "Price unknown",
+      details: "Transcription: price unknown · Notes $0",
+    });
+    expect(meetingCost([record("notes", 0)]).spent).toBe("$0 spent");
   });
 });
 

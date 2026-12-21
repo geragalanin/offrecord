@@ -2,7 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AppInfo, MeetingCard, PendingRecording } from "../lib/api";
+import type { AppInfo, Config, MeetingCard, PendingRecording } from "../lib/api";
 import type { Router } from "../lib/route";
 import { MeetingPage } from "./MeetingPage";
 
@@ -34,6 +34,8 @@ const info = (over: Partial<AppInfo>) =>
     failed_recordings: [],
     ...over,
   }) as unknown as AppInfo;
+const off = (name: "auto_transcribe" | "auto_summarize") =>
+  ({ auto_transcribe: true, auto_summarize: true, [name]: false }) as unknown as Config;
 const saved = [{ id: "a" }] as MeetingCard[];
 
 let loaded: (meeting: unknown) => void;
@@ -42,8 +44,9 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+let client: QueryClient;
 function open(first: AppInfo) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = (now: AppInfo, meetings: MeetingCard[]) => (
     <QueryClientProvider client={client}>
       <MeetingPage id="a" router={{} as Router} info={now} meetings={meetings} />
@@ -83,6 +86,8 @@ it("shows the meeting when the list of recordings on their way is behind", async
 it.each([
   ["no provider", { stt_error: "Add an API key." }, "Then you can transcribe it."],
   ["the budget spent", { over_budget: true }, "Then you can transcribe it."],
+  ["transcripts off", { config: off("auto_transcribe") }, "Then you can transcribe it."],
+  ["notes off", { config: off("auto_summarize") }, "The transcript will follow."],
   ["no provider for notes", { llm_error: "Add an API key." }, "The transcript will follow."],
   ["everything set up", {}, "The transcript and notes will follow."],
 ])("promises only what gets done by itself: %s", (_, over, promise) => {
@@ -96,6 +101,16 @@ it("says so when nothing was recorded", async () => {
   show(info({}));
   expect(await screen.findByText("Nothing was recorded.")).toBeTruthy();
   expect(screen.getByText("Weekly sync")).toBeTruthy();
+
+  // Something else changed in the library, and the page asks again.
+  invoke.mockReturnValue(new Promise(() => {}));
+  await act(async () => {
+    void client.invalidateQueries({ queryKey: ["meeting"] });
+    // The page hears of it in a task of its own.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(asked("get_meeting")).toBe(2);
+  expect(screen.getByText("Nothing was recorded.")).toBeTruthy();
 });
 
 it("offers another try when the recording could not be saved", () => {

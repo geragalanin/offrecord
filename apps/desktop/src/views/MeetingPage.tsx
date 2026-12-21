@@ -131,6 +131,12 @@ export function MeetingPage({
   const [last, setLast] = useState(pending);
   if (pending && pending !== last) setLast(pending);
   const { data, error } = useMeeting(id, !pending && !isFailed);
+  // It was on its way and is nowhere now: `finalize_session` drops a recording
+  // that got no sound or picture, as when the tab is closed while it starts.
+  // Kept, because the error goes away each time the meeting is asked for again.
+  const [isGone, setIsGone] = useState(false);
+  const isNowhere = !!last && !pending && !isFailed && !isSaved && !data;
+  if (isNowhere ? !!error && !isGone : isGone) setIsGone(isNowhere);
 
   if (isFailed) {
     // It waits in staging for another try.
@@ -145,9 +151,7 @@ export function MeetingPage({
       </NotSaved>
     );
   }
-  // It was on its way and is nowhere now: `finalize_session` drops a recording
-  // that got no sound or picture, as when the tab is closed while it starts.
-  if (last && !pending && !isSaved && error && !data) {
+  if (last && isGone) {
     return (
       <NotSaved title={last.title} onBack={router.back}>
         <Notice>Nothing was recorded.</Notice>

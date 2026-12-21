@@ -587,9 +587,10 @@ tested on real calls yet.
    fitting 1280×720; a writer thread repeats the latest frame at 15 fps on the
    same host clock as the audio and feeds them to ffmpeg on a second pipe
    (fd 3), which encodes H.264 (VideoToolbox) next to the audio in a streaming
-   Matroska file. An encoder is used only after it encodes a few test frames:
-   ffmpeg lists VideoToolbox on Macs that can't open it (virtual machines), and
-   then a software encoder takes over.
+   Matroska file. An encoder is used only after it encodes a few test frames,
+   because ffmpeg lists some that don't open. VideoToolbox may use Apple's
+   software encoder where the hardware can't (virtual machines, or other apps
+   keeping it busy).
 4. **Staging.** ffmpeg's output is appended to `staging/<id>/segment-000.webm`
    through the same `SessionWriter` the native host uses (`session.json` with
    `platform: "microsoft-teams"`, `progress.json`, `timeline.jsonl`, the
@@ -1422,6 +1423,79 @@ call the menu offers **Record Zoom Call** (or Teams, Webex…), which becomes
 **Stop Recording Zoom Call** while it records, with **Show Recording
 Controls**, an item added only while recording.
 
+## ffmpeg
+
+Offrecord reads, converts and writes all audio and video by running `ffmpeg`
+and `ffprobe` (`offrecord_core::ffmpeg`). Installing them used to be the
+hardest step of the setup: a command in Terminal, and on Intel Macs and older
+macOS no ready-made package at all. The macOS app and the Windows installer
+bring their own.
+
+- **Where it is looked up.** `OFFRECORD_FFMPEG` and `OFFRECORD_FFPROBE`
+  first, then `<app data>/bin`, then next to the app, where releases for macOS
+  and Windows have theirs, then `PATH` and the folders of package managers. So
+  a release runs with the ffmpeg it was tested with, whatever else is on the
+  computer, and anyone can still choose another one.
+- **License: LGPL 2.1, without x264.** Offrecord is MIT and runs ffmpeg as a
+  separate program, so either license would leave the app's own alone. But a
+  build with x264 is under the GPL as a whole, and an H.264 encoder of our own
+  brings the format's patents with it, while the systems' encoders are the
+  systems' business. macOS (VideoToolbox) and Windows (Media Foundation) both
+  have one, and it is rarely needed: Chrome and the desktop recorder record
+  H.264 already, so it is mostly imports in other formats that are encoded
+  again. The price:
+  the N editions of Windows without the Media Feature Pack can't convert such
+  a file, and it stays as imported; at the same size, x264 looks somewhat
+  better than Windows' encoder.
+- **What the license asks for.** The text and the notices are in the app
+  (`licenses/ffmpeg.txt`, and Settings → About names FFmpeg), with those of
+  the files inside FFmpeg and of the MinGW-w64 runtime that ask for it. Every
+  release carries `Offrecord_<version>_ffmpeg-sources.tar`: the unchanged
+  sources of FFmpeg, libopus and dav1d with the script that builds them. The
+  script stops when a file it compiled says it is under the GPL. Three files
+  for Apple silicon do in 9.1, by a mistake that their authors corrected
+  afterwards; the script names them, and they can go from there with the first
+  FFmpeg release that has both corrections.
+- **Built by us from pinned sources** (`scripts/build-ffmpeg.sh`), by version
+  and SHA-256. Ready-made builds are several times larger, change under the
+  same address or come from one person's site, and none for macOS was both LGPL
+  and universal. The release builds it anew each time, in steps without
+  secrets; CI keeps the result until the script changes. Not pinned are the
+  compilers (Xcode's; Ubuntu 24.04's MinGW-w64, whose small runtime goes into
+  the Windows programs): they come from Apple and Ubuntu as those ship them.
+- **Only what the app uses.** ffmpeg is configured from nothing: the import
+  formats and the codecs usually found in them, and the few formats the app
+  writes. The rest of its decoders, for games, broadcast and long-gone cameras,
+  would double the size, and a file from a stranger could reach all that code.
+  No network protocols either. Two libraries go in: libopus (ffmpeg's own Opus
+  encoder is experimental) and dav1d (ffmpeg's own AV1 decoder needs hardware
+  for it, and OBS records AV1). `tests/formats.rs` takes a file of each format
+  through an import, so a format missing from the lists fails there.
+- **macOS:** universal, for macOS 13 or later, in `Contents/MacOS` next to the
+  other helpers and signed like them. **Windows:** x64, built with MinGW-w64
+  on Linux, because ffmpeg's configure takes many minutes on Windows; one file
+  each, without DLLs. An update can meet a running ffmpeg there: it goes on for
+  a while after Offrecord quits, and Windows doesn't replace a running program.
+  The installer renames it first (`installer-hooks.nsh`), once Offrecord itself
+  has quit.
+- **Linux keeps the distribution's ffmpeg.** The `.deb` depends on it, so it is
+  installed along and gets security updates with the system. The AppImage
+  doesn't bring one either: Linux has no H.264 encoder of its own that an LGPL
+  build could use, so ours would do less than the distribution's, and people
+  who use AppImages have a package manager.
+- **Size.** The macOS download and update grow from 21 to 44 MB, the Windows
+  installer from 7.7 to 18.5 MB. Updates carry the whole app, so each one is
+  that much larger. Most of it is there twice (two programs, on macOS for two
+  architectures). Sharing it through libraries would save almost half of that,
+  for one more thing to sign, load and get wrong.
+- **Security updates are ours now** on macOS and Windows: a fixed ffmpeg
+  reaches people with a release of Offrecord (docs/development.md, "Offrecord's
+  own ffmpeg").
+
+Development builds have none of this and use the ffmpeg on `PATH`:
+`tauri.ffmpeg.conf.json` adds it to the bundle, and only the release scripts
+use that file.
+
 ## Releases and updates
 
 Releases are built by `.github/workflows/release.yml` from a version tag,
@@ -1437,7 +1511,7 @@ one job per platform and a last one that puts them together:
   current user, into `%LOCALAPPDATA%\Offrecord`, without administrator
   rights, so updates never ask for them either. It is code-signed with Azure
   Artifact Signing when the workflow has its secrets: the bundler calls
-  `scripts/sign-windows.ps1` for the helpers, the app, the uninstaller and
+  `scripts/sign-windows.ps1` for the helpers, ffmpeg, the app, the uninstaller and
   the installer, before the update signature is made. Without them it is
   unsigned and SmartScreen warns once per download; updates are protected by
   the updater key either way.
@@ -1454,7 +1528,7 @@ one job per platform and a last one that puts them together:
   PipeWire (ROADMAP).
 
 - **Hardened runtime.** Notarization requires it. Every executable in the
-  bundle (the app, `offrecord-host`, `offrecord-mcp`) is signed with it and
+  bundle (the app, `offrecord-host`, `offrecord-mcp`, `ffmpeg`, `ffprobe`) is signed with it and
   with `src-tauri/Entitlements.plist`, which grants audio input and nothing
   else: a hardened app records silence from the microphone without it.
   ScreenCaptureKit and the process tap need only their permissions. The app

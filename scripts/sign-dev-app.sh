@@ -45,10 +45,11 @@ sign() {
   codesign --force --timestamp=none --options runtime --entitlements "$entitlements" \
     -s "$identity" "$1"
 }
-# Inside out: the helpers next to the app's executable, then the app.
-for helper in "$app"/Contents/MacOS/offrecord-host "$app"/Contents/MacOS/offrecord-mcp; do
-  if [[ -f "$helper" ]]; then
-    sign "$helper"
+# Inside out: the helpers next to the app's executable (ffmpeg only when the
+# build brings it along), then the app.
+for helper in offrecord-host offrecord-mcp ffmpeg ffprobe; do
+  if [[ -f "$app/Contents/MacOS/$helper" ]]; then
+    sign "$app/Contents/MacOS/$helper"
   fi
 done
 sign "$app"

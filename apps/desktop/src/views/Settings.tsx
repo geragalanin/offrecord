@@ -1512,6 +1512,14 @@ function About({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void
           GitHub <ExternalLink className="h-3 w-3" />
         </Button>
       </Field>
+      <Field
+        label="FFmpeg"
+        hint="Offrecord reads and writes audio and video with FFmpeg, which is free software. On macOS and Windows it comes with Offrecord under the LGPL 2.1, and its source code with every release."
+      >
+        <Button size="sm" onClick={() => void openUrl("https://ffmpeg.org")}>
+          ffmpeg.org <ExternalLink className="h-3 w-3" />
+        </Button>
+      </Field>
     </Section>
   );
 }

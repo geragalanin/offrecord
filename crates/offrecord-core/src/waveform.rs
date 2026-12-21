@@ -147,7 +147,7 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let media = dir.path().join("a.m4a");
-        let ok = std::process::Command::new(&ff.ffmpeg)
+        let ok = std::process::Command::new(&ff.for_test_files().ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
             .arg("sine=frequency=300:duration=2")
             .args(["-c:a", "aac"])

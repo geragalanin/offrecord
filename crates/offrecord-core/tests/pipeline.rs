@@ -22,7 +22,7 @@ fn tone(ff: &Ffmpeg, out: &Path, first_half: bool) {
     } else {
         "volume='if(lt(t,2),0,1)':eval=frame"
     };
-    let ok = Command::new(&ff.ffmpeg)
+    let ok = Command::new(&ff.for_test_files().ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",

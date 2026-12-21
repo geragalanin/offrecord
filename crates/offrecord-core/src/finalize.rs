@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ffmpeg::{Ffmpeg, FfmpegError};
+use crate::ffmpeg::{Ffmpeg, FfmpegError, encoder_options};
 use crate::library::{incoming_dir, meeting_folder_path};
 use crate::meeting::{Media, MediaKind, Meeting, RecordingInfo, Source, Stage, Tracks};
 use crate::protocol::RecordingMode;
@@ -267,9 +267,9 @@ fn build(
             args.extend(["-c:v".into(), "copy".into()]);
             "video.mp4"
         } else if let Some(enc) = ff.h264_encoder() {
+            args.extend(["-c:v".into(), enc.into()]);
+            args.extend(encoder_options(enc).iter().map(ToString::to_string));
             args.extend([
-                "-c:v".into(),
-                enc.into(),
                 "-b:v".into(),
                 "1500k".into(),
                 "-pix_fmt".into(),

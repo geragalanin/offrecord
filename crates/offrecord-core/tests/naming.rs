@@ -34,7 +34,7 @@ fn seg(start_s: u64, end_s: u64, speaker: &str, text: &str) -> Segment {
 /// gives someone silent where the parts meet.
 fn video_meeting(ff: &Ffmpeg, dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    let ok = Command::new(&ff.ffmpeg)
+    let ok = Command::new(&ff.for_test_files().ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",

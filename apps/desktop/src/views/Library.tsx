@@ -503,8 +503,8 @@ export function LibraryView({
         ) : null}
         {!info.ffmpeg_ok ? (
           <Notice tone="danger" className="mb-4">
-            ffmpeg was not found, so recordings can't be processed. Install ffmpeg (for example with
-            Homebrew: brew install ffmpeg) and restart Offrecord.
+            ffmpeg was not found, so recordings can't be processed. Install Offrecord again (on
+            Linux, install ffmpeg with your package manager), then restart Offrecord.
           </Notice>
         ) : null}
         {body}

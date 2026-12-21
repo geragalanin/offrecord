@@ -28,7 +28,7 @@ fn talking(ff: &Ffmpeg, out: &Path, seconds: u32, talk: &[(f64, f64)]) {
             .collect::<Vec<_>>()
             .join("+")
     };
-    let ok = Command::new(&ff.ffmpeg)
+    let ok = Command::new(&ff.for_test_files().ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",
@@ -503,7 +503,8 @@ fn an_upload_has_silence_until_the_sound_begins() {
     let picture = "color=c=gray:s=160x90:r=5:d=11";
     let args = ["-f", "lavfi", "-i", picture, "-itsoffset", "3", "-i"];
     let codecs = ["-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a"];
-    ff.run([&args[..], &[&sound], &codecs, &["copy", &video]].concat())
+    ff.for_test_files()
+        .run([&args[..], &[&sound], &codecs, &["copy", &video]].concat())
         .unwrap();
 
     // Services read the samples, not when the file says they start.
@@ -511,10 +512,11 @@ fn an_upload_has_silence_until_the_sound_begins() {
         let range = audio::PartRange { start_ms, end_ms };
         let part = audio::encode_part(&ff, video.as_ref(), tmp.path(), "mix", 16, range);
         let (part, samples) = (part.unwrap().path.display().to_string(), file("raw"));
-        ff.run([
-            "-i", &part, "-f", "s16le", "-ac", "1", "-ar", "16000", &samples,
-        ])
-        .unwrap();
+        ff.for_test_files()
+            .run([
+                "-i", &part, "-f", "s16le", "-ac", "1", "-ar", "16000", &samples,
+            ])
+            .unwrap();
         let bytes = std::fs::read(&samples).unwrap();
         let loud = |b: &[u8; 2]| i16::from_le_bytes(*b).unsigned_abs() > 1500;
         start_ms + bytes.as_chunks().0.iter().position(loud).unwrap() as u64 / 16
@@ -540,7 +542,7 @@ async fn late_video(ff: &Ffmpeg, sound: &str, picture: &str, talk: (f64, f64)) -
     std::fs::create_dir_all(&dir).unwrap();
     let track = tmp.path().join("sound.m4a");
     talking(ff, &track, 8, &[talk]);
-    let ok = Command::new(&ff.ffmpeg)
+    let ok = Command::new(&ff.for_test_files().ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-itsoffset", picture, "-f", "lavfi", "-i"])
         .arg("color=c=gray:s=160x90:r=5:d=11")

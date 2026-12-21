@@ -24,7 +24,7 @@ fn make_segment(ff: &Ffmpeg, out: &Path, mp4: bool) {
     } else {
         r"testsrc=size=320x240:rate=1000,select=gt(random(0)\,0.98)"
     };
-    let mut cmd = Command::new(&ff.ffmpeg);
+    let mut cmd = Command::new(&ff.for_test_files().ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-f", "lavfi", "-i", pictures])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
@@ -78,7 +78,7 @@ fn pictures(ff: &Ffmpeg, file: &Path) -> usize {
 }
 
 fn mean_volume_db(ff: &Ffmpeg, file: &Path) -> f64 {
-    let out = Command::new(&ff.ffmpeg)
+    let out = Command::new(&ff.for_test_files().ffmpeg)
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(file)
         .args(["-af", "volumedetect", "-f", "null", "-"])
@@ -173,7 +173,8 @@ fn run_case(mp4: bool) {
     } else {
         "video/webm;codecs=vp9,opus"
     };
-    if mp4 && !ff.has_encoder("libx264") || !mp4 && !ff.has_encoder("libvpx-vp9") {
+    let encoder = if mp4 { "libx264" } else { "libvpx-vp9" };
+    if !ff.for_test_files().has_encoder(encoder) {
         eprintln!("test encoder missing; skipping");
         return;
     }
@@ -255,7 +256,7 @@ fn finalize_with(ff: &Ffmpeg, mic: Mic) -> (tempfile::TempDir, std::path::PathBu
 fn a_microphone_connected_during_the_call_is_kept() {
     let Some(ff) = Ffmpeg::locate()
         .ok()
-        .filter(|ff| ff.has_encoder("libvpx-vp9"))
+        .filter(|ff| ff.for_test_files().has_encoder("libvpx-vp9"))
     else {
         eprintln!("ffmpeg or its test encoder not found; skipping");
         return;
@@ -311,7 +312,7 @@ fn a_recording_without_any_media_leaves_nothing_behind() {
 fn a_hole_in_the_sound_becomes_silence() {
     let Some(ff) = Ffmpeg::locate()
         .ok()
-        .filter(|ff| ff.has_encoder("libvpx-vp9"))
+        .filter(|ff| ff.for_test_files().has_encoder("libvpx-vp9"))
     else {
         eprintln!("ffmpeg or its test encoder not found; skipping");
         return;
@@ -348,7 +349,7 @@ fn a_hole_in_the_sound_becomes_silence() {
         a.push(out.display().to_string());
         a
     };
-    ff.run(args(&holed)).unwrap();
+    ff.for_test_files().run(args(&holed)).unwrap();
     record(
         &staging,
         &[&holed],
@@ -364,14 +365,62 @@ fn a_hole_in_the_sound_becomes_silence() {
         let wav = tmp.path().join("decoded.s16");
         let input = dir.join(file).display().to_string();
         let raw = wav.display().to_string();
-        ff.run([
-            "-i", &input, "-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le", &raw,
-        ])
-        .unwrap();
+        ff.for_test_files()
+            .run([
+                "-i", &input, "-map", "0:a", "-ac", "1", "-ar", "8000", "-f", "s16le", &raw,
+            ])
+            .unwrap();
         let seconds = std::fs::metadata(&wav).unwrap().len() as f64 / 16_000.0;
         assert!(
             (7.7..8.3).contains(&seconds),
             "{file}: {seconds} s of sound"
         );
     }
+}
+
+/// Offrecord's own ffmpeg encodes H.264 only through the system. Where that
+/// refuses, a recording must still come out whole: as the browser made it.
+#[cfg(unix)]
+#[test]
+fn without_an_h264_encoder_the_recording_stays_webm() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(mut ff) = Ffmpeg::locate()
+        .ok()
+        .filter(|ff| ff.for_test_files().has_encoder("libvpx-vp9"))
+    else {
+        eprintln!("ffmpeg or its test encoder not found; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let refusing = tmp.path().join("ffmpeg.sh");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *h264_*|*libx264*|*libopenh264*) exit 1;; esac\nexec '{}' \"$@\"\n",
+        ff.ffmpeg.display()
+    );
+    std::fs::write(&refusing, script).unwrap();
+    std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Linux doesn't run a file that is open for writing, and a program that
+    // another test starts right now holds it open for a moment.
+    while let Err(e) = Command::new(&refusing).arg("-version").output() {
+        assert_eq!(e.kind(), std::io::ErrorKind::ExecutableFileBusy, "{e}");
+        std::thread::yield_now();
+    }
+    let seg = tmp.path().join("a.webm");
+    make_segment(&ff, &seg, false);
+    ff.ffmpeg = refusing;
+    assert_eq!(ff.h264_encoder(), None);
+
+    let staging = tmp.path().join("staging");
+    let mime = "video/webm;codecs=vp9,opus";
+    record(&staging, &[&seg], mime, Mic::FromTheStart);
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    let dir = finalize_session(&ff, &session, &tmp.path().join("library")).unwrap();
+    let m = Meeting::load(&dir).unwrap();
+    let media = m.media.unwrap();
+    assert_eq!((media.kind, &*media.file), (MediaKind::Video, "video.webm"));
+    assert!(m.thumbnail.is_some() && m.tracks.is_some());
+    let made = ff.probe(&dir.join("video.webm")).unwrap();
+    assert_eq!(made.video.unwrap().codec, "vp9");
+    assert_eq!(made.audio.unwrap().codec, "opus");
+    assert!((1_800..2_300).contains(&made.duration_ms.unwrap()));
 }

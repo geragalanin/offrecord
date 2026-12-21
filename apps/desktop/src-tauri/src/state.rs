@@ -48,7 +48,10 @@ impl AppState {
             tracing::warn!("could not save the config without a retired model: {e}");
         }
         let ffmpeg = match Ffmpeg::locate() {
-            Ok(f) => Some(f),
+            Ok(f) => {
+                tracing::info!("ffmpeg: {}", f.ffmpeg.display());
+                Some(f)
+            }
             Err(e) => {
                 tracing::error!("ffmpeg unavailable: {e}");
                 None
@@ -86,7 +89,12 @@ impl AppState {
 
     pub fn ffmpeg(&self) -> Result<&Ffmpeg, String> {
         self.ffmpeg.as_ref().ok_or_else(|| {
-            "ffmpeg was not found. Install ffmpeg and restart Offrecord.".to_string()
+            // Releases for macOS and Windows bring it along.
+            if cfg!(target_os = "linux") {
+                "ffmpeg was not found. Install ffmpeg and restart Offrecord.".to_string()
+            } else {
+                "ffmpeg was not found. Install Offrecord again.".to_string()
+            }
         })
     }
 

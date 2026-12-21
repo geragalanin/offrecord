@@ -167,37 +167,21 @@ One key from xAI, OpenRouter or OpenAI is enough for both.
 
 ## Install
 
-You do this once. You need the app, a free helper program called ffmpeg that handles audio and video, and a key for an AI service.
+You do this once. You need the app and a key for an AI service.
 
 ### 1. Install the app
 
 #### macOS
 
-1. **[Download Offrecord for macOS](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_universal.dmg)** (macOS 13 or later), open the file and drag Offrecord to Applications. It is signed and notarized by Apple.
-2. Install ffmpeg: open the **Terminal** app, paste this line and press Return.
-
-   ```bash
-   brew install ffmpeg
-   ```
-
-   If it answers `command not found: brew`, install [Homebrew](https://brew.sh) first (one line to paste, on its front page). Then close Terminal, open it again and paste the line above once more.
-
-   This works right away on Macs with Apple silicon (M1 or newer) and macOS 15 or later. With macOS 13 or 14, Homebrew builds ffmpeg on your Mac, which takes long and may fail.
-
-   **On an Intel Mac** there is no easy way yet: Homebrew can't be installed there anymore. A version of Offrecord with ffmpeg inside is [planned](docs/ROADMAP.md) and will solve this. If you know your way around Terminal, put `ffmpeg` and `ffprobe` into `/usr/local/bin` yourself.
+**[Download Offrecord for macOS](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_universal.dmg)** (macOS 13 or later), open the file and drag Offrecord to Applications. It works on Macs with Apple silicon and with Intel, and is signed and notarized by Apple.
 
 #### Windows
 
-1. **[Download Offrecord for Windows](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_x64-setup.exe)** (Windows 10 or 11, 64-bit Intel or AMD) and run it. The installer isn't code-signed yet, so Windows may say that it protected your PC: choose **More info → Run anyway**.
-2. Install ffmpeg: open **Terminal** or **PowerShell**, paste this line and press Enter.
-
-   ```powershell
-   winget install Gyan.FFmpeg
-   ```
+**[Download Offrecord for Windows](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_x64-setup.exe)** (Windows 10 or 11, 64-bit Intel or AMD) and run it. The installer isn't code-signed yet, so Windows may say that it protected your PC: choose **More info → Run anyway**.
 
 #### Linux
 
-- **Ubuntu, Debian and relatives:** [download the .deb](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_amd64.deb) and install it. It brings ffmpeg along.
+- **Ubuntu, Debian and relatives:** [download the .deb](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_amd64.deb) and install it. It brings ffmpeg along, the free program that handles audio and video.
 
   ```bash
   sudo apt install ./Offrecord_0.1.0_amd64.deb
@@ -208,8 +192,6 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 For 64-bit Intel and AMD computers with Ubuntu 22.04 or later, or another distribution as recent. → [More about Linux](docs/getting-started.md#1-install-the-app)
 
 ### 2. Open it and follow the setup
-
-If you opened Offrecord before installing ffmpeg, choose **Quit Offrecord** from its icon in the menu bar (the tray on Windows and Linux) and open it again. Closing the window isn't enough.
 
 Offrecord asks where to keep your recordings and for an AI key, and on a Mac for the permissions that recording needs.
 
@@ -342,4 +324,4 @@ bun run dev:extension    # the extension, in watch mode
 | [MCP server](docs/mcp.md) | tools for AI agents, and connecting them by hand |
 | [Contributing](CONTRIBUTING.md) | checks to run and design rules |
 
-Contributions are welcome. License: [MIT](LICENSE).
+Contributions are welcome. License: [MIT](LICENSE). Offrecord for macOS and Windows comes with [FFmpeg](https://ffmpeg.org), which is under the [LGPL 2.1](apps/desktop/src-tauri/licenses/ffmpeg.txt); its source code is attached to the same [release](https://github.com/geragalanin/offrecord/releases).

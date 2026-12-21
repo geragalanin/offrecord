@@ -3,7 +3,9 @@ name: Release
 # A version tag (v0.2.0, or v0.2.0-rc.1 for a pre-release) builds Offrecord
 # for macOS (universal, signed with the Developer ID certificate and
 # notarized), Windows (an NSIS installer, signed when the code signing
-# secrets are set) and Linux (an AppImage and a .deb). A last job checks
+# secrets are set) and Linux (an AppImage and a .deb). macOS and Windows bring
+# ffmpeg along, built here from pinned sources (scripts/build-ffmpeg.sh); the
+# sources go on the release too. A last job checks
 # every update signature, writes latest.json for all of them and uploads
 # everything to a draft release, which a maintainer reviews and publishes.
 # Setup and secrets: docs/development.md, "Releases".
@@ -19,10 +21,14 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - scripts/build-ffmpeg.sh
+      - scripts/check-windows-install.ps1
       - scripts/prepare-sidecars.sh
       - scripts/release-*.sh
       - scripts/sign-windows.ps1
+      - apps/desktop/src-tauri/installer-hooks.nsh
       - apps/desktop/src-tauri/tauri.conf.json
+      - apps/desktop/src-tauri/tauri.ffmpeg.conf.json
 
 permissions:
   contents: read
@@ -73,6 +79,39 @@ jobs:
           echo "private=$(cat "$RUNNER_TEMP/dry-run.key")" >>"$GITHUB_OUTPUT"
           echo "public=$(cat "$RUNNER_TEMP/dry-run.key.pub")" >>"$GITHUB_OUTPUT"
           rm "$RUNNER_TEMP/dry-run.key"
+
+  # On Linux, where MinGW-w64 is a package away and configure, thousands of
+  # short-lived processes, takes a minute instead of ten.
+  ffmpeg-windows:
+    name: ffmpeg for Windows, and its sources
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Build
+        run: bash scripts/build-ffmpeg.sh x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffmpeg-windows
+          path: apps/desktop/src-tauri/binaries/
+          if-no-files-found: error
+          retention-days: 7
+      # The LGPL asks for them next to the app that brings ffmpeg along.
+      - name: Pack the sources
+        run: bash scripts/build-ffmpeg.sh sources "target/release-assets/Offrecord_${TAG#v}_ffmpeg-sources.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-ffmpeg-sources
+          path: target/release-assets/
+          if-no-files-found: error
+          retention-days: 7
 
   macos:
     name: macOS (universal)
@@ -216,7 +255,7 @@ jobs:
 
   windows:
     name: Windows (x64)
-    needs: prepare
+    needs: [prepare, ffmpeg-windows]
     runs-on: windows-2025
     timeout-minutes: 120
     outputs:
@@ -249,6 +288,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-windows
+          path: apps/desktop/src-tauri/binaries/
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - run: bun install --frozen-lockfile
@@ -313,6 +356,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           OFFRECORD_UPDATER_PUBKEY: ${{ needs.prepare.outputs.dry-run-pubkey }}
         run: bash scripts/release-windows.sh package "$TAG"
+      - name: Install it, and update it while ffmpeg runs
+        shell: pwsh
+        run: scripts/check-windows-install.ps1 (Get-Item target/release-assets/*-setup.exe).FullName
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -323,10 +369,11 @@ jobs:
 
   publish:
     name: Draft release
-    needs: [prepare, macos, linux, windows]
+    needs: [prepare, ffmpeg-windows, macos, linux, windows]
     # macOS is left out of dry runs only.
     if: >-
-      !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      !cancelled() && needs.ffmpeg-windows.result == 'success' &&
+      needs.linux.result == 'success' && needs.windows.result == 'success' &&
       (needs.macos.result == 'success' || (github.event_name == 'pull_request' && needs.macos.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -376,13 +423,15 @@ jobs:
             smartscreen=" The installer is not code-signed yet: if Windows says it protected your PC, choose **More info** → **Run anyway**."
           fi
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          **macOS** (13 or later): download **Offrecord_${version}_universal.dmg**, open it and drag Offrecord to Applications. Offrecord needs ffmpeg: \`brew install ffmpeg\`.
+          **macOS** (13 or later): download **Offrecord_${version}_universal.dmg**, open it and drag Offrecord to Applications.
 
-          **Windows** (10 and 11, x64): run **Offrecord_${version}_x64-setup.exe**; it installs for your user, no administrator rights needed.${smartscreen} Offrecord needs ffmpeg: \`winget install Gyan.FFmpeg\`.
+          **Windows** (10 and 11, x64): run **Offrecord_${version}_x64-setup.exe**; it installs for your user, no administrator rights needed.${smartscreen}
 
           **Linux** (x86_64): **Offrecord_${version}_amd64.deb** for Ubuntu and Debian (\`sudo apt install ./Offrecord_${version}_amd64.deb\`, which installs ffmpeg too), or **Offrecord_${version}_amd64.AppImage** anywhere else (make it executable; install ffmpeg with your package manager).
 
           The Chrome extension comes with the app: Settings → Chrome extension. Recording calls in desktop apps (Zoom, Teams…) needs macOS 14.2; on Windows and Linux, record calls in Chrome. Offrecord from an earlier release updates itself (Settings → About).
+
+          Offrecord for macOS and Windows comes with [FFmpeg](https://ffmpeg.org), which is licensed under the [LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html). Its source code is in **Offrecord_${version}_ffmpeg-sources.tar**; you don't need it to use Offrecord.
           EOF
           flags=(--draft --verify-tag --title "Offrecord $version" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes)
           if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi

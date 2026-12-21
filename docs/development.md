@@ -2,7 +2,8 @@
 
 ## Prerequisites
 
-- Rust (stable), [Bun](https://bun.sh), ffmpeg on `PATH`
+- Rust (stable), [Bun](https://bun.sh), ffmpeg on `PATH` (only releases
+  bring their own, see [below](#offrecords-own-ffmpeg))
 - macOS: Xcode command line tools
 - Windows: Visual Studio Build Tools with "Desktop development with C++"
   (what Rust's MSVC toolchain needs), WebView2 (part of Windows 10 and 11)
@@ -55,8 +56,10 @@ Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder, and
 The app logs to `<app data>/logs/app.log`; `OFFRECORD_LOG` sets the filter
 (for example `info,offrecord_capture=debug`). `OFFRECORD_FFMPEG` and
 `OFFRECORD_FFPROBE` point at a specific ffmpeg and ffprobe; otherwise they are
-looked up in `<app data>/bin`, next to the app, on `PATH`, then in
-`/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
+looked up in `<app data>/bin`, next to the app (where releases for macOS and
+Windows have their own), on `PATH`, then in `/opt/homebrew/bin`,
+`/usr/local/bin` and `/usr/bin` (on Windows, in the folders of winget, Scoop
+and Chocolatey).
 
 CI (`.github/workflows/ci.yml`) checks pull requests on Linux and Windows,
 which nobody here can run, and macOS after a merge to `main` or when started
@@ -231,20 +234,65 @@ certificate in your keychain, sign each build to keep them:
 bash scripts/sign-dev-app.sh target/release/bundle/macos/Offrecord.app
 ```
 
+## Offrecord's own ffmpeg
+
+Releases for macOS and Windows come with an ffmpeg and ffprobe that
+`scripts/build-ffmpeg.sh` builds from pinned sources
+([why, and what is in it](ARCHITECTURE.md#ffmpeg)). Development builds use the
+one on `PATH`: it saves the build, and `tauri.ffmpeg.conf.json`, which adds
+the two programs to the bundle, is only given to the release scripts. On a Mac
+(about four minutes, once):
+
+```bash
+bash scripts/build-ffmpeg.sh universal-apple-darwin
+```
+
+To make an app with it, for your Mac's architecture:
+
+```bash
+bash scripts/build-ffmpeg.sh aarch64-apple-darwin
+bun run --cwd apps/desktop tauri build --bundles app --config src-tauri/tauri.ffmpeg.conf.json
+```
+
+The one for Windows is built on Linux or in WSL (`x86_64-pc-windows-msvc`
+instead, with the package `gcc-mingw-w64-x86-64`). The results are in
+`target/ffmpeg/<target>/`.
+
+It reads many formats but writes only what the app needs, and the tests need
+files in all the formats people import. To run them with it, name the folder
+of a complete ffmpeg that makes those files; CI does this on macOS and
+Windows:
+
+```bash
+OFFRECORD_FFMPEG="$PWD/target/ffmpeg/aarch64-apple-darwin/ffmpeg" \
+  OFFRECORD_FFPROBE="$PWD/target/ffmpeg/aarch64-apple-darwin/ffprobe" \
+  OFFRECORD_TEST_FFMPEG=/opt/homebrew/bin cargo test --workspace
+```
+
+`crates/offrecord-core/tests/formats.rs` takes one file of each format
+through an import. When the app asks ffmpeg for something new (a filter, a
+format, an encoder), add it to the lists in the script. **To update** ffmpeg
+or one of its libraries, change the version and the SHA-256 there, after
+comparing the hash with another source (the project's signature, Homebrew's
+formula), read the release notes for removed options, look for new notices in
+files we compile (`licenses/ffmpeg.txt`), and run the tests as above. Do it
+soon after a security release: people open files from others with it.
+
 ## Releases
 
 A version tag runs `.github/workflows/release.yml`: one job per platform,
 then one that puts it all together.
 
 - **macOS** (`scripts/release-macos.sh`, an Intel macOS runner): a universal
-  app; every executable signed with the Developer ID certificate, the
+  app with ffmpeg inside; every executable signed with the Developer ID certificate, the
   hardened runtime and `apps/desktop/src-tauri/Entitlements.plist`; the app
   and the disk image notarized by Apple.
 - **Linux** (`scripts/release-linux.sh`, Ubuntu 22.04, the oldest Offrecord
   supports, so the AppImage runs on newer systems): an AppImage and a `.deb`
   that depends on ffmpeg.
 - **Windows** (`scripts/release-windows.sh`, Windows Server 2025): an NSIS
-  installer for the current user. Signed with Azure Artifact Signing when its
+  installer for the current user, with ffmpeg inside, which a job on Linux
+  builds before. Signed with Azure Artifact Signing when its
   secrets are set (below), unsigned otherwise.
 - **Draft release** (`scripts/release-manifest.sh`): checks every update
   signature against `plugins.updater.pubkey` and the version, writes
@@ -258,18 +306,23 @@ then one that puts it all together.
 | `Offrecord_<version>_x64-setup.exe` and `.sig` | Windows download, also the update |
 | `Offrecord_<version>_amd64.AppImage` and `.sig` | Linux download, also the update |
 | `Offrecord_<version>_amd64.deb` and `.sig` | Debian and Ubuntu download, also the update of a `.deb` install |
+| `Offrecord_<version>_ffmpeg-sources.tar` | the sources of the ffmpeg in the macOS and Windows apps, which its license asks for; keep it on every release |
 | `latest.json` | what installed apps read to find the update |
 
 Compiling runs without secrets; only the signing steps get them. Each
 platform script checks its own result before anything is uploaded. macOS:
-the signatures, the hardened runtime, both architectures and notarization.
-Linux: the helpers, the extension, the ffmpeg dependency and the package type
-in both packages. Windows: the code signatures, when it signs.
+the signatures, the hardened runtime, both architectures, notarization, and
+that ffmpeg is there and runs. Linux: the helpers, the extension, the ffmpeg
+dependency and the package type in both packages. Windows: the code
+signatures, when it signs. The workflow then runs the Windows installer, and
+runs it again as an update while the app and its ffmpeg are running
+(`scripts/check-windows-install.ps1`).
 
 A pull request that changes the release (the workflow, these scripts,
-`prepare-sidecars.sh` or `tauri.conf.json`) runs it as a dry run: Windows
-and Linux are built and packaged, their updates signed with a throwaway key
-made for the run, and `latest.json` is kept as the run's artifact. It uses
+`prepare-sidecars.sh`, `build-ffmpeg.sh` or the bundler's configuration) runs
+it as a dry run: Windows and Linux are built and packaged, their updates
+signed with a throwaway key made for the run, and `latest.json` is kept as the
+run's artifact. It uses
 no secrets, creates no release and leaves macOS out (it needs the Apple
 certificate).
 
@@ -278,7 +331,8 @@ The disk image's window is laid out by dmgbuild from `scripts/dmg/`:
 `background.swift` draws. Change them together, then run
 `swift scripts/dmg/background.swift` and commit the two pictures it writes.
 To build a release on a Mac you also need Python 3.11 or later as
-`python3` (the script sets up dmgbuild on its first run), `minisign` and
+`python3` (the script sets up dmgbuild and ffmpeg's build tools on its first
+run), `minisign` and
 `jq`, and no disk image named Offrecord mounted.
 
 ### Setting up releases (once)

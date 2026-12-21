@@ -283,7 +283,7 @@ function General({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => vo
       </Field>
       <Field
         label="Name speakers from the video"
-        hint="After a video meeting is transcribed, a few frames go to your AI notes provider to read who is talking. Speakers it shows as one person are merged, and one it shows as several is split."
+        hint="After a video meeting is transcribed, and before its notes are written, a few frames go to your AI notes provider to read who is talking. Speakers it shows as one person are merged, and one it shows as several is split."
       >
         <Switch
           checked={c.name_speakers_from_video}

@@ -1,7 +1,7 @@
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
-import { type AppInfo, api, type ImportProgress } from "./api";
+import { api, type ImportProgress } from "./api";
 import type { LibraryFilter } from "./route";
 
 export const queryClient = new QueryClient({
@@ -26,16 +26,6 @@ export function useAppInfo() {
 
 export function useMeetings(source?: string) {
   return useQuery({ queryKey: keys.meetings(source), queryFn: () => api.listMeetings(source) });
-}
-
-/** What gets done by itself, as `jobs.rs` decides: the page of a call promises
- * nothing else. */
-export function automatic(info: AppInfo): { transcript: boolean; notes: boolean } {
-  const { auto_transcribe, auto_summarize } = info.config;
-  return {
-    transcript: auto_transcribe && !info.over_budget && !info.stt_error,
-    notes: auto_summarize && !info.over_budget && !info.llm_error,
-  };
 }
 
 /** `enabled`: false while the recording isn't in the library yet. */

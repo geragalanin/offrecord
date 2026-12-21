@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
-use crate::state::AppState;
+use crate::state::{AppState, Work};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +56,14 @@ pub enum NamingRun {
     /// they ask. `notes`: first notes follow anyway (a run resumed after a
     /// crash, see `resume_interrupted`).
     Review { notes: bool },
+}
+
+impl NamingRun {
+    /// Whether the notes are written as soon as the names are read.
+    fn notes_follow(self) -> bool {
+        let (Self::AfterTranscript { notes } | Self::Review { notes }) = self;
+        notes
+    }
 }
 
 /// Payload of the `library-changed` event.
@@ -95,6 +103,18 @@ impl Job {
         }
     }
 
+    /// What it does with that meeting.
+    fn work(&self) -> Option<Work> {
+        match self {
+            Self::Finalize(_) => None,
+            Self::Transcribe { .. } => Some(Work::Transcribing),
+            Self::NameSpeakers { run, .. } => Some(Work::ReadingNames {
+                notes_follow: run.notes_follow(),
+            }),
+            Self::Summarize { .. } => Some(Work::WritingNotes),
+        }
+    }
+
     fn dir(&self) -> Option<&Path> {
         match self {
             Self::Finalize(_) => None,
@@ -119,13 +139,9 @@ impl Job {
 
 /// Queues a job unless the meeting already has one.
 pub fn enqueue(state: &AppState, job: Job) -> bool {
-    if let Some(id) = job.meeting() {
-        if !state.busy.lock().expect("busy lock").insert(id.to_string()) {
+    if let (Some(id), Some(work)) = (job.meeting(), job.work()) {
+        if !state.start_work(id, work) {
             return false;
-        }
-        if matches!(job, Job::NameSpeakers { .. }) {
-            let mut naming = state.naming_queued.lock().expect("lock");
-            naming.insert(id.to_string());
         }
         state.unfinished.lock().expect("lock").add(&job);
     }
@@ -143,7 +159,6 @@ pub fn enqueue(state: &AppState, job: Job) -> bool {
 
 /// The meeting's job is done, and it can get another.
 fn finished(state: &AppState, id: &str) {
-    state.naming_queued.lock().expect("lock").remove(id);
     state.unfinished.lock().expect("lock").remove(id);
     state.busy.lock().expect("lock").remove(id);
 }
@@ -195,8 +210,8 @@ async fn run(app: &AppHandle, job: Job) {
                             },
                         );
                     }
-                    // With the next job queued: a page open on the recording
-                    // would otherwise offer to transcribe it. The same below.
+                    // With the next job queued, as below: an open page would
+                    // offer to transcribe it.
                     notify(app, Some(id));
                 }
                 Err(e) => {
@@ -259,6 +274,8 @@ async fn run(app: &AppHandle, job: Job) {
                 }
                 Err(e) => tracing::warn!(meeting = %id, "transcription failed: {e}"),
             }
+            // Only now, so that the page sees what comes next: it may wait
+            // behind other meetings for a while.
             notify(app, Some(id));
         }
         Job::NameSpeakers { id, dir, run } => {
@@ -294,10 +311,7 @@ async fn run(app: &AppHandle, job: Job) {
             state.reindex(&dir);
             // First notes follow either way: without names from the video
             // they use the automatic ones.
-            if matches!(
-                run,
-                NamingRun::AfterTranscript { notes: true } | NamingRun::Review { notes: true }
-            ) {
+            if run.notes_follow() {
                 enqueue(
                     &state,
                     Job::Summarize {
@@ -475,7 +489,7 @@ pub fn prune_review_frames(state: &AppState) {
     let busy = state.busy.lock().expect("lock").clone();
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().to_string();
-        if !waiting.contains(&id) && !busy.contains(&id) {
+        if !waiting.contains(&id) && !busy.contains_key(&id) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -543,7 +557,7 @@ pub fn resume_interrupted(state: &AppState) {
         had_job.insert(id.clone());
         // Something else works on it since the launch ("Keep audio only").
         // Trying now would count as another crash.
-        if state.busy.lock().expect("lock").contains(&id) {
+        if state.busy.lock().expect("lock").contains_key(&id) {
             continue;
         }
         let row = index::get_meeting(&state.index.lock().expect("index lock"), &id);
@@ -602,7 +616,7 @@ pub fn resume_interrupted(state: &AppState) {
             continue;
         };
         // Busy: already queued since the launch.
-        if had_job.contains(&m.id) || state.busy.lock().expect("lock").contains(&m.id) {
+        if had_job.contains(&m.id) || state.busy.lock().expect("lock").contains_key(&m.id) {
             continue;
         }
         let id = m.id.clone();
@@ -654,33 +668,62 @@ fn names_from_video(config: &Config, dir: &Path) -> bool {
         && within_budget(config)
 }
 
-/// Automatic processing pauses once this month's spend reaches the budget
-/// (when the user set one); manual runs still work.
-pub fn over_budget(config: &Config) -> bool {
-    let Some(budget) = config.monthly_budget_usd.filter(|b| *b > 0.0) else {
-        return false;
-    };
+/// This month's spend and the budget, once it is reached: automatic
+/// processing pauses then (when the user set a budget); manual runs still work.
+fn reached_budget(config: &Config) -> Option<(f64, f64)> {
+    let budget = config.monthly_budget_usd.filter(|b| *b > 0.0)?;
     if !config.pause_when_over_budget {
-        return false;
+        return None;
     }
     let now = offrecord_core::time::now_local();
     let month = usage::Period::ThisMonth.start(&now);
-    usage::summarize(&usage::read(), month, &now).this_month_usd >= budget
+    let spent = usage::summarize(&usage::read(), month, &now).this_month_usd;
+    (spent >= budget).then_some((spent, budget))
+}
+
+pub fn over_budget(config: &Config) -> bool {
+    reached_budget(config).is_some()
 }
 
 /// Whether the next automatic job may start; the log says when it may not.
 pub fn within_budget(config: &Config) -> bool {
-    let ok = !over_budget(config);
-    if !ok {
-        tracing::info!("monthly budget reached; automatic processing paused");
-    }
-    ok
+    let Some((spent, budget)) = reached_budget(config) else {
+        return true;
+    };
+    tracing::info!(
+        spent,
+        budget,
+        "monthly budget reached; automatic processing paused"
+    );
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use offrecord_core::meeting::Source;
+
+    #[test]
+    fn the_page_learns_whether_notes_follow_the_names() {
+        let names = |run| {
+            let (id, dir) = ("m1".to_string(), PathBuf::from("call"));
+            Job::NameSpeakers { id, dir, run }.work()
+        };
+        let work = names(NamingRun::AfterTranscript { notes: true });
+        assert_eq!(work, Some(Work::ReadingNames { notes_follow: true }));
+        // The user asked for the names only, or turned automatic notes off.
+        for run in [
+            NamingRun::Review { notes: false },
+            NamingRun::AfterTranscript { notes: false },
+        ] {
+            let notes_follow = false;
+            assert_eq!(names(run), Some(Work::ReadingNames { notes_follow }));
+        }
+        assert_eq!(
+            serde_json::to_value(work).unwrap(),
+            serde_json::json!({ "kind": "reading_names", "notes_follow": true })
+        );
+    }
 
     #[test]
     fn a_job_of_the_last_launch_waits_for_its_meeting() {

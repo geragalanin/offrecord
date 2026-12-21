@@ -730,11 +730,12 @@ A recording shows up in the library at once, not when it is saved
   pieces that players can't seek in. If saving fails, the page says so and
   offers **Try again**; if nothing was recorded, it says that.
 - The page fills in step by step: the player, the transcript, the speakers'
-  names, the notes. **Notes** says what they wait for. The page promises a
-  transcript or notes only when the app will make them by itself: switched on,
-  with a provider, and within the budget (`automatic` in `lib/data.ts`). A long
-  call shows no transcript of its first part meanwhile: the parts are joined,
-  so that a speaker keeps one id, when all of them are there.
+  names, the notes. Before the recording is saved it promises a transcript or
+  notes only when the app will make them by itself: switched on, with a
+  provider, and within the budget. After that **Notes** says what they wait for
+  (`lib/notesStatus.ts`). A long call shows no transcript of its first part
+  meanwhile: the parts are joined, so that a speaker keeps one id, when all of
+  them are there.
 - The staging watcher sends `library-changed` whenever the sessions or their
   states change, and the call recorder sends it when it starts and stops.
 - A transcription, naming or notes job marks its stage `running` in
@@ -1141,7 +1142,9 @@ other person is named already.
 
 **Review for meetings that already had speakers.** Right after
 transcription the changes go in at once (`naming::Mode::Apply`): every name
-is automatic then, and the notes wait for them. A meeting the user already
+is automatic then, and the notes wait for them (the Notes tab says meanwhile
+that they come next: `MeetingDetail::work` tells the page what the app does
+with the meeting). A meeting the user already
 read, renamed or merged in is another matter, so there the run only
 suggests (`Mode::Review`): **Name from video** on its page, and **Settings
 → General → Older video meetings → Name speakers…** for every transcribed

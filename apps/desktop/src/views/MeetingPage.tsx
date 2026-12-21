@@ -4,16 +4,16 @@ import { MeetingFrame, type MeetingTab } from "../components/MeetingFrame";
 import { Live, NoFfmpeg, Working } from "../components/Status";
 import { Badge, Button, clsx, Notice } from "../components/ui";
 import { type AppInfo, api, type MeetingCard, type PendingRecording } from "../lib/api";
-import { automatic, useMeeting, useNow } from "../lib/data";
+import { useMeeting, useNow } from "../lib/data";
 import { formatClock, formatDateTime, formatDuration, sourceLabel } from "../lib/format";
 import type { Router } from "../lib/route";
 import { MeetingView } from "./Meeting";
 
-/** What follows by itself once the recording is saved, if anything does. */
+/** What follows by itself once the recording is saved, as `jobs.rs` decides. */
 function whatFollows(info: AppInfo): string | null {
-  const { transcript, notes } = automatic(info);
-  if (!transcript) return null;
-  return notes ? "The transcript and notes" : "The transcript";
+  const { auto_transcribe, auto_summarize } = info.config;
+  if (!auto_transcribe || info.over_budget || info.stt_error) return null;
+  return auto_summarize && !info.llm_error ? "The transcript and notes" : "The transcript";
 }
 
 /**

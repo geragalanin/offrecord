@@ -161,7 +161,8 @@ any other tab can be recorded with the icon or the shortcut.
   the transcript and the notes get ready.
 - For video recordings, Offrecord reads who is talking from a few frames of
   the video (the call app marks the speaker) and names the speakers, using
-  your AI notes provider. Names read this way have a small face icon; click
+  your AI notes provider. This happens by itself before the notes are written,
+  so the notes use the names. Names read this way have a small face icon; click
   one to rename it. Turn it off in Settings → General.
 - For meetings recorded before, click **Name from video** in a meeting's
   Speakers block, or **Settings → General → Older video meetings → Name

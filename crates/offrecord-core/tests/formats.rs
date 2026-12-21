@@ -7,6 +7,7 @@
 //! it can't make is left out.
 
 use std::path::Path;
+use std::process::Command;
 
 use offrecord_core::audio::{loudness_envelope, prepare_upload};
 use offrecord_core::ffmpeg::Ffmpeg;
@@ -55,6 +56,17 @@ fn goes_through(name: &str, args: &[&str]) {
     if ["mkv", "avi", "wma"].contains(&ext) {
         let converted = if video { "mp4" } else { "m4a" };
         assert_eq!(file.extension().unwrap(), converted, "{name}");
+    }
+    if ext == "avi" {
+        // Always encoded again. Baseline looks worse at the same size.
+        let profile = Command::new(&ff.ffprobe)
+            .args(["-v", "error", "-select_streams", "v:0", "-of", "csv=p=0"])
+            .args(["-show_entries", "stream=profile"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let profile = String::from_utf8_lossy(&profile.stdout).trim().to_string();
+        assert!(["Main", "High"].contains(&&*profile), "{name}: {profile}");
     }
 
     let loud = loudness_envelope(&ff, &file).unwrap();

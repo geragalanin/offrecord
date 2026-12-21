@@ -180,6 +180,9 @@ pub fn encoder_options(encoder: &str) -> &'static [&'static str] {
         // a virtual machine, or while other apps keep it busy. The ffmpeg
         // Offrecord brings has no other H.264 encoder to fall back to.
         "h264_videotoolbox" => &["-allow_sw", "1"],
+        // High (by its number: this encoder knows no names). Windows' encoder
+        // is asked for Baseline otherwise, which looks worse at the same size.
+        "h264_mf" => &["-profile:v", "100"],
         _ => &[],
     }
 }

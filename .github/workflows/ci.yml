@@ -110,9 +110,6 @@ jobs:
       - name: Windows ffmpeg
         if: runner.os == 'Windows'
         run: |
-          # Part of Windows 10 and 11, but an option of Windows Server: the
-          # system's H.264 encoder.
-          pwsh -NoProfile -Command "Install-WindowsFeature Server-Media-Foundation"
           cd "$RUNNER_TEMP"
           name=ffmpeg-9.1-essentials_build
           curl -fsSL --retry 3 -O "https://github.com/GyanD/codexffmpeg/releases/download/9.1/$name.7z"

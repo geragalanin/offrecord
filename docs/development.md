@@ -319,7 +319,8 @@ Compiling runs without secrets; only the signing steps get them. Each
 platform script checks its own result before anything is uploaded. macOS:
 the signatures, the hardened runtime, both architectures, notarization, and
 that ffmpeg is there and runs. Linux: the helpers, the extension, the ffmpeg
-dependency and the package type in both packages. Windows: the code
+dependency and the package type in both packages, and that Debian sorts a
+pre-release's `.deb` before the final version. Windows: the code
 signatures, when it signs. The workflow then runs the Windows installer, and
 runs it again as an update while the app and its ffmpeg are running
 (`scripts/check-windows-install.ps1`).

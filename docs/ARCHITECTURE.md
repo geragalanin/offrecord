@@ -1662,7 +1662,10 @@ one job per platform and a last one that puts them together:
   version (tauri.conf.json has none), and the tag must be `v<version>`. The
   Chrome extension ships inside the app and takes it too (`wxt.config.ts`):
   Chrome's `version` holds only numbers (0.2.0), `version_name` the whole
-  (0.2.0-rc.1).
+  (0.2.0-rc.1). Inside a pre-release's `.deb` the version is `0.2.0~rc.1`:
+  Debian sorts `0.2.0-rc.1` after `0.2.0`, and apt would call the final
+  release a downgrade. Tauri can't write another version there, so
+  `scripts/release-linux.sh` packs that package again and signs it again.
 
 ## MCP
 

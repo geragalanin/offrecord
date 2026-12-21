@@ -29,13 +29,23 @@ extension and Rust crates. Read these before changing behavior:
   why, getting-started for users, development for setup, scripts,
   environment variables and releases, mcp.md when MCP tools change, ROADMAP
   for what is left, PRIVACY when data or recording consent is affected.
-- The README is the landing page, for people who don't program: plain words,
-  short, no internals. Change it when a feature, a supported service or a step
-  of the install changes, and take its pictures again when a screen in them
-  does (`scripts/readme-screens.ts`, only made-up data). After publishing
-  every release, pre-releases too, point its download links at it with
-  `scripts/readme-release.sh` and open a pull request: a release isn't done
-  until the README offers it.
+
+## README: the landing page
+
+There is no website: README.md is where people decide whether to install
+Offrecord. It is written for people who don't program: plain words, short, no
+internals. Keep it true:
+
+- **When the app changes for its users, the README changes in the same pull
+  request:** a new or removed feature, a call app, browser, AI service or
+  system it works with, a step of the install, what it costs, what data goes
+  where. Before opening a pull request, check the README against it. Something
+  important gets a place on the page, not only a line in a list.
+- **After every release, pre-releases too, the download links change:** right
+  after publishing run `bash scripts/readme-release.sh` and open a pull request
+  with the result. A release isn't done until the README offers it.
+- **When a screen in the pictures changes, take them again**
+  (`scripts/readme-screens.ts`): only made-up data, nothing from a real library.
 
 ## Checks
 

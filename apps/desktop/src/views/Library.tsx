@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { Live, NoFfmpeg, Working } from "../components/Status";
 import { CardTags, DeleteTagDialog, RenameTagDialog } from "../components/Tags";
 import { Badge, Button, clsx, Input, Menu, Notice, Spinner } from "../components/ui";
 import {
@@ -23,9 +24,11 @@ import {
   fileUrl,
   type MeetingCard,
   type PendingRecording,
+  type SearchHit,
 } from "../lib/api";
-import { useSearch } from "../lib/data";
+import { useNow, useSearch } from "../lib/data";
 import { dateGroup, formatClock, formatDateTime } from "../lib/format";
+import { useKeptScroll } from "../lib/place";
 import type { LibraryFilter, Router } from "../lib/route";
 import { hasTag, sameTag, tagCounts } from "../lib/tags";
 
@@ -85,33 +88,6 @@ function status(m: MeetingCard): { label: string; failed: boolean } | null {
   return null;
 }
 
-/** A loader with a caption over a card's picture. */
-function Working({ label, onImage }: { label: string; onImage: boolean }) {
-  return (
-    <div
-      className={clsx(
-        "absolute inset-0 flex flex-col items-center justify-center gap-2",
-        onImage ? "bg-black/55 text-white" : "bg-subtle text-fg-muted",
-      )}
-    >
-      <Spinner className="h-5 w-5" />
-      <span className="text-[12px] font-medium">{label}</span>
-    </div>
-  );
-}
-
-/** The current time, every second while `live`. */
-function useNow(live: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!live) return;
-    setNow(Date.now());
-    const t = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(t);
-  }, [live]);
-  return now;
-}
-
 function Duration({ ms }: { ms: number }) {
   return (
     <span className="tabular absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">
@@ -151,38 +127,26 @@ function CardCaption({
 
 /**
  * A recording that is not in the library yet: still recording, or stopped
- * and being saved (a long call takes a minute or two). It becomes a normal
- * card when it is ready.
+ * and being saved (a long call takes a minute or two). It opens all the same,
+ * and becomes a normal card when it is ready.
  */
-function PendingCard({ p }: { p: PendingRecording }) {
+function PendingCard({ p, onOpen }: { p: PendingRecording; onOpen: () => void }) {
   const live = p.state === "recording";
   const now = useNow(live);
   const duration = p.duration_ms ?? (live ? now - Date.parse(p.started_at) : null);
   return (
-    <div
-      className="flex min-w-0 flex-col"
-      title={
-        live
-          ? "Recording now. It appears here when it is saved."
-          : "Saving the recording. It opens when it is ready."
-      }
+    <button
+      type="button"
+      onClick={onOpen}
+      data-recording={p.id}
+      className="flex min-w-0 flex-col text-left"
     >
       <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-subtle">
-        {live ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-fg">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-60" />
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
-            </span>
-            <span className="text-[12px] font-medium">Recording</span>
-          </div>
-        ) : (
-          <Working label="Processing…" onImage={false} />
-        )}
+        {live ? <Live /> : <Working label="Processing…" />}
         {duration != null ? <Duration ms={duration} /> : null}
       </div>
       <CardCaption title={p.title} startedAt={p.started_at} imported={false} />
-    </div>
+    </button>
   );
 }
 
@@ -190,7 +154,12 @@ function Card({ m, onOpen }: { m: MeetingCard; onOpen: () => void }) {
   const s = status(m);
   const busy = working(m);
   return (
-    <button type="button" onClick={onOpen} className="group flex min-w-0 flex-col text-left">
+    <button
+      type="button"
+      onClick={onOpen}
+      data-recording={m.id}
+      className="group flex min-w-0 flex-col text-left"
+    >
       <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-subtle">
         {m.thumbnail ? (
           <img
@@ -262,15 +231,16 @@ function Highlight({ text }: { text: string }) {
 
 function SearchResults({
   query,
-  filter,
+  hits,
+  isFetching,
   router,
 }: {
   query: string;
-  filter: LibraryFilter;
+  hits: SearchHit[] | undefined;
+  isFetching: boolean;
   router: Router;
 }) {
-  const { data, isFetching } = useSearch(query, filter);
-  if (!data?.length) {
+  if (!hits?.length) {
     return (
       <div className="py-16 text-center text-[13px] text-fg-muted">
         {isFetching ? <Spinner className="mx-auto" /> : `Nothing found for “${query}”.`}
@@ -279,7 +249,7 @@ function SearchResults({
   }
   return (
     <div className="flex flex-col divide-y divide-border rounded-lg border border-border">
-      {data.map((h, i) => (
+      {hits.map((h, i) => (
         <button
           // biome-ignore lint/suspicious/noArrayIndexKey: hits have no stable id
           key={i}
@@ -350,7 +320,19 @@ export function LibraryView({
   filter: LibraryFilter;
   onImportError: (msg: string | null) => void;
 }) {
-  const [query, setQuery] = useState("");
+  const { place } = router;
+  const [query, setQuery] = useState(place.query);
+  // Also when another page of the library opens: the search stays.
+  useEffect(() => {
+    place.query = query;
+  }, [place, query]);
+  const isSearch = query.trim() !== "";
+  const { data: hits, isFetching } = useSearch(query, filter);
+  const { ref: boxRef, onScroll, leaveFor } = useKeptScroll(place, !isSearch || !!hits);
+  const open = (id: string) => {
+    leaveFor(id);
+    router.go({ view: "meeting", id });
+  };
   const [renamingTag, setRenamingTag] = useState(false);
   const [deletingTag, setDeletingTag] = useState(false);
   const library = useMemo(() => tagCounts(meetings), [meetings]);
@@ -403,7 +385,8 @@ export function LibraryView({
   const onImport = () => void pickAndImport(onImportError);
 
   let body: ReactNode;
-  if (query.trim()) body = <SearchResults query={query} filter={filter} router={router} />;
+  if (isSearch)
+    body = <SearchResults query={query} hits={hits} isFetching={isFetching} router={router} />;
   else if (!meetings.length && !pending.length)
     body = <EmptyLibrary router={router} onImport={onImport} />;
   else if (!shown.length && !pending.length)
@@ -419,13 +402,9 @@ export function LibraryView({
         <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-x-4 gap-y-6">
           {g.items.map((item) =>
             item.kind === "pending" ? (
-              <PendingCard key={item.p.id} p={item.p} />
+              <PendingCard key={item.p.id} p={item.p} onOpen={() => open(item.p.id)} />
             ) : (
-              <Card
-                key={item.m.id}
-                m={item.m}
-                onOpen={() => router.go({ view: "meeting", id: item.m.id })}
-              />
+              <Card key={item.m.id} m={item.m} onOpen={() => open(item.m.id)} />
             ),
           )}
         </div>
@@ -463,10 +442,10 @@ export function LibraryView({
           Import
         </Button>
       </header>
-      <div className="flex-1 overflow-y-auto px-6 py-6">
+      <div ref={boxRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-6 py-6">
         <div className="mb-6 flex items-center gap-2">
           <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">
-            {query.trim() ? (tag ? `Search in ${tag.name}` : "Search") : title}
+            {isSearch ? (tag ? `Search in ${tag.name}` : "Search") : title}
           </h1>
           {tag && tag.count > 0 ? (
             <Menu.Root>
@@ -501,12 +480,7 @@ export function LibraryView({
             </Button>
           </Notice>
         ) : null}
-        {!info.ffmpeg_ok ? (
-          <Notice tone="danger" className="mb-4">
-            ffmpeg was not found, so recordings can't be processed. Install Offrecord again (on
-            Linux, install ffmpeg with your package manager), then restart Offrecord.
-          </Notice>
-        ) : null}
+        {!info.ffmpeg_ok ? <NoFfmpeg className="mb-4" /> : null}
         {body}
       </div>
       {tag ? (

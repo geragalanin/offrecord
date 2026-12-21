@@ -48,7 +48,10 @@ apps/desktop dev` and open http://localhost:1420: a development-only mock
 **Import** acts out an import of two files; with `?broken` in the address the
 second one fails, and the player shows a file that doesn't play. `?speakers=8`
 gives the sample meeting eight speakers (up to 10), more than fit below the
-player. `?demo` shows the tidy library of the README's pictures instead
+player. `?saving` takes the recording that is being processed (Weekly sync)
+through saving, transcription and notes, 6 seconds each, to watch its card and
+its page change; with `?saving=failed` it can't be saved until **Try again**.
+`?demo` shows the tidy library of the README's pictures instead
 (`?demo=recording`: with a Zoom call being recorded).
 
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder, and

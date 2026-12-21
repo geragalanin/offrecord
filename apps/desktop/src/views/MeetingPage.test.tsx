@@ -1,0 +1,97 @@
+// @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AppInfo, MeetingCard, PendingRecording } from "../lib/api";
+import type { Router } from "../lib/route";
+import { MeetingPage } from "./MeetingPage";
+
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+// The page of a meeting in the library has its own needs (a player, a layout).
+vi.mock("./Meeting", () => ({
+  MeetingView: ({ id, tab }: { id: string; tab: string }) => `The meeting ${id}, ${tab}`,
+}));
+
+const recording: PendingRecording = {
+  id: "a",
+  title: "Weekly sync",
+  platform: "zoom",
+  started_at: "2026-12-08T09:00:00Z",
+  duration_ms: null,
+  media_kind: "video",
+  state: "recording",
+};
+const processing: PendingRecording = { ...recording, state: "processing", duration_ms: 60_000 };
+const info = (over: Partial<AppInfo>) =>
+  ({
+    config: { auto_transcribe: true, auto_summarize: true },
+    ffmpeg_ok: true,
+    stt_error: null,
+    llm_error: null,
+    pending_recordings: [],
+    failed_recordings: [],
+    ...over,
+  }) as unknown as AppInfo;
+const saved = [{ id: "a" }] as MeetingCard[];
+
+let loaded: (meeting: unknown) => void;
+beforeEach(() => {
+  invoke.mockReset().mockImplementation(() => new Promise((resolve) => (loaded = resolve)));
+});
+afterEach(cleanup);
+
+function open(first: AppInfo) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = (now: AppInfo, meetings: MeetingCard[]) => (
+    <QueryClientProvider client={client}>
+      <MeetingPage id="a" router={{} as Router} info={now} meetings={meetings} />
+    </QueryClientProvider>
+  );
+  const { rerender } = render(page(first, []));
+  return (now: AppInfo, meetings: MeetingCard[] = []) => rerender(page(now, meetings));
+}
+const asked = (command: string) => invoke.mock.calls.filter(([c]) => c === command).length;
+
+it("follows a recording into the library", async () => {
+  const show = open(info({ pending_recordings: [recording] }));
+  expect(screen.getByText("Weekly sync")).toBeTruthy();
+  expect(screen.getByText("Recording")).toBeTruthy();
+  expect(screen.getByText(/will be here after the call/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Transcript"));
+
+  show(info({ pending_recordings: [processing] }));
+  expect(screen.getByText("Processing…")).toBeTruthy();
+  expect(asked("get_meeting")).toBe(0);
+
+  // Saved: what was there stays until the meeting is loaded.
+  show(info({}), saved);
+  expect(asked("get_meeting")).toBe(1);
+  expect(screen.getByText("Processing…")).toBeTruthy();
+  await act(async () => loaded({}));
+  expect(await screen.findByText("The meeting a, transcript")).toBeTruthy();
+});
+
+it("shows the meeting when the list of recordings on their way is behind", async () => {
+  const show = open(info({ pending_recordings: [processing] }));
+  show(info({ pending_recordings: [processing] }), saved);
+  await act(async () => loaded({}));
+  expect(await screen.findByText("The meeting a, notes")).toBeTruthy();
+});
+
+it("promises no transcript that nobody will make", () => {
+  open(info({ pending_recordings: [processing], stt_error: "Add an API key." }));
+  expect(screen.getByText("Saving the recording. Then you can transcribe it.")).toBeTruthy();
+});
+
+it("offers another try when the recording could not be saved", () => {
+  const show = open(info({ pending_recordings: [processing] }));
+  show(info({ failed_recordings: ["a"] }));
+  expect(screen.getByText("Weekly sync")).toBeTruthy();
+  expect(asked("get_meeting")).toBe(0);
+  fireEvent.click(screen.getByText("Try again"));
+  expect(asked("retry_failed_recordings")).toBe(1);
+  show(info({ pending_recordings: [processing] }));
+  expect(screen.getByText("Processing…")).toBeTruthy();
+});

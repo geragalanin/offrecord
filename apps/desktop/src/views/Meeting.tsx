@@ -24,6 +24,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
 import { MeetingDate } from "../components/MeetingDate";
+import { MeetingFrame, type MeetingTab } from "../components/MeetingFrame";
 import { MeetingTitle } from "../components/MeetingTitle";
 import { PlayerColumn } from "../components/PlayerColumn";
 import { MeetingTags } from "../components/Tags";
@@ -35,7 +36,6 @@ import {
   Input,
   Menu,
   Notice,
-  PillTabs,
   Select,
   Spinner,
 } from "../components/ui";
@@ -1105,6 +1105,14 @@ function NotesPanel({
     stage.status === "running" ||
     (detail.busy && meeting.stages.transcribe.status === "done" && !detail.naming_queued);
   const hasTranscript = !!detail.transcript;
+  // What the first notes wait for.
+  const { transcribe, speakers: naming } = meeting.stages;
+  let before: string | null = null;
+  if (!hasTranscript) {
+    if (transcribe.status === "running" || detail.busy) before = "Transcribing…";
+  } else if (stage.status === "pending" && (naming?.status === "running" || detail.naming_queued)) {
+    before = "Reading names from the video…";
+  }
   // The notes still use the automatic names ("Speaker 2").
   const namesNewer =
     !!detail.summary_markdown &&
@@ -1136,7 +1144,7 @@ function NotesPanel({
         variant={detail.summary_markdown ? "secondary" : "primary"}
         onClick={() => void write()}
         loading={running}
-        disabled={!hasTranscript || !!info.llm_error}
+        disabled={!hasTranscript || !!before || !!info.llm_error}
       >
         {!running ? <Sparkles className="h-3.5 w-3.5" /> : null}
         {detail.summary_markdown ? "Regenerate" : "Write notes"}
@@ -1166,7 +1174,11 @@ function NotesPanel({
     <div className="flex flex-col gap-4">
       {controls}
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {!hasTranscript ? (
+      {before ? (
+        <div className="flex items-center gap-2 text-[13px] text-fg-muted">
+          <Spinner /> {before} Notes come after that.
+        </div>
+      ) : !hasTranscript ? (
         <Notice>Notes are written from the transcript. Transcribe the meeting first.</Notice>
       ) : null}
       {info.llm_error && hasTranscript ? <Notice tone="danger">{info.llm_error}</Notice> : null}
@@ -1652,6 +1664,8 @@ export function MeetingView({
   review,
   router,
   info,
+  tab,
+  onTab,
 }: {
   id: string;
   at?: number;
@@ -1659,6 +1673,8 @@ export function MeetingView({
   review?: number;
   router: Router;
   info: AppInfo;
+  tab: MeetingTab;
+  onTab: (tab: MeetingTab) => void;
 }) {
   const { data: detail, error } = useMeeting(id);
   const [reviewing, setReviewing] = useState(false);
@@ -1676,7 +1692,6 @@ export function MeetingView({
   const libraryTags = useMemo(() => tagCounts(cards ?? []), [cards]);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const [currentMs, setCurrentMs] = useState(0);
-  const [tab, setTab] = useState<"notes" | "transcript">(at != null ? "transcript" : "notes");
   const [renaming, setRenaming] = useState<SpeakerRow | null>(null);
   const [merging, setMerging] = useState<SpeakerRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1747,204 +1762,191 @@ export function MeetingView({
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="drag-region flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
-        <Button variant="ghost" size="icon" onClick={router.back} aria-label="Back">
-          <ArrowLeft className="h-4 w-4" />
-        </Button>
-        <div className="flex-1" />
-        <Menu.Root>
-          <Menu.Trigger asChild>
-            <Button disabled={!detail.transcript}>
-              <Download className="h-3.5 w-3.5" />
-              Export
+    <>
+      <MeetingFrame
+        onBack={router.back}
+        tab={tab}
+        onTab={onTab}
+        actions={
+          <>
+            <Menu.Root>
+              <Menu.Trigger asChild>
+                <Button disabled={!detail.transcript}>
+                  <Download className="h-3.5 w-3.5" />
+                  Export
+                </Button>
+              </Menu.Trigger>
+              <Menu.Content>
+                <Menu.Item onSelect={() => void exportAs("md", "md")}>Markdown</Menu.Item>
+                <Menu.Item onSelect={() => void exportAs("txt", "txt")}>Plain text</Menu.Item>
+                <Menu.Item onSelect={() => void exportAs("srt", "srt")}>Subtitles (SRT)</Menu.Item>
+                <Menu.Item onSelect={() => void exportAs("vtt", "vtt")}>
+                  Subtitles (WebVTT)
+                </Menu.Item>
+              </Menu.Content>
+            </Menu.Root>
+            <Button onClick={() => void api.revealMeeting(meeting.id)} title="Show in Finder">
+              <FolderOpen className="h-3.5 w-3.5" />
+              Show files
             </Button>
-          </Menu.Trigger>
-          <Menu.Content>
-            <Menu.Item onSelect={() => void exportAs("md", "md")}>Markdown</Menu.Item>
-            <Menu.Item onSelect={() => void exportAs("txt", "txt")}>Plain text</Menu.Item>
-            <Menu.Item onSelect={() => void exportAs("srt", "srt")}>Subtitles (SRT)</Menu.Item>
-            <Menu.Item onSelect={() => void exportAs("vtt", "vtt")}>Subtitles (WebVTT)</Menu.Item>
-          </Menu.Content>
-        </Menu.Root>
-        <Button onClick={() => void api.revealMeeting(meeting.id)} title="Show in Finder">
-          <FolderOpen className="h-3.5 w-3.5" />
-          Show files
-        </Button>
-        <Menu.Root>
-          <Menu.Trigger asChild>
-            <Button size="icon" aria-label="More">
-              <MoreHorizontal className="h-4 w-4" />
-            </Button>
-          </Menu.Trigger>
-          <Menu.Content>
-            <Menu.Item
-              onSelect={() =>
-                void api.transcribe(meeting.id).catch((e) => setActionError(errorText(e)))
-              }
-              disabled={detail.busy || !!info.stt_error}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Transcribe again
-            </Menu.Item>
-            {meeting.media?.kind === "video" ? (
-              <Menu.Item onSelect={() => setConfirmAudioOnly(true)} disabled={detail.busy}>
-                <AudioLines className="h-3.5 w-3.5" />
-                Keep audio only…
-              </Menu.Item>
+            <Menu.Root>
+              <Menu.Trigger asChild>
+                <Button size="icon" aria-label="More">
+                  <MoreHorizontal className="h-4 w-4" />
+                </Button>
+              </Menu.Trigger>
+              <Menu.Content>
+                <Menu.Item
+                  onSelect={() =>
+                    void api.transcribe(meeting.id).catch((e) => setActionError(errorText(e)))
+                  }
+                  disabled={detail.busy || !!info.stt_error}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Transcribe again
+                </Menu.Item>
+                {meeting.media?.kind === "video" ? (
+                  <Menu.Item onSelect={() => setConfirmAudioOnly(true)} disabled={detail.busy}>
+                    <AudioLines className="h-3.5 w-3.5" />
+                    Keep audio only…
+                  </Menu.Item>
+                ) : null}
+                <Menu.Separator />
+                <Menu.Item danger onSelect={() => setConfirmDelete(true)}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Move to Trash
+                </Menu.Item>
+              </Menu.Content>
+            </Menu.Root>
+          </>
+        }
+        title={
+          <MeetingTitle
+            key={meeting.id}
+            meetingId={meeting.id}
+            title={meeting.title}
+            onError={setActionError}
+          />
+        }
+        facts={
+          <>
+            <MeetingDate meeting={meeting} />
+            {meeting.duration_ms ? <span>{formatDuration(meeting.duration_ms)}</span> : null}
+            <DiskSize size={detail.size} />
+            {participants.length ? (
+              <span className="inline-flex items-center gap-1" title={participants.join(", ")}>
+                <Users className="h-3.5 w-3.5" />
+                {participants.length}
+              </span>
             ) : null}
-            <Menu.Separator />
-            <Menu.Item danger onSelect={() => setConfirmDelete(true)}>
-              <Trash2 className="h-3.5 w-3.5" />
-              Move to Trash
-            </Menu.Item>
-          </Menu.Content>
-        </Menu.Root>
-      </header>
-
-      {/* A wide window keeps the player in place: each column scrolls on its own.
-          A narrow one stacks them and scrolls the page. */}
-      <div className="min-h-0 flex-1 overflow-y-auto lg:overflow-hidden">
-        <div className="mx-auto max-w-[1400px] px-6 py-6 lg:flex lg:h-full lg:flex-col lg:pb-0">
-          <div className="mb-5 shrink-0">
-            <MeetingTitle
-              key={meeting.id}
-              meetingId={meeting.id}
-              title={meeting.title}
-              onError={setActionError}
-            />
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              {/* One line with the tags, twice as far apart. */}
-              <div className="contents text-[13px] text-fg-muted *:mr-1.5">
-                <MeetingDate meeting={meeting} />
-                {meeting.duration_ms ? <span>{formatDuration(meeting.duration_ms)}</span> : null}
-                <DiskSize size={detail.size} />
-                {participants.length ? (
-                  <span className="inline-flex items-center gap-1" title={participants.join(", ")}>
-                    <Users className="h-3.5 w-3.5" />
-                    {participants.length}
-                  </span>
-                ) : null}
-                <Badge>{sourceLabel(meeting.source, meeting.platform ?? null)}</Badge>
-                {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
-                {meeting.video_removed ? (
-                  <Badge>
-                    <span title={`Video removed ${formatDate(meeting.video_removed.at)}`}>
-                      Audio only
-                    </span>
-                  </Badge>
-                ) : null}
-                <CostBadge usage={meeting.usage} />
-                {meeting.recording && meeting.recording.mic_captured === false ? (
-                  <Badge>Without your microphone</Badge>
-                ) : null}
-              </div>
-              <MeetingTags
-                meetingId={meeting.id}
-                tags={meeting.tags ?? []}
-                library={libraryTags}
-                onOpenTag={(tag) => router.go({ view: "library", filter: { tag } })}
-                onError={setActionError}
+            <Badge>{sourceLabel(meeting.source, meeting.platform ?? null)}</Badge>
+            {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
+            {meeting.video_removed ? (
+              <Badge>
+                <span title={`Video removed ${formatDate(meeting.video_removed.at)}`}>
+                  Audio only
+                </span>
+              </Badge>
+            ) : null}
+            <CostBadge usage={meeting.usage} />
+            {meeting.recording && meeting.recording.mic_captured === false ? (
+              <Badge>Without your microphone</Badge>
+            ) : null}
+          </>
+        }
+        tags={
+          <MeetingTags
+            meetingId={meeting.id}
+            tags={meeting.tags ?? []}
+            library={libraryTags}
+            onOpenTag={(tag) => router.go({ view: "library", filter: { tag } })}
+            onError={setActionError}
+          />
+        }
+        notices={
+          <>
+            {actionError ? (
+              <Notice tone="danger" className="mb-4 shrink-0">
+                {actionError}
+              </Notice>
+            ) : null}
+            {actionInfo ? <Notice className="mb-4 shrink-0">{actionInfo}</Notice> : null}
+          </>
+        }
+        player={
+          <PlayerColumn
+            player={
+              <MediaPlayer
+                detail={detail}
+                mediaRef={mediaRef}
+                onTime={setCurrentMs}
+                spans={spans}
               />
-            </div>
-          </div>
-
-          {actionError ? (
-            <Notice tone="danger" className="mb-4 shrink-0">
-              {actionError}
-            </Notice>
-          ) : null}
-          {actionInfo ? <Notice className="mb-4 shrink-0">{actionInfo}</Notice> : null}
-
-          <div className="grid gap-8 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:grid-rows-[minmax(0,1fr)]">
-            <PlayerColumn
-              player={
-                <MediaPlayer
-                  detail={detail}
-                  mediaRef={mediaRef}
-                  onTime={setCurrentMs}
-                  spans={spans}
-                />
-              }
-            >
-              {named || (speakers.length && detail.labels_speakers === false) ? (
-                <section>
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <h3 className="text-[13px] font-semibold text-fg-muted">Speakers</h3>
-                    {named ? (
-                      <NameFromVideo detail={detail} info={info} onError={setActionError} />
-                    ) : null}
-                  </div>
-                  {/* Without the video there is nothing to try again. */}
-                  {meeting.stages.speakers?.status === "failed" &&
-                  meeting.media?.kind === "video" ? (
-                    <Notice tone="danger" className="mb-3">
-                      Could not read names from the video: {meeting.stages.speakers.error}
-                    </Notice>
-                  ) : null}
-                  {meeting.names_review ? (
-                    <NamesReviewBanner
-                      review={meeting.names_review}
-                      onReview={() => setReviewing(true)}
-                    />
-                  ) : null}
+            }
+          >
+            {named || (speakers.length && detail.labels_speakers === false) ? (
+              <section>
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <h3 className="text-[13px] font-semibold text-fg-muted">Speakers</h3>
                   {named ? (
-                    <SpeakerTimeline
-                      speakers={speakers}
-                      durationMs={meeting.duration_ms ?? 0}
-                      onSeek={seek}
-                      onRename={setRenaming}
-                      onMerge={setMerging}
-                      onSeparate={(from) =>
-                        void api
-                          .separateSpeakers(meeting.id, from)
-                          .catch((e) => setActionError(errorText(e)))
-                      }
-                    />
+                    <NameFromVideo detail={detail} info={info} onError={setActionError} />
                   ) : null}
-                  <MixedVoices
-                    detail={detail}
-                    info={info}
-                    speakers={speakers}
-                    onSettings={(section) => router.go({ view: "settings", section })}
+                </div>
+                {/* Without the video there is nothing to try again. */}
+                {meeting.stages.speakers?.status === "failed" && meeting.media?.kind === "video" ? (
+                  <Notice tone="danger" className="mb-3">
+                    Could not read names from the video: {meeting.stages.speakers.error}
+                  </Notice>
+                ) : null}
+                {meeting.names_review ? (
+                  <NamesReviewBanner
+                    review={meeting.names_review}
+                    onReview={() => setReviewing(true)}
                   />
-                  {meeting.naming ? (
-                    <div className="mt-3">
-                      <ProducedBy info={info} p={meeting.naming} what="Names read from the video" />
-                    </div>
-                  ) : null}
-                </section>
-              ) : null}
-            </PlayerColumn>
-            <div className="flex min-w-0 flex-col">
-              <div className="mb-4 shrink-0">
-                <PillTabs
-                  value={tab}
-                  onChange={setTab}
-                  tabs={[
-                    { value: "notes", label: "Notes" },
-                    { value: "transcript", label: "Transcript" },
-                  ]}
-                />
-              </div>
-              <div data-scroll-column className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pb-6">
-                {tab === "notes" ? (
-                  <NotesPanel detail={detail} info={info} onSeek={seek} />
-                ) : (
-                  <TranscriptPanel
-                    detail={detail}
-                    info={info}
+                ) : null}
+                {named ? (
+                  <SpeakerTimeline
                     speakers={speakers}
-                    currentMs={currentMs}
-                    mediaRef={mediaRef}
+                    durationMs={meeting.duration_ms ?? 0}
                     onSeek={seek}
+                    onRename={setRenaming}
+                    onMerge={setMerging}
+                    onSeparate={(from) =>
+                      void api
+                        .separateSpeakers(meeting.id, from)
+                        .catch((e) => setActionError(errorText(e)))
+                    }
                   />
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+                ) : null}
+                <MixedVoices
+                  detail={detail}
+                  info={info}
+                  speakers={speakers}
+                  onSettings={(section) => router.go({ view: "settings", section })}
+                />
+                {meeting.naming ? (
+                  <div className="mt-3">
+                    <ProducedBy info={info} p={meeting.naming} what="Names read from the video" />
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+          </PlayerColumn>
+        }
+      >
+        {tab === "notes" ? (
+          <NotesPanel detail={detail} info={info} onSeek={seek} />
+        ) : (
+          <TranscriptPanel
+            detail={detail}
+            info={info}
+            speakers={speakers}
+            currentMs={currentMs}
+            mediaRef={mediaRef}
+            onSeek={seek}
+          />
+        )}
+      </MeetingFrame>
 
       <NamesReviewDialog
         detail={detail}
@@ -2022,6 +2024,6 @@ export function MeetingView({
           </>
         }
       />
-    </div>
+    </>
   );
 }

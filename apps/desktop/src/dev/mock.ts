@@ -748,7 +748,12 @@ function callUi(): CallUi {
         permission: "screen_recording",
       };
     case "saved":
-      return { mode, app: teams, needs_key: new URLSearchParams(location.search).has("key") };
+      return {
+        mode,
+        app: teams,
+        id: "p2",
+        needs_key: new URLSearchParams(location.search).has("key"),
+      };
     case "error":
       return {
         mode,
@@ -971,6 +976,64 @@ function changed() {
   setTimeout(() => void invalidateAll());
 }
 
+/**
+ * `?saving`: the recording that is being processed (Weekly sync) gets into the
+ * library, then its transcript and notes, a few seconds each. With
+ * `?saving=failed` it can't be saved, until **Try again**.
+ */
+const saving = new URLSearchParams(location.search).get("saving");
+const STEP_MS = 6_000;
+
+function save() {
+  const p = info.pending_recordings.find((r) => r.id === "p2");
+  if (!p) return;
+  const card: MeetingCard = {
+    id: p.id,
+    title: p.title,
+    started_at: p.started_at,
+    duration_ms: p.duration_ms,
+    source: "recorded",
+    platform: p.platform,
+    media_kind: p.media_kind,
+    thumbnail: null,
+    transcribe: "running",
+    speakers: "pending",
+    summarize: "pending",
+    tags: [],
+  };
+  const steps: (() => void)[] = [
+    () => {
+      info.pending_recordings = info.pending_recordings.filter((r) => r !== p);
+      cards.unshift(card);
+    },
+    () => Object.assign(card, { transcribe: "done", summarize: "running" }),
+    () => Object.assign(card, { summarize: "done" }),
+  ];
+  for (const [i, step] of steps.entries()) {
+    setTimeout(
+      () => {
+        step();
+        void invalidateAll();
+      },
+      (i + 1) * STEP_MS,
+    );
+  }
+}
+
+function failToSave() {
+  info.failed_recordings = ["p2"];
+  const failed = info.pending_recordings.filter((r) => r.id === "p2");
+  info.pending_recordings = info.pending_recordings.filter((r) => r.id !== "p2");
+  return () => {
+    info.failed_recordings = [];
+    info.pending_recordings.push(...failed);
+    changed();
+    save();
+  };
+}
+
+let retry = () => {};
+
 function addTag(tags: string[], tag: string): string[] {
   return tags.some((t) => sameTag(t, tag))
     ? tags
@@ -1041,7 +1104,11 @@ export function install() {
       case "get_meeting": {
         const card = cards.find((c) => c.id === a.id);
         // A new object each time, as a real answer is: the page re-renders.
-        if (!card) return structuredClone(detail);
+        if (!card) {
+          // The README's library has its own meetings (see demo.ts).
+          if (demo) return null;
+          throw "This meeting no longer exists.";
+        }
         if (a.id === "m1")
           return structuredClone({
             ...detail,
@@ -1061,7 +1128,9 @@ export function install() {
             id: card.id,
             title: card.title,
             source: card.source,
+            platform: card.platform ?? undefined,
             started_at: card.started_at,
+            duration_ms: card.duration_ms ?? undefined,
             started_at_is_custom: dated.has(card.id) || undefined,
             import: added[card.id]
               ? {
@@ -1209,6 +1278,9 @@ export function install() {
             snippet: "Only the \ue000analytics\ue001 events for the new signup flow…",
           },
         ];
+      case "retry_failed_recordings":
+        retry();
+        return null;
       case "call_ui_state":
         return callUi();
       case "calls_status":
@@ -1298,6 +1370,12 @@ export function install() {
     }
   };
   if (demo) showPictures();
+  if (saving === "failed") {
+    setTimeout(() => {
+      retry = failToSave();
+      void invalidateAll();
+    }, STEP_MS);
+  } else if (saving != null) save();
   mockIPC(
     (cmd, args) =>
       demo

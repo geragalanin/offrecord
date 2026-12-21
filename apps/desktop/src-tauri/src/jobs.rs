@@ -185,17 +185,19 @@ async fn run(app: &AppHandle, job: Job) {
                 Ok(meeting_dir) => {
                     tracing::info!(dir = %meeting_dir.display(), "recording finalized");
                     state.reindex(&meeting_dir);
-                    notify(app, Some(id.clone()));
                     let config = state.config();
                     if config.auto_transcribe && within_budget(&config) {
                         enqueue(
                             &state,
                             Job::Transcribe {
-                                id,
+                                id: id.clone(),
                                 dir: meeting_dir,
                             },
                         );
                     }
+                    // With the next job queued: a page open on the recording
+                    // would otherwise offer to transcribe it. The same below.
+                    notify(app, Some(id));
                 }
                 Err(e) => {
                     tracing::error!(session = %id, "finalize failed: {e}");
@@ -227,7 +229,6 @@ async fn run(app: &AppHandle, job: Job) {
             let dir = place(&id, dir);
             finished(&state, &id);
             state.reindex(&dir);
-            notify(app, Some(id.clone()));
             let result = result.map(|record| {
                 if let Err(e) = usage::append(&[record]) {
                     tracing::warn!("usage log: {e}");
@@ -240,7 +241,7 @@ async fn run(app: &AppHandle, job: Job) {
                         enqueue(
                             &state,
                             Job::NameSpeakers {
-                                id,
+                                id: id.clone(),
                                 dir,
                                 run: NamingRun::AfterTranscript { notes },
                             },
@@ -249,7 +250,7 @@ async fn run(app: &AppHandle, job: Job) {
                         enqueue(
                             &state,
                             Job::Summarize {
-                                id,
+                                id: id.clone(),
                                 dir,
                                 template: None,
                             },
@@ -258,6 +259,7 @@ async fn run(app: &AppHandle, job: Job) {
                 }
                 Err(e) => tracing::warn!(meeting = %id, "transcription failed: {e}"),
             }
+            notify(app, Some(id));
         }
         Job::NameSpeakers { id, dir, run } => {
             let dir = place(&id, dir);
@@ -290,7 +292,6 @@ async fn run(app: &AppHandle, job: Job) {
             let dir = place(&id, dir);
             finished(&state, &id);
             state.reindex(&dir);
-            notify(app, Some(id.clone()));
             // First notes follow either way: without names from the video
             // they use the automatic ones.
             if matches!(
@@ -300,12 +301,13 @@ async fn run(app: &AppHandle, job: Job) {
                 enqueue(
                     &state,
                     Job::Summarize {
-                        id,
+                        id: id.clone(),
                         dir,
                         template: None,
                     },
                 );
             }
+            notify(app, Some(id));
         }
         Job::Summarize { id, dir, template } => {
             let dir = place(&id, dir);

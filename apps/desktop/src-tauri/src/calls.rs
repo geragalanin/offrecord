@@ -103,6 +103,8 @@ pub enum CallUi {
     },
     Saved {
         app: AppView,
+        /// The recording, which Open shows. The meeting keeps its id.
+        id: String,
         /// No API key can transcribe it: say so instead of "processing".
         needs_key: bool,
     },
@@ -728,6 +730,7 @@ fn stop_recording(app: &AppHandle, reason: &str, show_saved: bool) {
             inner.ui = if show_saved {
                 CallUi::Saved {
                     app: view,
+                    id: rec.session_id().to_string(),
                     needs_key,
                 }
             } else {
@@ -1209,16 +1212,33 @@ pub fn calls_setup_done(app: AppHandle) {
     }
 }
 
-/// Shows the main window at a Settings section (e.g. `keys` from the call
-/// window, which cannot take keyboard input itself), or at the library.
+/// A page of the main window that another window opens (`Route` in
+/// `lib/route.ts`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "view", rename_all = "snake_case")]
+pub enum Page {
+    /// A recording's page, also while it is still being saved.
+    Meeting { id: String },
+    /// E.g. `keys` from the call window, which can't take keyboard input.
+    Settings { section: String },
+}
+
+/// Shows the main window at `page`.
 #[tauri::command(async)]
-pub fn calls_open_app(app: AppHandle, section: Option<String>) {
+pub fn calls_open_app(app: AppHandle, window: WebviewWindow, page: Page) {
+    if window.label() == WINDOW {
+        // The message is answered. Unlike `call_close`, this doesn't give the
+        // focus back: the call app would come up over the page just opened.
+        let calls = app.state::<Calls>();
+        let mut inner = calls.lock();
+        if matches!(inner.ui, CallUi::Saved { .. }) {
+            inner.hide_at = None;
+            inner.ui = CallUi::Hidden;
+            present(&app, &mut inner);
+        }
+    }
     crate::tray::show_main(&app);
-    let route = match section {
-        Some(section) => serde_json::json!({ "view": "settings", "section": section }),
-        None => serde_json::json!({ "view": "library", "filter": "all" }),
-    };
-    let _ = app.emit_to("main", "navigate", route);
+    let _ = app.emit_to("main", "navigate", page);
 }
 
 /// Restarts Offrecord (macOS applies Screen Recording after a restart).

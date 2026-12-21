@@ -1390,9 +1390,13 @@ every answer, for notes and for each transcription part, overlaps included),
 which is used instead. Records are stored in the meeting's `meeting.json` and
 appended to `<app data>/usage.jsonl`, so the history survives deleting
 meetings. The **Usage and costs** screen aggregates them by period, provider
-and meeting. An optional monthly budget pauses automatic transcription and
-notes once reached (a switch in the budget dialog, on by default); manual runs
-still work.
+and meeting, and says there that sums are estimates and the provider's invoice
+is the final word. A meeting's page shows its sums without that remark: they
+come from the token counts the provider returned or the length of the audio,
+and some are the real cost. A request to a model whose price isn't in the table
+reads "price unknown" there, not $0. An optional monthly budget pauses
+automatic transcription and notes once reached (a switch in the budget dialog,
+on by default); manual runs still work.
 
 Periods and the spend per day count calendar days of the system time zone,
 read afresh each time (a laptop changes zones on arrival):

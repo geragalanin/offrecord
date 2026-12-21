@@ -1136,7 +1136,7 @@ function NotesPanel({
         variant={detail.summary_markdown ? "secondary" : "primary"}
         onClick={() => void write()}
         loading={running}
-        disabled={!hasTranscript || !!info.llm_error}
+        disabled={!hasTranscript || !!info.llm_error || detail.busy}
       >
         {!running ? <Sparkles className="h-3.5 w-3.5" /> : null}
         {detail.summary_markdown ? "Regenerate" : "Write notes"}
@@ -1181,7 +1181,12 @@ function NotesPanel({
           <Spinner /> Writing notes…
         </div>
       ) : null}
-      {namesNewer && !running ? (
+      {detail.notes_follow ? (
+        <p className="text-[13px] text-fg-muted">
+          Notes come next, once the speakers' names are read from the video.
+        </p>
+      ) : null}
+      {namesNewer && !running && !detail.busy ? (
         <Notice>
           Speaker names were read from the video after these notes were written.{" "}
           <button type="button" onClick={() => void write()} className="font-medium underline">

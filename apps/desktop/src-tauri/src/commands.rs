@@ -515,6 +515,8 @@ pub struct MeetingDetail {
     busy: bool,
     /// The job queued or running is reading names from the video.
     naming_queued: bool,
+    /// The notes are written as soon as that job ends.
+    notes_follow: bool,
     estimated_cost_usd: Option<f64>,
     stt_provider: Option<String>,
     /// The model that made the transcript tells voices apart; `None` without
@@ -535,6 +537,7 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
     let config = state.config();
     let stt = providers::resolve_stt(&config, &has_key).ok();
     let transcript = Transcript::load(&dir).ok();
+    let naming = state.naming_queued.lock().expect("lock").get(&id).copied();
     Ok(MeetingDetail {
         labels_speakers: transcript
             .as_ref()
@@ -544,7 +547,8 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         notes: fsutil::read_json(&dir.join(NOTES_JSON)).ok(),
         summary_markdown: std::fs::read_to_string(dir.join(SUMMARY_MD)).ok(),
         busy: state.busy.lock().expect("lock").contains(&id),
-        naming_queued: state.naming_queued.lock().expect("lock").contains(&id),
+        naming_queued: naming.is_some(),
+        notes_follow: naming == Some(true),
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
             (Some(s), Some(d)) => {
                 pipeline::estimate_stt_cost(s.provider.id, &s.model, d, meeting.tracks.is_some())

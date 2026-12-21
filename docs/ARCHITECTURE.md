@@ -1121,7 +1121,8 @@ other person is named already.
 
 **Review for meetings that already had speakers.** Right after
 transcription the changes go in at once (`naming::Mode::Apply`): every name
-is automatic then, and the notes wait for them. A meeting the user already
+is automatic then, and the notes wait for them (the Notes tab says meanwhile
+that they come next, `notes_follow`). A meeting the user already
 read, renamed or merged in is another matter, so there the run only
 suggests (`Mode::Review`): **Name from video** on its page, and **Settings
 → General → Older video meetings → Name speakers…** for every transcribed

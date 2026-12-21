@@ -374,6 +374,8 @@ export interface MeetingDetail {
   busy: boolean;
   /** The job queued or running is reading names from the video. */
   naming_queued: boolean;
+  /** The notes are written as soon as that job ends. */
+  notes_follow: boolean;
   estimated_cost_usd: number | null;
   stt_provider: string | null;
   /** The model that made the transcript tells voices apart. */

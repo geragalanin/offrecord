@@ -81,8 +81,9 @@ first meeting (Weekly product sync) shows names read from the video and a
 merge made from it (**1 merged** unfolds it, **Separate** works in the mock, and
 **Read names again** ends with "No new names in the video");
 `?names=running|failed` shows
-naming in progress or failed, and `?names=stale` notes older than the
-names. Design review: onboarding has names waiting for review (**Names to
+naming in progress or failed, `?names=first` the first naming, with the notes
+waiting for it, and `?names=stale` notes older than the names.
+Design review: onboarding has names waiting for review (**Names to
 review** in the sidebar opens it, with drawn frames, and **Apply** works):
 two names, a merge, a speaker who is two people, and two the video doesn't
 settle.

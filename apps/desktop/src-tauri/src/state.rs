@@ -1,6 +1,6 @@
 //! Shared application state.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -23,8 +23,9 @@ pub struct AppState {
     /// Meeting ids with a queued or running job (prevents double work).
     pub busy: Mutex<BTreeSet<String>>,
     /// Of those, meetings whose job is reading names from the video (so the
-    /// page doesn't take a queued one for notes being written).
-    pub naming_queued: Mutex<BTreeSet<String>>,
+    /// page doesn't take a queued one for notes being written), and whether
+    /// the notes are written right after it.
+    pub naming_queued: Mutex<BTreeMap<String, bool>>,
     /// The jobs behind `busy`, for the next launch.
     pub unfinished: Mutex<Unfinished>,
     /// Held for reading by everything that works in the library folder for
@@ -65,7 +66,7 @@ impl AppState {
             jobs,
             queued_sessions: Mutex::new(BTreeSet::new()),
             busy: Mutex::new(BTreeSet::new()),
-            naming_queued: Mutex::new(BTreeSet::new()),
+            naming_queued: Mutex::new(BTreeMap::new()),
             unfinished: Mutex::new(Unfinished::open(paths::app_data_dir().join("queue.json"))),
             library_use: Arc::default(),
             extension_dir,

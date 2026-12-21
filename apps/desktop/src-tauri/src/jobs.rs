@@ -58,6 +58,14 @@ pub enum NamingRun {
     Review { notes: bool },
 }
 
+impl NamingRun {
+    /// Whether the notes are written as soon as the names are read.
+    fn notes_follow(self) -> bool {
+        let (Self::AfterTranscript { notes } | Self::Review { notes }) = self;
+        notes
+    }
+}
+
 /// Payload of the `library-changed` event.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Changed {
@@ -123,9 +131,9 @@ pub fn enqueue(state: &AppState, job: Job) -> bool {
         if !state.busy.lock().expect("busy lock").insert(id.to_string()) {
             return false;
         }
-        if matches!(job, Job::NameSpeakers { .. }) {
+        if let Job::NameSpeakers { run, .. } = &job {
             let mut naming = state.naming_queued.lock().expect("lock");
-            naming.insert(id.to_string());
+            naming.insert(id.to_string(), run.notes_follow());
         }
         state.unfinished.lock().expect("lock").add(&job);
     }
@@ -293,10 +301,7 @@ async fn run(app: &AppHandle, job: Job) {
             notify(app, Some(id.clone()));
             // First notes follow either way: without names from the video
             // they use the automatic ones.
-            if matches!(
-                run,
-                NamingRun::AfterTranscript { notes: true } | NamingRun::Review { notes: true }
-            ) {
+            if run.notes_follow() {
                 enqueue(
                     &state,
                     Job::Summarize {

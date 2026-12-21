@@ -408,6 +408,7 @@ function detail(c: MeetingCard): MeetingDetail {
     summary_markdown: notes,
     busy: false,
     naming_queued: false,
+    notes_follow: false,
     estimated_cost_usd: 0.08,
     stt_provider: "xAI (Grok)",
     labels_speakers: true,

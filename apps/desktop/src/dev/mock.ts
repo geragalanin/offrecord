@@ -474,10 +474,29 @@ const detail: MeetingDetail = {
     "# Weekly product sync\n\nThe team confirmed the Friday release and agreed to start the onboarding redesign next sprint.\n\n## Key points\n\n- QA signed off; the release stays on Friday [00:09].\n- Analytics events for the new signup flow are the only blocker [00:20].\n- Onboarding mockups are final; the checklist moves into the sidebar [00:44].\n\n## Decisions\n\n- Ship the release first, start onboarding next sprint [01:02].\n\n## Action items\n\n- [ ] Merge the signup analytics events — **Sergey Ivanov** (due Wednesday) [00:31]\n- [ ] Write and share the release notes — **Anna Petrova** (due Thursday) [01:11]\n",
   busy: false,
   naming_queued: false,
+  notes_follow: false,
   estimated_cost_usd: 0.17,
   stt_provider: "OpenRouter",
   labels_speakers: true,
 };
+
+// `?names=first`: just transcribed. The names are being read, and the first
+// notes wait for them.
+if (new URLSearchParams(location.search).get("names") === "first") {
+  const m = detail.meeting;
+  m.stages.speakers = { status: "running" };
+  m.stages.summarize = { status: "pending" };
+  m.speakers = { ...m.speakers, s2: { name: "Speaker 2" }, s3: { name: "Speaker 3" } };
+  m.merges = undefined;
+  m.naming = undefined;
+  m.summary = undefined;
+  Object.assign(detail, {
+    summary_markdown: null,
+    busy: true,
+    naming_queued: true,
+    notes_follow: true,
+  });
+}
 
 /**
  * Transcripts by a model that doesn't tell voices apart, with `?stt=openai`

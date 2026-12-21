@@ -16,7 +16,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn audio_meeting(ff: &Ffmpeg, dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    let ok = Command::new(&ff.ffmpeg)
+    let ok = Command::new(&ff.for_test_files().ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",

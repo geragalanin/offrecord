@@ -22,7 +22,7 @@ web-ext.config.ts
 .vscode/*
 !.vscode/extensions.json
 
-# Local binaries fetched for development (ffmpeg sidecar etc.)
+# Helper binaries and ffmpeg, built by scripts/
 apps/desktop/src-tauri/binaries/
 
 # Secrets

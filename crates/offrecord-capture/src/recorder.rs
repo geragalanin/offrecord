@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use offrecord_core::ffmpeg::encoder_options;
 use offrecord_core::protocol::{ClientMessage, StartInfo};
 use offrecord_core::staging::SessionWriter;
 use serde::Serialize;
@@ -155,6 +156,11 @@ pub struct VideoInput {
 impl VideoInput {
     fn encoder_args(&self) -> Vec<String> {
         let mut args: Vec<String> = vec!["-c:v".into(), self.encoder.clone()];
+        args.extend(
+            encoder_options(&self.encoder)
+                .iter()
+                .map(ToString::to_string),
+        );
         match self.encoder.as_str() {
             "h264_videotoolbox" => {
                 args.extend(["-b:v", "1200k", "-realtime", "1"].map(String::from))

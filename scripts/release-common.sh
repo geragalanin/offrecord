@@ -5,12 +5,18 @@
 #   fail <message>                 print an error and exit
 #   app_version                    the version in Cargo.toml ([workspace.package])
 #   check_tag <tag> <version>      the tag must be v<version>
+#   ffmpeg_config                  the bundler's options for macOS and Windows,
+#                                  whose releases bring ffmpeg along
 #   updater_pubkey                 the key installed apps check updates with
 #   verify_update <file> <version> the file's .sig matches that key and is
 #                                  bound to <version>
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 conf="$root/apps/desktop/src-tauri/tauri.conf.json"
+# Apart from tauri.conf.json: every build needs all the programs its config
+# lists, and development builds do without this one.
+# shellcheck disable=SC2034 # used by the scripts that source this one
+ffmpeg_config=(--config "$root/apps/desktop/src-tauri/tauri.ffmpeg.conf.json")
 
 fail() {
   echo "error: $*" >&2

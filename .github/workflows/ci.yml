@@ -16,8 +16,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Windows runs the tests with the ffmpeg that Offrecord brings along there
+  # (so does macOS, which builds its own below; Linux has the system's).
+  # Kept from run to run until the script changes; releases always build it.
+  ffmpeg-windows:
+    name: ffmpeg for Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: target/ffmpeg/x86_64-pc-windows-msvc
+          key: ffmpeg-x86_64-pc-windows-msvc-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: bash scripts/build-ffmpeg.sh x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-windows
+          path: |
+            target/ffmpeg/x86_64-pc-windows-msvc/ffmpeg.exe
+            target/ffmpeg/x86_64-pc-windows-msvc/ffprobe.exe
+          if-no-files-found: error
+          retention-days: 1
+
   rust:
     name: Rust (${{ matrix.os }})
+    needs: ffmpeg-windows
     strategy:
       fail-fast: false
       matrix:
@@ -44,12 +71,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev ffmpeg
-      # Homebrew has no ready-made packages for Intel Macs any more: it built
-      # ffmpeg and all it needs for 80 minutes, then failed. This build is only
-      # for the tests here, pinned by version and checksum.
+      # The tests run Offrecord's own ffmpeg. It can't write most formats it
+      # reads, so a complete one makes the files for them (docs/development.md):
+      # ready-made builds, only for these tests, pinned by version and checksum.
+      - name: macOS ffmpeg (cached)
+        if: runner.os == 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: target/ffmpeg/x86_64-apple-darwin
+          key: ffmpeg-x86_64-apple-darwin-${{ hashFiles('scripts/build-ffmpeg.sh') }}
       - name: macOS ffmpeg
         if: runner.os == 'macOS'
         run: |
+          bash scripts/build-ffmpeg.sh x86_64-apple-darwin
           mkdir "$RUNNER_TEMP/ffmpeg" && cd "$RUNNER_TEMP/ffmpeg"
           for tool in ffmpeg ffprobe; do
             curl -fsSL --retry 3 -o "$tool.gz" \
@@ -61,8 +95,34 @@ jobs:
           SUMS
           gunzip ffmpeg.gz ffprobe.gz
           chmod +x ffmpeg ffprobe
-          ./ffmpeg -hide_banner -version | head -1
-          echo "$PWD" >> "$GITHUB_PATH"
+          own="$GITHUB_WORKSPACE/target/ffmpeg/x86_64-apple-darwin"
+          {
+            echo "OFFRECORD_FFMPEG=$own/ffmpeg"
+            echo "OFFRECORD_FFPROBE=$own/ffprobe"
+            echo "OFFRECORD_TEST_FFMPEG=$PWD"
+          } >> "$GITHUB_ENV"
+      - name: Windows ffmpeg (built on Linux)
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg-windows
+          path: ${{ runner.temp }}/own-ffmpeg
+      - name: Windows ffmpeg
+        if: runner.os == 'Windows'
+        run: |
+          # Part of Windows 10 and 11, but an option of Windows Server: the
+          # system's H.264 encoder.
+          pwsh -NoProfile -Command "Install-WindowsFeature Server-Media-Foundation"
+          cd "$RUNNER_TEMP"
+          name=ffmpeg-9.1-essentials_build
+          curl -fsSL --retry 3 -O "https://github.com/GyanD/codexffmpeg/releases/download/9.1/$name.7z"
+          echo "835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c *$name.7z" | sha256sum -c -
+          7z x -y "$name.7z" >/dev/null
+          {
+            echo "OFFRECORD_FFMPEG=$(cygpath -w "$PWD/own-ffmpeg/ffmpeg.exe")"
+            echo "OFFRECORD_FFPROBE=$(cygpath -w "$PWD/own-ffmpeg/ffprobe.exe")"
+            echo "OFFRECORD_TEST_FFMPEG=$(cygpath -w "$PWD/$name/bin")"
+          } >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - name: Frontend placeholder for tauri::generate_context

@@ -18,7 +18,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// `seconds` of tone, silent for one second every ten (pauses to cut in).
 fn speechlike(ff: &Ffmpeg, out: &Path, seconds: u32) {
-    let ok = Command::new(&ff.ffmpeg)
+    let ok = Command::new(&ff.for_test_files().ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",

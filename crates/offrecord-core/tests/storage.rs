@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use offrecord_core::ffmpeg::Ffmpeg;
+use offrecord_core::ffmpeg::{Ffmpeg, encoder_options};
 use offrecord_core::meeting::{Media, MediaKind, Meeting, Source};
 use offrecord_core::storage::{self, AudioOnlyError};
 use offrecord_core::time::{SignedDuration, Timestamp};
@@ -43,7 +43,7 @@ fn video_meeting_with(
     let dir = library.join("2026").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let encoder = ff.h264_encoder().unwrap();
-    let ok = Command::new(&ff.ffmpeg)
+    let ok = Command::new(&ff.for_test_files().ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args([
             "-f",
@@ -52,7 +52,9 @@ fn video_meeting_with(
             "testsrc=size=320x240:rate=10:duration=3",
         ])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=3"])
-        .args(["-c:v", encoder, "-pix_fmt", "yuv420p"])
+        .args(["-c:v", encoder])
+        .args(encoder_options(encoder))
+        .args(["-pix_fmt", "yuv420p"])
         .args(audio_args)
         .arg("-shortest")
         .arg(dir.join(file))

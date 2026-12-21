@@ -10,17 +10,11 @@ build it, see [development.md](development.md#building-from-source)).
   Offrecord onto the Applications folder next to it. Releases are signed and
   notarized by Apple, so macOS opens them without a warning. If you open
   Offrecord straight from the disk image, it offers to move itself to
-  Applications, where it can update itself. Then `brew install ffmpeg`
-  ([Homebrew](https://brew.sh) has it ready-made for Apple silicon with
-  macOS 15 or later; on macOS 13 and 14 it builds ffmpeg from source, which
-  takes long and may fail). Homebrew can't be installed on Intel Macs anymore:
-  there, put `ffmpeg` and `ffprobe` into `/usr/local/bin` yourself.
+  Applications, where it can update itself.
 - **Windows** (10 or 11, x64): run `Offrecord_<version>_x64-setup.exe`. It
   installs into your user's folder, without administrator rights, and adds
   Offrecord to the Start menu. If Windows says it protected your PC (the
-  installer is not code-signed yet), choose **More info → Run anyway**. Then
-  `winget install Gyan.FFmpeg` (or install ffmpeg another way and keep it on
-  `PATH`).
+  installer is not code-signed yet), choose **More info → Run anyway**.
 - **Linux** (x86_64; Ubuntu 22.04 or later, or another distribution with
   glibc 2.35 or newer): on Ubuntu or Debian, `sudo apt install
   ./Offrecord_<version>_amd64.deb`, which brings ffmpeg along. Elsewhere,
@@ -29,6 +23,11 @@ build it, see [development.md](development.md#building-from-source)).
   install ffmpeg with your package manager (not as a snap: a snap's ffmpeg
   can't read Offrecord's working folders). On GNOME the tray icon needs the
   AppIndicator extension (Ubuntu has it).
+
+On macOS and Windows everything Offrecord needs comes with it, including
+[FFmpeg](https://ffmpeg.org), the program it reads and writes audio and video
+with. If you installed ffmpeg for an earlier version of Offrecord, it isn't
+used anymore; remove it if nothing else needs it.
 
 Offrecord keeps running in the menu bar (the tray on Windows and Linux)
 when you close its window.

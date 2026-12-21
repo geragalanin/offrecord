@@ -45,14 +45,13 @@
 - Light and dark themes.
 - Releases: a signed and notarized universal macOS app, a Windows installer
   and a Linux AppImage and `.deb` on GitHub Releases, built by CI from a
-  version tag, with automatic updates that can be turned off. Next: check a
+  version tag, with automatic updates that can be turned off. macOS and
+  Windows bring ffmpeg along, so a download needs nothing else. Next: check a
   release on a clean Mac, Windows 10 and 11, Ubuntu and Fedora; sign the
   Windows installer (see development.md for the options).
 
 ## v1.1
 
-- Ship ffmpeg inside the app (signed with it), so a download needs nothing
-  else.
 - Windows and Linux wording in the UI: it says "menu bar", "Finder", ⌥⇧R
   and ⌘⇧G (the extension steps) everywhere; the window keeps room for
   macOS's window buttons.

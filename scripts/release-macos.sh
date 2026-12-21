@@ -32,7 +32,8 @@
 #   TAURI_SIGNING_PRIVATE_KEY     the updater private key (contents or path)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 #
-# Needs Python 3.11 or later as python3 (for dmgbuild) and minisign.
+# Needs Python 3.11 or later as python3 (for dmgbuild and for building
+# ffmpeg, scripts/build-ffmpeg.sh) and minisign.
 set -euo pipefail
 
 phase="${1:-}"
@@ -140,9 +141,11 @@ updater_pubkey >/dev/null
 build() {
   rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
   ensure_dmgbuild
+  bash scripts/build-ffmpeg.sh "$target"
   # Turns on the updater in this build (src-tauri/src/updates.rs).
   export OFFRECORD_UPDATES=1
-  bun run --cwd apps/desktop tauri build --ci --target "$target" --no-bundle
+  bun run --cwd apps/desktop tauri build --ci --target "$target" --no-bundle \
+    "${ffmpeg_config[@]}"
 }
 
 # Submits a file to Apple's notary service and waits for the verdict.
@@ -191,12 +194,12 @@ package() {
   tmp="$(mktemp -d)"
   use_certificate
 
-  # Signs the helpers and the app with the hardened runtime and
+  # Signs the helpers, ffmpeg and the app with the hardened runtime and
   # Entitlements.plist, notarizes the app and staples the ticket, and makes
   # the update archive and its signature.
   rm -rf "$bundle_dir"
   bun run --cwd apps/desktop tauri bundle --ci --target "$target" --bundles app \
-    --config '{"bundle":{"createUpdaterArtifacts":true}}'
+    "${ffmpeg_config[@]}" --config '{"bundle":{"createUpdaterArtifacts":true}}'
 
   local app="$bundle_dir/macos/Offrecord.app"
   local archive="$bundle_dir/macos/Offrecord.app.tar.gz"
@@ -244,6 +247,11 @@ package() {
   # pipe early and fail it under pipefail.
   codesign --verify --deep --strict "$app"
   local exe info archs
+  for exe in ffmpeg ffprobe; do
+    [[ -x "$app/Contents/MacOS/$exe" ]] || fail "the app lacks $exe."
+    "$app/Contents/MacOS/$exe" -version >/dev/null || fail "$exe doesn't run."
+  done
+  [[ -f "$app/Contents/Resources/licenses/ffmpeg.txt" ]] || fail "the app lacks ffmpeg's license."
   for exe in "$app"/Contents/MacOS/*; do
     info="$(codesign -dvv "$exe" 2>&1)"
     [[ "$info" =~ flags=0x[0-9a-f]+\([^\)]*runtime ]] || fail "$(basename "$exe") lacks the hardened runtime."

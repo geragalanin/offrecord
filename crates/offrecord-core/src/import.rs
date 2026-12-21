@@ -294,6 +294,7 @@ pub fn import_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ffmpeg::encoder_options;
     use std::process::Command;
 
     #[test]
@@ -303,7 +304,7 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("Customer call.m4a");
-        let ok = Command::new(&ff.ffmpeg)
+        let ok = Command::new(&ff.for_test_files().ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
             .arg("sine=frequency=300:duration=2")
             .args(["-c:a", "aac"])
@@ -328,7 +329,7 @@ mod tests {
         );
     }
 
-    /// Runs ffmpeg to make a test file; `false` when this ffmpeg can't.
+    /// Makes a test file; `false` when the ffmpeg for that can't.
     fn make(ff: &Ffmpeg, args: &[&str], out: &Path) -> bool {
         let inputs = [
             "-f",
@@ -341,23 +342,31 @@ mod tests {
             "sine=frequency=300:duration=3",
         ];
         let mut all: Vec<String> = inputs.iter().chain(args).map(ToString::to_string).collect();
+        if let Some(at) = args.iter().position(|a| *a == "-c:v") {
+            all.extend(
+                encoder_options(args[at + 1])
+                    .iter()
+                    .map(ToString::to_string),
+            );
+        }
         all.push(out.display().to_string());
-        ff.run(&all).is_ok()
+        ff.for_test_files().run(&all).is_ok()
     }
 
     /// A checksum of every decoded picture of `file`.
     fn pictures(ff: &Ffmpeg, file: &Path) -> String {
         let sum = file.with_extension("md5");
-        ff.run([
-            "-i",
-            file.to_str().unwrap(),
-            "-map",
-            "0:v:0",
-            "-f",
-            "md5",
-            sum.to_str().unwrap(),
-        ])
-        .unwrap();
+        ff.for_test_files()
+            .run([
+                "-i",
+                file.to_str().unwrap(),
+                "-map",
+                "0:v:0",
+                "-f",
+                "md5",
+                sum.to_str().unwrap(),
+            ])
+            .unwrap();
         let text = fs::read_to_string(&sum).unwrap();
         fs::remove_file(sum).unwrap();
         text
@@ -559,14 +568,15 @@ mod tests {
         let parts = ["1.ts", "2.ts"].map(|p| fs::read(tmp.path().join(p)).unwrap());
         fs::write(tmp.path().join("both.ts"), parts.concat()).unwrap();
         let src = tmp.path().join("resized.mkv");
-        ff.run([
-            "-i",
-            tmp.path().join("both.ts").to_str().unwrap(),
-            "-c",
-            "copy",
-            src.to_str().unwrap(),
-        ])
-        .unwrap();
+        ff.for_test_files()
+            .run([
+                "-i",
+                tmp.path().join("both.ts").to_str().unwrap(),
+                "-c",
+                "copy",
+                src.to_str().unwrap(),
+            ])
+            .unwrap();
 
         let dir = import_file(&ff, &tmp.path().join("lib"), &src, ImportMode::Copy, None).unwrap();
         assert_eq!(
@@ -893,12 +903,12 @@ mod tests {
         let Ok(ff) = Ffmpeg::locate() else {
             return;
         };
-        if !ff.has_encoder("libopus") || !ff.has_encoder("libvpx") {
+        if !ff.has_encoder("libopus") || !ff.for_test_files().has_encoder("libvpx") {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("Browser call.webm");
-        let ok = Command::new(&ff.ffmpeg)
+        let ok = Command::new(&ff.for_test_files().ffmpeg)
             .args(["-hide_banner", "-loglevel", "error"])
             .args(["-f", "lavfi", "-i", "sine=frequency=300:duration=3"])
             .args(["-f", "lavfi", "-i", "color=c=gray:s=64x64:r=10:d=5"])
@@ -921,7 +931,8 @@ mod tests {
         let imported = dir.join("Browser call.webm");
         assert_eq!(misplaced_packets(&ff, &imported), 0);
         let audio = tmp.path().join("audio.wav");
-        ff.run([Path::new("-i"), &imported, Path::new("-vn"), &audio])
+        ff.for_test_files()
+            .run([Path::new("-i"), &imported, Path::new("-vn"), &audio])
             .unwrap();
         let ms = ff.probe(&audio).unwrap().duration_ms.unwrap();
         assert!((4900..5200).contains(&ms), "the pause is kept: {ms} ms");

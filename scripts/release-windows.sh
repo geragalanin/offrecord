@@ -11,7 +11,10 @@
 #        scripts/release-windows.sh package <tag>   bundle, sign, check
 #        scripts/release-windows.sh all <tag>       both
 #
-# Runs in Git Bash. Environment for `package`:
+# Runs in Git Bash. ffmpeg.exe and ffprobe.exe are built on Linux or in WSL
+# (scripts/build-ffmpeg.sh x86_64-pc-windows-msvc; the release workflow does
+# that in a job of its own) and have to be in apps/desktop/src-tauri/binaries/
+# already. Environment for `package`:
 #
 #   TAURI_SIGNING_PRIVATE_KEY     the updater key (contents or path)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD
@@ -48,6 +51,10 @@ cd "$root"
 version="$(app_version)"
 check_tag "$tag" "$version"
 updater_pubkey >/dev/null
+for name in ffmpeg ffprobe; do
+  [[ -f "apps/desktop/src-tauri/binaries/$name-x86_64-pc-windows-msvc.exe" ]] ||
+    fail "$name for Windows is missing: run scripts/build-ffmpeg.sh x86_64-pc-windows-msvc on Linux or in WSL."
+done
 
 build() {
   # Turns on the updater in this build (src-tauri/src/updates.rs).
@@ -56,7 +63,7 @@ build() {
   # by itself goes through cmd.exe, where `bash` may be WSL's.
   bash scripts/prepare-sidecars.sh release
   bun run --cwd apps/desktop tauri build --ci --no-bundle \
-    --config '{"build":{"beforeBuildCommand":"bun run build"}}'
+    "${ffmpeg_config[@]}" --config '{"build":{"beforeBuildCommand":"bun run build"}}'
 }
 
 signing() {
@@ -68,7 +75,7 @@ package() {
   local config
   config='{"bundle":{"createUpdaterArtifacts":true}}'
   if signing; then
-    # The bundler calls this for the helpers, the app, the uninstaller and
+    # The bundler calls this for the helpers, ffmpeg, the app, the uninstaller and
     # the installer, before it signs the update. Forward slashes: the
     # uninstaller's command is quoted with backslashes doubled.
     config="$(jq -cn --arg script "$(cygpath -m "$root/scripts/sign-windows.ps1")" \
@@ -78,7 +85,7 @@ package() {
     echo "::warning::No code signing secrets: the Windows installer is unsigned and SmartScreen warns about it."
   fi
   rm -rf "$bundle_dir"
-  bun run --cwd apps/desktop tauri bundle --ci --bundles nsis --config "$config"
+  bun run --cwd apps/desktop tauri bundle --ci --bundles nsis "${ffmpeg_config[@]}" --config "$config"
 
   local setup="$bundle_dir/nsis/Offrecord_${version}_x64-setup.exe"
   [[ -f "$setup" && -f "$setup.sig" ]] ||

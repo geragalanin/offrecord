@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!-- Hardened runtime entitlements, applied to the app and to the helpers
-	     bundled next to it (offrecord-host, offrecord-mcp).
+	     bundled next to it (offrecord-host, offrecord-mcp, ffmpeg, ffprobe).
 
 	     Audio input: the microphone is recorded through Core Audio during
 	     desktop calls. Without it a hardened app gets silence, even after the

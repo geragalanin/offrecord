@@ -1,6 +1,9 @@
 //! Thin wrapper around the `ffmpeg` / `ffprobe` command-line tools.
 //!
-//! ffmpeg is found next to the helpers, next to the app or on `PATH`. GUI
+//! The macOS app and the Windows installer bring their own ffmpeg, next to
+//! the app (`scripts/build-ffmpeg.sh`). It comes before any other on the
+//! computer, so that a release always runs with the one it was tested with.
+//! On Linux and in development it is the system's, found on `PATH`. GUI
 //! apps on macOS do not inherit the shell `PATH`, so common Homebrew locations
 //! are searched too; on Windows the folders where winget, Scoop and
 //! Chocolatey put it, since an app started before the install still has the
@@ -82,35 +85,58 @@ pub struct ProbeInfo {
     pub audio: Option<AudioStream>,
 }
 
-fn candidates(name: &str, env_var: &str) -> Vec<PathBuf> {
-    let exe = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    };
-    let mut out = Vec::new();
-    if let Some(p) = std::env::var_os(env_var) {
-        out.push(PathBuf::from(p));
-    }
-    out.push(paths::bin_dir().join(&exe));
-    if let Ok(current) = std::env::current_exe()
-        && let Some(dir) = current.parent()
-    {
-        out.push(dir.join(&exe));
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        out.extend(std::env::split_paths(&path).map(|d| d.join(&exe)));
-    }
-    if cfg!(windows) {
-        out.extend(windows_package_dirs().into_iter().map(|d| d.join(&exe)));
-    } else {
-        // Not /snap/bin: a snap's ffmpeg can't read hidden folders in home
-        // (the staging folder) or the system's /tmp.
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-            out.push(Path::new(dir).join(&exe));
+/// Where to look for ffmpeg and ffprobe, apart from reading the environment
+/// so that the order can be tested.
+#[derive(Debug, Default)]
+struct Places {
+    /// The file the user names (`OFFRECORD_FFMPEG`, `OFFRECORD_FFPROBE`).
+    chosen: Option<PathBuf>,
+    /// The app data folder's `bin`, for one that the user puts there.
+    app_data: PathBuf,
+    /// Where this program is: releases for macOS and Windows have theirs here.
+    beside_app: Option<PathBuf>,
+    /// The folders on `PATH`.
+    path: Vec<PathBuf>,
+    /// Where package managers put it.
+    packages: Vec<PathBuf>,
+}
+
+impl Places {
+    fn read(env_var: &str) -> Self {
+        Self {
+            chosen: std::env::var_os(env_var).map(PathBuf::from),
+            app_data: paths::bin_dir(),
+            beside_app: std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+            path: std::env::var_os("PATH")
+                .map(|path| std::env::split_paths(&path).collect())
+                .unwrap_or_default(),
+            packages: if cfg!(windows) {
+                windows_package_dirs()
+            } else {
+                // Not /snap/bin: a snap's ffmpeg can't read hidden folders in
+                // home (the staging folder) or the system's /tmp.
+                ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+                    .map(PathBuf::from)
+                    .into()
+            },
         }
     }
-    out
+
+    /// The first place that has the program.
+    fn find(self, name: &str) -> Option<PathBuf> {
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let dirs = [self.app_data]
+            .into_iter()
+            .chain(self.beside_app)
+            .chain(self.path)
+            .chain(self.packages);
+        self.chosen
+            .into_iter()
+            .chain(dirs.map(|dir| dir.join(&file)))
+            .find(|file| file.is_file())
+    }
 }
 
 /// Where Windows package managers link the programs they install:
@@ -147,15 +173,32 @@ pub fn command(program: &Path) -> Command {
     cmd
 }
 
-fn find(name: &str, env_var: &str) -> Option<PathBuf> {
-    candidates(name, env_var).into_iter().find(|p| p.is_file())
+/// Options an encoder always gets, besides `-c:v <encoder>`.
+pub fn encoder_options(encoder: &str) -> &'static [&'static str] {
+    match encoder {
+        // Apple's own software encoder steps in where the hardware can't: in
+        // a virtual machine, or while other apps keep it busy. The ffmpeg
+        // Offrecord brings has no other H.264 encoder to fall back to.
+        "h264_videotoolbox" => &["-allow_sw", "1"],
+        _ => &[],
+    }
 }
 
 impl Ffmpeg {
     /// Finds `ffmpeg` and `ffprobe` and reads the list of available encoders.
     pub fn locate() -> Result<Self> {
-        let ffmpeg = find("ffmpeg", "OFFRECORD_FFMPEG").ok_or(FfmpegError::NotFound)?;
-        let ffprobe = find("ffprobe", "OFFRECORD_FFPROBE").ok_or(FfmpegError::NotFound)?;
+        let find = |name, env_var| {
+            Places::read(env_var)
+                .find(name)
+                .ok_or(FfmpegError::NotFound)
+        };
+        Self::open(
+            find("ffmpeg", "OFFRECORD_FFMPEG")?,
+            find("ffprobe", "OFFRECORD_FFPROBE")?,
+        )
+    }
+
+    fn open(ffmpeg: PathBuf, ffprobe: PathBuf) -> Result<Self> {
         let mut me = Self {
             ffmpeg,
             ffprobe,
@@ -165,6 +208,22 @@ impl Ffmpeg {
         let out = me.capture(&me.ffmpeg.clone(), ["-hide_banner", "-encoders"])?;
         me.encoders = parse_encoders(&out);
         Ok(me)
+    }
+
+    /// The ffmpeg that makes the files for the tests. The one Offrecord brings
+    /// reads many formats and writes few, so to test with it,
+    /// `OFFRECORD_TEST_FFMPEG` names the folder of a complete one.
+    #[doc(hidden)]
+    pub fn for_test_files(&self) -> Self {
+        static COMPLETE: OnceLock<Option<Ffmpeg>> = OnceLock::new();
+        COMPLETE
+            .get_or_init(|| {
+                let dir = PathBuf::from(std::env::var_os("OFFRECORD_TEST_FFMPEG")?);
+                let file = |name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+                Some(Self::open(file("ffmpeg"), file("ffprobe")).expect("OFFRECORD_TEST_FFMPEG"))
+            })
+            .clone()
+            .unwrap_or_else(|| self.clone())
     }
 
     /// The same ffmpeg as if it had no encoders.
@@ -181,10 +240,10 @@ impl Ffmpeg {
 
     /// Best H.264 encoder that works here (hardware first), if any.
     ///
-    /// A listed encoder can still fail to open: ffmpeg lists
-    /// `h264_videotoolbox` on Macs without video encoding hardware (virtual
-    /// machines) and when the hardware is unavailable. Each candidate encodes
-    /// a few test frames, once per `Ffmpeg`, and the first that succeeds wins.
+    /// A listed encoder can still fail to open: ffmpeg lists `h264_mf` on
+    /// Windows without Media Foundation (the N editions) too. Each candidate
+    /// encodes a few test frames, once per `Ffmpeg`, and the first that
+    /// succeeds wins. Use it with [`encoder_options`].
     pub fn h264_encoder(&self) -> Option<&'static str> {
         *self.h264.get_or_init(|| {
             ["h264_videotoolbox", "libx264", "libopenh264", "h264_mf"]
@@ -195,21 +254,11 @@ impl Ffmpeg {
     }
 
     fn encodes_h264(&self, encoder: &str) -> bool {
-        let ok = self
-            .run([
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=320x180:rate=15:duration=0.2",
-                "-c:v",
-                encoder,
-                "-pix_fmt",
-                "yuv420p",
-                "-f",
-                "null",
-                "-",
-            ])
-            .is_ok();
+        let frames = "testsrc=size=320x180:rate=15:duration=0.2";
+        let mut args = vec!["-f", "lavfi", "-i", frames, "-c:v", encoder];
+        args.extend(encoder_options(encoder));
+        args.extend(["-pix_fmt", "yuv420p", "-f", "null", "-"]);
+        let ok = self.run(args).is_ok();
         if !ok {
             tracing::warn!(encoder, "H.264 encoder is listed but does not open");
         }
@@ -543,10 +592,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_users_choice_comes_first_then_the_one_that_came_with_the_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
+        let dir = |name: &str| tmp.path().join(name);
+        // In the order they are looked in; each has one.
+        let names = ["chosen", "app data", "app", "path 1", "path 2", "packages"];
+        for name in names {
+            std::fs::create_dir(dir(name)).unwrap();
+            std::fs::write(dir(name).join(&program), "").unwrap();
+        }
+        let found = || {
+            Places {
+                chosen: Some(dir("chosen").join(&program)),
+                app_data: dir("app data"),
+                beside_app: Some(dir("app")),
+                path: vec![dir("path 1"), dir("path 2")],
+                packages: vec![dir("packages")],
+            }
+            .find("ffmpeg")
+        };
+        for name in names {
+            let file = dir(name).join(&program);
+            assert_eq!(found().as_ref(), Some(&file));
+            std::fs::remove_file(&file).unwrap();
+        }
+        assert_eq!(found(), None);
+        // A folder with that name is not the program.
+        std::fs::create_dir(dir("app").join(&program)).unwrap();
+        assert_eq!(found(), None);
+    }
+
+    #[test]
     fn a_run_with_a_lot_of_error_output_does_not_stall() {
         let Ok(ff) = Ffmpeg::locate() else {
             return;
         };
+        let ff = ff.for_test_files();
         // `showinfo` logs every frame: about 180 KB, far more than a pipe holds.
         let r = ff.run_within(
             [
@@ -643,7 +725,8 @@ mod tests {
             ("a.webm", "libopus", &["-live", "1"]),
         ];
         for (name, codec, options) in cases {
-            if !ff.has_encoder(codec) {
+            let complete = ff.for_test_files();
+            if !complete.has_encoder(codec) {
                 continue;
             }
             let file = tmp.path().join(name);
@@ -658,7 +741,7 @@ mod tests {
             args.extend(options);
             let file_arg = file.display().to_string();
             args.push(&file_arg);
-            ff.run(&args).unwrap();
+            complete.run(&args).unwrap();
             let ms = ff.probe(&file).unwrap().duration_ms.unwrap();
             assert!(ms.abs_diff(60_000) < 200, "{name}: {ms} ms");
         }

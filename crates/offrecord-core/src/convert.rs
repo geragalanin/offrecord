@@ -10,7 +10,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo, VideoStream};
+use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo, VideoStream, encoder_options};
 
 /// File extensions the import converts. WebM is not here: it plays, although
 /// WebKit loads it whole.
@@ -125,7 +125,9 @@ fn convert(
         } else {
             let encoder = ff.h264_encoder().ok_or(ConvertError::NoEncoder)?;
             let kbps = video_kbps(video.width, video.height, source_kbps(src, probe)?);
-            args.extend(["-c:v", encoder, "-b:v"].map(Into::into));
+            args.extend(["-c:v", encoder].map(Into::into));
+            args.extend(encoder_options(encoder).iter().map(Into::into));
+            args.push("-b:v".into());
             args.push(format!("{kbps}k").into());
             // VideoToolbox makes every 12th frame a key frame unless told
             // otherwise, which costs quality at the same size.

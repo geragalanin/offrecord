@@ -68,6 +68,7 @@ import {
   speakerColor,
 } from "../lib/format";
 import { isEnter } from "../lib/keys";
+import { notesStatus, writingNotes } from "../lib/notesStatus";
 import {
   asRead,
   changeFor,
@@ -366,8 +367,11 @@ function MixedVoices({
   const nobody = speakers.every(isNobody);
   // A name the video or the user gave them settles it.
   const others = speakers.some((s) => s.id === "remote" && s.name === "Others");
-  // The video may still tell who they are.
-  const reading = detail.naming_queued || detail.meeting.stages.speakers?.status === "running";
+  // The video may still tell who they are, or a new transcript.
+  const reading =
+    detail.work?.kind === "transcribing" ||
+    detail.work?.kind === "reading_names" ||
+    detail.meeting.stages.speakers?.status === "running";
   if (!(nobody || others) || reading) return null;
   // The video named those it clearly showed.
   const some = speakers.some((s) => s.id.startsWith("remote-"));
@@ -428,7 +432,8 @@ function NameFromVideo({
   const { meeting } = detail;
   // After a run the user asked for: was there anything new?
   const [phase, setPhase] = useState<"idle" | "asked" | "working" | "settled">("idle");
-  const working = detail.naming_queued || meeting.stages.speakers?.status === "running";
+  const working =
+    detail.work?.kind === "reading_names" || meeting.stages.speakers?.status === "running";
   useEffect(() => {
     setPhase((p) =>
       p === "asked" && working ? "working" : p === "working" && !working ? "settled" : p,
@@ -449,7 +454,7 @@ function NameFromVideo({
       </span>
     );
   }
-  if (detail.naming_queued) {
+  if (detail.work?.kind === "reading_names") {
     return <span className="text-[12px] text-fg-muted">Waiting to read names from the video</span>;
   }
   const read = meeting.stages.speakers?.status === "done";
@@ -461,7 +466,7 @@ function NameFromVideo({
       ) : null}
       <button
         type="button"
-        disabled={detail.busy || !!info.llm_error}
+        disabled={!!detail.work || !!info.llm_error}
         onClick={() => {
           setPhase("asked");
           void api.nameSpeakers(meeting.id).catch((e) => {
@@ -677,7 +682,7 @@ function NamesReviewDialog({
           <Button
             variant="primary"
             loading={busy}
-            disabled={detail.busy}
+            disabled={!!detail.work}
             onClick={() => void apply()}
           >
             {changes
@@ -916,7 +921,7 @@ function NamesReviewDialog({
           </span>
         </label>
       ) : null}
-      {detail.busy ? (
+      {detail.work ? (
         <Notice className="mt-3">Wait until processing finishes to apply the names.</Notice>
       ) : null}
       {error ? (
@@ -1095,15 +1100,11 @@ function NotesPanel({
   onSeek: Seek;
 }) {
   const { meeting } = detail;
-  const stage = meeting.stages.summarize;
   const [template, setTemplate] = useState(
     meeting.summary?.template ?? info.config.summary.template,
   );
   const [error, setError] = useState<string | null>(null);
-  // Busy after transcription with no names to read: notes are queued.
-  const running =
-    stage.status === "running" ||
-    (detail.busy && meeting.stages.transcribe.status === "done" && !detail.naming_queued);
+  const running = writingNotes(detail);
   const hasTranscript = !!detail.transcript;
   // The notes still use the automatic names ("Speaker 2").
   const namesNewer =
@@ -1136,7 +1137,7 @@ function NotesPanel({
         variant={detail.summary_markdown ? "secondary" : "primary"}
         onClick={() => void write()}
         loading={running}
-        disabled={!hasTranscript || !!info.llm_error}
+        disabled={!hasTranscript || !!info.llm_error || !!detail.work}
       >
         {!running ? <Sparkles className="h-3.5 w-3.5" /> : null}
         {detail.summary_markdown ? "Regenerate" : "Write notes"}
@@ -1166,22 +1167,22 @@ function NotesPanel({
     <div className="flex flex-col gap-4">
       {controls}
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {!hasTranscript ? (
-        <Notice>Notes are written from the transcript. Transcribe the meeting first.</Notice>
-      ) : null}
-      {info.llm_error && hasTranscript ? <Notice tone="danger">{info.llm_error}</Notice> : null}
-      {stage.status === "failed" && stage.error ? (
-        <Notice tone="danger">
-          <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
-          {stage.error}
-        </Notice>
-      ) : null}
-      {running ? (
-        <div className="flex items-center gap-2 text-[13px] text-fg-muted">
-          <Spinner /> Writing notes…
-        </div>
-      ) : null}
-      {namesNewer && !running ? (
+      {notesStatus(detail, info.llm_error).map(({ kind, text }) =>
+        kind === "error" ? (
+          <Notice key={text} tone="danger">
+            <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
+            {text}
+          </Notice>
+        ) : kind === "todo" ? (
+          <Notice key={text}>{text}</Notice>
+        ) : (
+          <div key={text} className="flex items-center gap-2 text-[13px] text-fg-muted">
+            {kind === "working" ? <Spinner /> : null}
+            {text}
+          </div>
+        ),
+      )}
+      {namesNewer && !running && !detail.work ? (
         <Notice>
           Speaker names were read from the video after these notes were written.{" "}
           <button type="button" onClick={() => void write()} className="font-medium underline">
@@ -1469,7 +1470,7 @@ function TranscriptPanel({
     }
   };
 
-  const running = stage.status === "running" || (detail.busy && stage.status !== "done");
+  const running = stage.status === "running" || detail.work?.kind === "transcribing";
 
   if (!transcript) {
     return (
@@ -1490,6 +1491,10 @@ function TranscriptPanel({
             <Spinner /> Transcribing with {detail.stt_provider ?? "your provider"}… Long meetings
             can take a few minutes.
           </div>
+        ) : detail.work?.kind === "keeping_audio" ? (
+          <p className="text-[13px] text-fg-muted">
+            The video is being replaced by its audio. You can transcribe the meeting after that.
+          </p>
         ) : (
           <div className="flex items-center gap-3">
             <Button variant="primary" onClick={() => void transcribe()} disabled={!!info.stt_error}>
@@ -1782,13 +1787,13 @@ export function MeetingView({
               onSelect={() =>
                 void api.transcribe(meeting.id).catch((e) => setActionError(errorText(e)))
               }
-              disabled={detail.busy || !!info.stt_error}
+              disabled={!!detail.work || !!info.stt_error}
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Transcribe again
             </Menu.Item>
             {meeting.media?.kind === "video" ? (
-              <Menu.Item onSelect={() => setConfirmAudioOnly(true)} disabled={detail.busy}>
+              <Menu.Item onSelect={() => setConfirmAudioOnly(true)} disabled={!!detail.work}>
                 <AudioLines className="h-3.5 w-3.5" />
                 Keep audio only…
               </Menu.Item>

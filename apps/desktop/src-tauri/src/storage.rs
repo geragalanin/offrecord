@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::{changed, meeting_dir};
-use crate::state::AppState;
+use crate::state::{AppState, Work};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -36,11 +36,21 @@ pub struct KeptAudio {
 }
 
 /// Keeps audio only for one meeting and moves its video to the Trash. Holds
-/// the meeting's busy marker, so no transcription starts meanwhile.
-fn convert(state: &AppState, id: &str, dir: &Path) -> Result<KeptAudio, String> {
-    if !state.busy.lock().expect("busy lock").insert(id.to_string()) {
+/// the meeting's busy marker, so no transcription starts meanwhile, and tells
+/// the UI when it starts and when it ends, also when it failed: a page opened
+/// meanwhile would go on showing the meeting as busy.
+fn convert(app: &AppHandle, id: &str, dir: &Path) -> Result<KeptAudio, String> {
+    let state = app.state::<AppState>();
+    if !state.start_work(id, Work::KeepingAudio) {
         return Err("Wait until processing of this meeting finishes.".into());
     }
+    changed(app, Some(id.to_string()));
+    let kept = keep_audio(&state, id, dir);
+    changed(app, Some(id.to_string()));
+    kept
+}
+
+fn keep_audio(state: &AppState, id: &str, dir: &Path) -> Result<KeptAudio, String> {
     let result = state
         .ffmpeg()
         .and_then(|ff| storage::keep_audio_only(ff, dir).map_err(|e| e.to_string()));
@@ -84,14 +94,9 @@ pub async fn keep_audio_only(app: AppHandle, id: String) -> CmdResult<KeptAudio>
     let _using = state.library_use.read().await;
     let dir = meeting_dir(&state, &id)?;
     let handle = app.clone();
-    let meeting = id.clone();
-    let kept = tauri::async_runtime::spawn_blocking(move || {
-        convert(&handle.state::<AppState>(), &meeting, &dir)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    changed(&app, Some(id));
-    Ok(kept)
+    tauri::async_runtime::spawn_blocking(move || convert(&handle, &id, &dir))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn older_than(library: &Path, days: u32) -> Vec<VideoMeeting> {
@@ -164,7 +169,6 @@ pub struct BulkResult {
 }
 
 fn run_bulk(app: &AppHandle, targets: Vec<VideoMeeting>, automatic: bool) -> BulkResult {
-    let state = app.state::<AppState>();
     let total = targets.len();
     let mut result = BulkResult {
         converted: 0,
@@ -174,7 +178,7 @@ fn run_bulk(app: &AppHandle, targets: Vec<VideoMeeting>, automatic: bool) -> Bul
         automatic,
     };
     for (i, video) in targets.into_iter().enumerate() {
-        match convert(&state, &video.id, &video.dir) {
+        match convert(app, &video.id, &video.dir) {
             Ok(kept) => {
                 result.converted += 1;
                 if kept.in_trash {
@@ -182,7 +186,6 @@ fn run_bulk(app: &AppHandle, targets: Vec<VideoMeeting>, automatic: bool) -> Bul
                 } else {
                     result.not_trashed += 1;
                 }
-                changed(app, Some(video.id));
             }
             Err(e) => {
                 tracing::warn!(meeting = %video.id, "keep audio only failed: {e}");

@@ -362,6 +362,14 @@ export interface Notes {
   action_items: ActionItem[];
 }
 
+export type MeetingWork =
+  | { kind: "transcribing" }
+  /** From the video; `notes_follow`: the notes are written right after. */
+  | { kind: "reading_names"; notes_follow: boolean }
+  | { kind: "writing_notes" }
+  /** The video is replaced by its audio. */
+  | { kind: "keeping_audio" };
+
 export interface MeetingDetail {
   meeting: Meeting;
   dir: string;
@@ -371,9 +379,8 @@ export interface MeetingDetail {
   transcript: Transcript | null;
   notes: Notes | null;
   summary_markdown: string | null;
-  busy: boolean;
-  /** The job queued or running is reading names from the video. */
-  naming_queued: boolean;
+  /** What the app does with it, waiting or running. */
+  work: MeetingWork | null;
   estimated_cost_usd: number | null;
   stt_provider: string | null;
   /** The model that made the transcript tells voices apart. */

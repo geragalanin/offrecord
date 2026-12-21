@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::agents;
 use crate::claude_extension;
 use crate::jobs::{self, Changed, Job, NamingRun};
-use crate::state::AppState;
+use crate::state::{AppState, Work};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -512,9 +512,8 @@ pub struct MeetingDetail {
     transcript: Option<Transcript>,
     notes: Option<Notes>,
     summary_markdown: Option<String>,
-    busy: bool,
-    /// The job queued or running is reading names from the video.
-    naming_queued: bool,
+    /// What the app does with it, waiting or running.
+    work: Option<Work>,
     estimated_cost_usd: Option<f64>,
     stt_provider: Option<String>,
     /// The model that made the transcript tells voices apart; `None` without
@@ -543,8 +542,7 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         transcript,
         notes: fsutil::read_json(&dir.join(NOTES_JSON)).ok(),
         summary_markdown: std::fs::read_to_string(dir.join(SUMMARY_MD)).ok(),
-        busy: state.busy.lock().expect("lock").contains(&id),
-        naming_queued: state.naming_queued.lock().expect("lock").contains(&id),
+        work: state.busy.lock().expect("lock").get(&id).copied(),
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
             (Some(s), Some(d)) => {
                 pipeline::estimate_stt_cost(s.provider.id, &s.model, d, meeting.tracks.is_some())
@@ -717,7 +715,7 @@ pub fn apply_names(
     rewrite_notes: bool,
 ) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    if state.busy.lock().expect("lock").contains(&id) {
+    if state.busy.lock().expect("lock").contains_key(&id) {
         return Err("Wait until processing finishes.".into());
     }
     let dir = meeting_dir(&state, &id)?;
@@ -728,13 +726,14 @@ pub fn apply_names(
     let _ = std::fs::remove_dir_all(naming::review_frames_dir(&id));
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
-    changed(&app, Some(id.clone()));
     if rewrite_notes && named + merged > 0 && dir.join(SUMMARY_MD).is_file() {
         let template = Meeting::load(&dir)
             .ok()
             .and_then(|m| m.summary.and_then(|s| s.template));
+        let id = id.clone();
         jobs::enqueue(&state, Job::Summarize { id, dir, template });
     }
+    changed(&app, Some(id));
     Ok(())
 }
 
@@ -797,7 +796,7 @@ fn meetings_to_name(state: &AppState) -> CmdResult<Vec<index::MeetingRow>> {
             r.media_kind.as_deref() == Some("video")
                 && r.has_transcript
                 && matches!(r.speakers.as_str(), "pending" | "failed")
-                && !busy.contains(&r.id)
+                && !busy.contains_key(&r.id)
         })
         .collect())
 }
@@ -913,7 +912,7 @@ pub fn delete_tag(app: AppHandle, tag: String) -> CmdResult<usize> {
 #[tauri::command]
 pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    if state.busy.lock().expect("lock").contains(&id) {
+    if state.busy.lock().expect("lock").contains_key(&id) {
         return Err("Wait until processing finishes.".into());
     }
     let dir = meeting_dir(&state, &id)?;
@@ -981,7 +980,7 @@ pub fn skip_transcription(app: AppHandle, id: String) -> CmdResult<()> {
     {
         // Held while saving, so a transcription can't be queued in between.
         let busy = state.busy.lock().expect("lock");
-        if busy.contains(&id) {
+        if busy.contains_key(&id) {
             return Err("Wait until processing finishes.".into());
         }
         let (_, skipped) = Meeting::update(&dir, |m| {

@@ -377,7 +377,7 @@ const segments = Array.from({ length: 8 }, (_, round) =>
 /** Older video meetings not named from the video (Settings → General). */
 let namingBacklog = { meetings: 7 };
 
-/** Preview naming speakers from the video with `?names=running|failed|stale`. */
+/** Preview naming speakers from the video with `?names=running|first|failed|stale`. */
 function namingStage(): MeetingDetail["meeting"]["stages"]["speakers"] {
   const mode = new URLSearchParams(location.search).get("names");
   if (mode === "running") return { status: "running" };
@@ -472,12 +472,33 @@ const detail: MeetingDetail = {
   notes: null,
   summary_markdown:
     "# Weekly product sync\n\nThe team confirmed the Friday release and agreed to start the onboarding redesign next sprint.\n\n## Key points\n\n- QA signed off; the release stays on Friday [00:09].\n- Analytics events for the new signup flow are the only blocker [00:20].\n- Onboarding mockups are final; the checklist moves into the sidebar [00:44].\n\n## Decisions\n\n- Ship the release first, start onboarding next sprint [01:02].\n\n## Action items\n\n- [ ] Merge the signup analytics events — **Sergey Ivanov** (due Wednesday) [00:31]\n- [ ] Write and share the release notes — **Anna Petrova** (due Thursday) [01:11]\n",
-  busy: false,
-  naming_queued: false,
+  work: null,
   estimated_cost_usd: 0.17,
   stt_provider: "OpenRouter",
   labels_speakers: true,
 };
+
+/**
+ * The sample meeting just transcribed (`?names=first`): the names are being
+ * read, and the first notes wait for them.
+ */
+function justTranscribed(d: MeetingDetail): MeetingDetail {
+  const { naming: _, summary: __, merges: ___, ...meeting } = d.meeting;
+  return {
+    ...d,
+    meeting: {
+      ...meeting,
+      speakers: { ...meeting.speakers, s2: { name: "Speaker 2" }, s3: { name: "Speaker 3" } },
+      stages: {
+        ...meeting.stages,
+        speakers: { status: "running" },
+        summarize: { status: "pending" },
+      },
+    },
+    summary_markdown: null,
+    work: { kind: "reading_names", notes_follow: true },
+  };
+}
 
 /**
  * Transcripts by a model that doesn't tell voices apart, with `?stt=openai`
@@ -1042,11 +1063,16 @@ export function install() {
         const card = cards.find((c) => c.id === a.id);
         // A new object each time, as a real answer is: the page re-renders.
         if (!card) return structuredClone(detail);
-        if (a.id === "m1")
+        if (a.id === "m1") {
+          const params = new URLSearchParams(location.search);
+          const d = params.get("names") === "first" ? justTranscribed(detail) : detail;
+          const kind = params.get("work");
           return structuredClone({
-            ...detail,
-            meeting: { ...detail.meeting, title: card.title, tags: card.tags },
+            ...d,
+            work: kind ? ({ kind, notes_follow: false } as MeetingDetail["work"]) : d.work,
+            meeting: { ...d.meeting, title: card.title, tags: card.tags },
           });
+        }
         if (a.id === "m4")
           return structuredClone({
             ...reviewed,

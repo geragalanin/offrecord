@@ -377,3 +377,49 @@ fn a_hole_in_the_sound_becomes_silence() {
         );
     }
 }
+
+/// Offrecord's own ffmpeg encodes H.264 only through the system. Where that
+/// refuses, a recording must still come out whole: as the browser made it.
+#[cfg(unix)]
+#[test]
+fn without_an_h264_encoder_the_recording_stays_webm() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(mut ff) = Ffmpeg::locate()
+        .ok()
+        .filter(|ff| ff.for_test_files().has_encoder("libvpx-vp9"))
+    else {
+        eprintln!("ffmpeg or its test encoder not found; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let refusing = tmp.path().join("ffmpeg.sh");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *h264_*|*libx264*|*libopenh264*) exit 1;; esac\nexec '{}' \"$@\"\n",
+        ff.ffmpeg.display()
+    );
+    std::fs::write(&refusing, script).unwrap();
+    std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Linux doesn't run a file that is open for writing, and a program that
+    // another test starts right now holds it open for a moment.
+    while Command::new(&refusing).arg("-version").output().is_err() {
+        std::thread::yield_now();
+    }
+    let seg = tmp.path().join("a.webm");
+    make_segment(&ff, &seg, false);
+    ff.ffmpeg = refusing;
+    assert_eq!(ff.h264_encoder(), None);
+
+    let staging = tmp.path().join("staging");
+    let mime = "video/webm;codecs=vp9,opus";
+    record(&staging, &[&seg], mime, Mic::FromTheStart);
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    let dir = finalize_session(&ff, &session, &tmp.path().join("library")).unwrap();
+    let m = Meeting::load(&dir).unwrap();
+    let media = m.media.unwrap();
+    assert_eq!((media.kind, &*media.file), (MediaKind::Video, "video.webm"));
+    assert!(m.thumbnail.is_some() && m.tracks.is_some());
+    let made = ff.probe(&dir.join("video.webm")).unwrap();
+    assert_eq!(made.video.unwrap().codec, "vp9");
+    assert_eq!(made.audio.unwrap().codec, "opus");
+    assert!((1_800..2_300).contains(&made.duration_ms.unwrap()));
+}

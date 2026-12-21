@@ -10,7 +10,10 @@ build it, see [development.md](development.md#building-from-source)).
   Offrecord onto the Applications folder next to it. Releases are signed and
   notarized by Apple, so macOS opens them without a warning. If you open
   Offrecord straight from the disk image, it offers to move itself to
-  Applications, where it can update itself. Then `brew install ffmpeg`.
+  Applications, where it can update itself. Then `brew install ffmpeg`
+  ([Homebrew](https://brew.sh) has it ready-made for Apple silicon with
+  macOS 15 or later; on Intel Macs and older macOS it builds ffmpeg from
+  source, which takes long and may fail).
 - **Windows** (10 or 11, x64): run `Offrecord_<version>_x64-setup.exe`. It
   installs into your user's folder, without administrator rights, and adds
   Offrecord to the Start menu. If Windows says it protected your PC (the

@@ -9,8 +9,9 @@
 
 <p align="center">
   Offrecord records Google Meet, Zoom and Microsoft Teams calls and turns them into transcripts and notes.
-  Everything it makes is a file in a folder you choose.
+  Recordings, transcripts and notes are files in a folder you choose.
   Free and open source: no account, no subscription, no bot joining your call.
+  For transcripts and notes you bring your own AI key and pay only for what you use.
 </p>
 
 <p align="center">
@@ -172,18 +173,20 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 
 #### macOS
 
-1. **[Download Offrecord for macOS](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_universal.dmg)** (macOS 13 or later, any Mac), open the file and drag Offrecord to Applications. It is signed and notarized by Apple.
+1. **[Download Offrecord for macOS](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_universal.dmg)** (macOS 13 or later), open the file and drag Offrecord to Applications. It is signed and notarized by Apple.
 2. Install ffmpeg: open the **Terminal** app, paste this line and press Return.
 
    ```bash
    brew install ffmpeg
    ```
 
-   If it answers `command not found: brew`, install [Homebrew](https://brew.sh) first (one line to paste, on its front page), then try again.
+   If it answers `command not found: brew`, install [Homebrew](https://brew.sh) first (one line to paste, on its front page). Then close Terminal, open it again and paste the line above once more.
+
+   This works right away on Macs with Apple silicon (M1 or newer) and macOS 15 or later. For Intel Macs and macOS 13 or 14, Homebrew has no ready-made ffmpeg and builds it on your Mac, which takes long and may fail. A version of Offrecord with ffmpeg inside is [planned](docs/ROADMAP.md).
 
 #### Windows
 
-1. **[Download Offrecord for Windows](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_x64-setup.exe)** (Windows 10 or 11) and run it. The installer isn't code-signed yet, so Windows may say that it protected your PC: choose **More info → Run anyway**.
+1. **[Download Offrecord for Windows](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_x64-setup.exe)** (Windows 10 or 11, 64-bit Intel or AMD) and run it. The installer isn't code-signed yet, so Windows may say that it protected your PC: choose **More info → Run anyway**.
 2. Install ffmpeg: open **Terminal** or **PowerShell**, paste this line and press Enter.
 
    ```powershell
@@ -204,6 +207,8 @@ For 64-bit Intel and AMD computers with Ubuntu 22.04 or later, or another distri
 
 ### 2. Open it and follow the setup
 
+If you opened Offrecord before installing ffmpeg, quit it and open it again.
+
 Offrecord asks where to keep your recordings and for an AI key, and on a Mac for the permissions that recording needs.
 
 **Which key?** If you have none, take [xAI](https://console.x.ai/team/default/api-keys) or [OpenRouter](https://openrouter.ai/settings/keys): either one makes both transcripts and notes and tells voices apart. Sign up there, add a few dollars, create a key and paste it into Offrecord. You can also skip this: calls are still recorded, and you can have them written down later.
@@ -212,7 +217,7 @@ Offrecord asks where to keep your recordings and for an AI key, and on a Mac for
 
 For calls in Chrome. If you only use the Zoom or Teams app on a Mac, skip this step.
 
-The extension is already inside the app. **Settings → Chrome extension** in Offrecord shows what to click: turn on **Developer mode** on Chrome's extensions page, drag the extension folder there and pin its icon. (It isn't in the Chrome Web Store yet, which is why this takes a few clicks.)
+The extension is already inside the app. **Settings → Chrome extension** in Offrecord shows what to click: turn on **Developer mode** on Chrome's extensions page, drag the extension folder there, pin its icon, and allow the microphone on the page that opens, or your own voice won't be recorded. (It isn't in the Chrome Web Store yet, which is why this takes a few clicks.)
 
 ### 4. Record your first call
 
@@ -225,14 +230,14 @@ When the call ends, it appears in the library, and the transcript and notes foll
 
 ## What it costs
 
-**Offrecord is free.** You pay only the AI service, directly, for what you use: an hour of a call costs about **$0.10 to $0.30** to transcribe, and notes usually add a few cents. (Prices of December 2026.) Without a key, recording costs nothing at all.
+**Offrecord is free.** You pay only the AI service, directly, for what you use: an hour of a call costs about **$0.10 to $0.30** to transcribe, and notes with the speakers' names add roughly 5 to 25 cents. (Prices of December 2026.) Without a key, recording costs nothing at all.
 
 The app keeps count for you and can pause at a monthly limit you set:
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/usage-dark.webp">
-    <img src="docs/assets/screens/usage-light.webp" width="100%" alt="Usage and costs: $1.77 spent on 16 meetings in 30 days, a monthly budget of $5, and spending per day.">
+    <img src="docs/assets/screens/usage-light.webp" width="100%" alt="Usage and costs: $2.35 spent on 16 meetings in 30 days, a monthly budget of $5, and spending per day.">
   </picture>
 </p>
 
@@ -249,7 +254,7 @@ Offrecord/2026/2026-12-08 14.30 Weekly product sync/
 
 Your AI keys are kept in your system's keychain. Offrecord has no servers, no accounts and no telemetry: I don't see who uses it, let alone your calls.
 
-**What leaves it:** to write a call down, Offrecord sends its sound to the AI service you chose, then the transcript for the notes and, for video calls, a few still frames to read the speakers' names. Each service's own privacy policy applies to that. You can turn each of these off, or have the notes written by a model on your own computer. An AI assistant you connect sends what it reads to its own service. The app also asks GitHub whether a new version is out, which you can turn off too.
+**What leaves it:** to write a call down, Offrecord sends its sound to an AI service, then the transcript for the notes and, for video calls, up to 60 still frames of the video to read the speakers' names. The frames show what the video shows: faces, and a shared screen if there was one. All of it goes only to services you added a key for (OpenRouter passes it on to the maker of the model); if one fails, Offrecord tries the next. Each service's own privacy policy applies. You can choose the services yourself, and turn off each of these steps and the switch to another service. An AI assistant you connect sends what it reads to its own service. The app also asks GitHub whether a new version is out, which you can turn off too.
 
 → [Everything about privacy](docs/PRIVACY.md)
 
@@ -270,7 +275,9 @@ There isn't one. It's a personal project under the MIT license: use it, read it,
 <summary><b>Can I use it without sending anything to an AI service?</b></summary>
 <br>
 
-Yes. Don't add a key, or turn off automatic transcription in Settings, and Offrecord simply records and keeps your calls. Transcripts need an AI service for now; making them on your own computer is [planned](docs/ROADMAP.md). Notes can already be written locally, with Ollama or LM Studio; if you have keys for other services too, turn off **Use another provider if this one fails** in Settings → AI notes, so that nothing goes there.
+Yes, if you only want the recordings. Don't add a key, or turn off automatic transcription in Settings, and Offrecord simply records and keeps your calls.
+
+A transcript always needs an AI service for now, which gets the sound of the call; making transcripts on your own computer is [planned](docs/ROADMAP.md). The notes can already be written on your computer, with Ollama or LM Studio. Then also turn off **Use another provider if this one fails** in Settings → AI notes, or the transcript and the frames of the video may still go to a service you have a key for.
 
 </details>
 

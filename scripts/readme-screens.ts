@@ -3,7 +3,6 @@
  * docs/assets/screens/.
  *
  *   bun run --cwd apps/desktop dev      # in another terminal
- *   bun run build:extension
  *   bun scripts/readme-screens.ts [name…]
  *
  * The app runs in headless Chrome on the made-up data of
@@ -12,8 +11,8 @@
  * only what the system draws around a window: rounded corners, a border and
  * the window buttons.
  */
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
@@ -24,7 +23,7 @@ const OUT = join(ROOT, "docs/assets/screens");
 const POPUP = join(ROOT, "apps/extension/.output/chrome-mv3");
 const APP = "http://localhost:1420";
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-/** The pictures always show the same day, whenever they are taken. */
+/** The pictures always show the same moment, whenever they are taken. */
 const NOW = "2026-12-16T11:12:00Z";
 
 type Look = "window" | "card" | "popup";
@@ -95,20 +94,22 @@ const POPUP_CHROME = `
   navigator.permissions.query = async () => ({ state: "granted" });
 `;
 
-/** Moves the page's clock to NOW; it goes on from there. */
+/** Stops the page's clock at NOW. */
 const CLOCK = `{
   const RealDate = Date;
-  const shift = RealDate.parse("${NOW}") - RealDate.now();
+  const now = RealDate.parse("${NOW}");
   globalThis.Date = class extends RealDate {
     constructor(...args) {
       if (args.length) super(...args);
-      else super(RealDate.now() + shift);
+      else super(now);
     }
     static now() {
-      return RealDate.now() + shift;
+      return now;
     }
   };
 }`;
+
+const STILL = "*, *::before, *::after { animation: none !important; transition: none !important; }";
 
 const FRAME: Record<Look, string> = {
   window: `
@@ -220,7 +221,7 @@ async function take(page: Page, popup: string, shot: Shot, theme: "light" | "dar
     );
   }
   await page.run(
-    `document.head.append(Object.assign(document.createElement("style"), { textContent: ${JSON.stringify(FRAME[shot.look])} }))`,
+    `document.head.append(Object.assign(document.createElement("style"), { textContent: ${JSON.stringify(STILL + FRAME[shot.look])} }))`,
   );
   await page.run("document.fonts.ready.then(() => true)");
   await sleep(700);
@@ -271,6 +272,12 @@ if (!wanted.length) throw new Error(`No such picture. There are: ${shots.map((s)
 await fetch(APP).catch(() => {
   throw new Error(`The app's UI isn't running on ${APP}: bun run --cwd apps/desktop dev`);
 });
+
+if (!existsSync(CHROME)) throw new Error(`No Chrome at ${CHROME}: set CHROME to its path.`);
+// The popup's picture must not come from an old build.
+if (wanted.some((s) => s.look === "popup")) {
+  execFileSync("bun", ["run", "build:extension"], { cwd: ROOT, stdio: "ignore" });
+}
 
 const profile = mkdtempSync(join(tmpdir(), "offrecord-screens-"));
 const chrome = spawn(

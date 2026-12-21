@@ -343,9 +343,11 @@ The launch stays on Thursday. The new onboarding follows right after it, and the
 const stt = { provider: "xai", model: "grok-voice-transcribe-2.0" };
 const llm = { provider: "anthropic", model: "claude-sonnet-5-5" };
 
-/** xAI's price for an hour of audio, and what notes by Claude come to. */
+/** xAI's price for an hour of audio, and what Claude takes for the notes and for
+ * reading the names from the video of a call like these. */
 const STT_USD_PER_HOUR = 0.1;
-const NOTES_USD = 0.05;
+const NOTES_USD = 0.03;
+const NAMES_USD = 0.06;
 
 const sttCost = (c: MeetingCard) => ((c.duration_ms ?? 0) / H) * STT_USD_PER_HOUR;
 
@@ -391,6 +393,9 @@ function detail(c: MeetingCard): MeetingDetail {
           audio_ms: duration,
           cost_usd: sttCost(c),
         },
+        ...(c.media_kind === "video"
+          ? [{ at: when, kind: "speaker_names" as const, ...llm, cost_usd: NAMES_USD }]
+          : []),
         { at: when, kind: "notes", ...llm, cost_usd: NOTES_USD },
       ],
       tags: c.tags,
@@ -465,7 +470,7 @@ function usage(view: UsageView): UsageView {
     title: c.title,
     last_at: c.started_at,
     transcription_usd: sttCost(c),
-    notes_usd: NOTES_USD,
+    notes_usd: NOTES_USD + (c.media_kind === "video" ? NAMES_USD : 0),
   }));
   const days = new Map<string, number>();
   for (const m of by_meeting) {
@@ -478,7 +483,7 @@ function usage(view: UsageView): UsageView {
   const transcription_usd = sum(by_meeting.map((m) => m.transcription_usd));
   const notes_usd = sum(by_meeting.map((m) => m.notes_usd));
   const audio_ms = sum(cards.map((c) => c.duration_ms ?? 0));
-  const tokens = cards.length * 11_400;
+  const tokens = cards.length * 41_000;
   const requests = cards.length;
   return {
     ...view,

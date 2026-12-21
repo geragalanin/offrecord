@@ -101,7 +101,6 @@ changes, take them again, with the UI running in another terminal:
 
 ```bash
 bun run --cwd apps/desktop dev
-bun run build:extension
 bun scripts/readme-screens.ts          # or some of them: … meeting popup
 ```
 

@@ -29,7 +29,7 @@ version="${version#v}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "$version is not a version."
 
 # What the README names now: all of its download links must agree.
-current="$(grep -oE "$repo/releases/download/v[^/]+/" "$readme" | sort -u | sed -E 's|.*/v([^/]+)/|\1|')"
+current="$( (grep -oE "$repo/releases/download/v[^/]+/" "$readme" || true) | sort -u | sed -E 's|.*/v([^/]+)/|\1|')"
 [[ -n "$current" ]] || fail "README.md has no download links."
 [[ "$current" != *$'\n'* ]] || fail "README.md links to several versions: ${current//$'\n'/, }."
 

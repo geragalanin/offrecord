@@ -83,6 +83,8 @@ merge made from it (**1 merged** unfolds it, **Separate** works in the mock, and
 `?names=running|failed` shows
 naming in progress or failed, `?names=first` the first naming, with the notes
 waiting for it, and `?names=stale` notes older than the names.
+`?work=transcribing|reading_names|writing_notes|keeping_audio` shows the app
+at work on that meeting.
 Design review: onboarding has names waiting for review (**Names to
 review** in the sidebar opens it, with drawn frames, and **Apply** works):
 two names, a merge, a speaker who is two people, and two the video doesn't

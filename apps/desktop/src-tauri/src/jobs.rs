@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
-use crate::state::AppState;
+use crate::state::{AppState, Work};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,6 +103,18 @@ impl Job {
         }
     }
 
+    /// What it does with that meeting.
+    fn work(&self) -> Option<Work> {
+        match self {
+            Self::Finalize(_) => None,
+            Self::Transcribe { .. } => Some(Work::Transcribing),
+            Self::NameSpeakers { run, .. } => Some(Work::ReadingNames {
+                notes_follow: run.notes_follow(),
+            }),
+            Self::Summarize { .. } => Some(Work::WritingNotes),
+        }
+    }
+
     fn dir(&self) -> Option<&Path> {
         match self {
             Self::Finalize(_) => None,
@@ -127,13 +139,9 @@ impl Job {
 
 /// Queues a job unless the meeting already has one.
 pub fn enqueue(state: &AppState, job: Job) -> bool {
-    if let Some(id) = job.meeting() {
-        if !state.busy.lock().expect("busy lock").insert(id.to_string()) {
+    if let (Some(id), Some(work)) = (job.meeting(), job.work()) {
+        if !state.start_work(id, work) {
             return false;
-        }
-        if let Job::NameSpeakers { run, .. } = &job {
-            let mut naming = state.naming_queued.lock().expect("lock");
-            naming.insert(id.to_string(), run.notes_follow());
         }
         state.unfinished.lock().expect("lock").add(&job);
     }
@@ -151,7 +159,6 @@ pub fn enqueue(state: &AppState, job: Job) -> bool {
 
 /// The meeting's job is done, and it can get another.
 fn finished(state: &AppState, id: &str) {
-    state.naming_queued.lock().expect("lock").remove(id);
     state.unfinished.lock().expect("lock").remove(id);
     state.busy.lock().expect("lock").remove(id);
 }
@@ -235,7 +242,6 @@ async fn run(app: &AppHandle, job: Job) {
             let dir = place(&id, dir);
             finished(&state, &id);
             state.reindex(&dir);
-            notify(app, Some(id.clone()));
             let result = result.map(|record| {
                 if let Err(e) = usage::append(&[record]) {
                     tracing::warn!("usage log: {e}");
@@ -248,7 +254,7 @@ async fn run(app: &AppHandle, job: Job) {
                         enqueue(
                             &state,
                             Job::NameSpeakers {
-                                id,
+                                id: id.clone(),
                                 dir,
                                 run: NamingRun::AfterTranscript { notes },
                             },
@@ -257,7 +263,7 @@ async fn run(app: &AppHandle, job: Job) {
                         enqueue(
                             &state,
                             Job::Summarize {
-                                id,
+                                id: id.clone(),
                                 dir,
                                 template: None,
                             },
@@ -266,6 +272,9 @@ async fn run(app: &AppHandle, job: Job) {
                 }
                 Err(e) => tracing::warn!(meeting = %id, "transcription failed: {e}"),
             }
+            // Only now, so that the page sees what comes next: it may wait
+            // behind other meetings for a while.
+            notify(app, Some(id));
         }
         Job::NameSpeakers { id, dir, run } => {
             let dir = place(&id, dir);
@@ -298,19 +307,19 @@ async fn run(app: &AppHandle, job: Job) {
             let dir = place(&id, dir);
             finished(&state, &id);
             state.reindex(&dir);
-            notify(app, Some(id.clone()));
             // First notes follow either way: without names from the video
             // they use the automatic ones.
             if run.notes_follow() {
                 enqueue(
                     &state,
                     Job::Summarize {
-                        id,
+                        id: id.clone(),
                         dir,
                         template: None,
                     },
                 );
             }
+            notify(app, Some(id));
         }
         Job::Summarize { id, dir, template } => {
             let dir = place(&id, dir);
@@ -478,7 +487,7 @@ pub fn prune_review_frames(state: &AppState) {
     let busy = state.busy.lock().expect("lock").clone();
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().to_string();
-        if !waiting.contains(&id) && !busy.contains(&id) {
+        if !waiting.contains(&id) && !busy.contains_key(&id) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -546,7 +555,7 @@ pub fn resume_interrupted(state: &AppState) {
         had_job.insert(id.clone());
         // Something else works on it since the launch ("Keep audio only").
         // Trying now would count as another crash.
-        if state.busy.lock().expect("lock").contains(&id) {
+        if state.busy.lock().expect("lock").contains_key(&id) {
             continue;
         }
         let row = index::get_meeting(&state.index.lock().expect("index lock"), &id);
@@ -605,7 +614,7 @@ pub fn resume_interrupted(state: &AppState) {
             continue;
         };
         // Busy: already queued since the launch.
-        if had_job.contains(&m.id) || state.busy.lock().expect("lock").contains(&m.id) {
+        if had_job.contains(&m.id) || state.busy.lock().expect("lock").contains_key(&m.id) {
             continue;
         }
         let id = m.id.clone();
@@ -684,6 +693,28 @@ pub fn within_budget(config: &Config) -> bool {
 mod tests {
     use super::*;
     use offrecord_core::meeting::Source;
+
+    #[test]
+    fn the_page_learns_whether_notes_follow_the_names() {
+        let names = |run| {
+            let (id, dir) = ("m1".to_string(), PathBuf::from("call"));
+            Job::NameSpeakers { id, dir, run }.work()
+        };
+        let work = names(NamingRun::AfterTranscript { notes: true });
+        assert_eq!(work, Some(Work::ReadingNames { notes_follow: true }));
+        // The user asked for the names only, or turned automatic notes off.
+        for run in [
+            NamingRun::Review { notes: false },
+            NamingRun::AfterTranscript { notes: false },
+        ] {
+            let notes_follow = false;
+            assert_eq!(names(run), Some(Work::ReadingNames { notes_follow }));
+        }
+        assert_eq!(
+            serde_json::to_value(work).unwrap(),
+            serde_json::json!({ "kind": "reading_names", "notes_follow": true })
+        );
+    }
 
     #[test]
     fn a_job_of_the_last_launch_waits_for_its_meeting() {

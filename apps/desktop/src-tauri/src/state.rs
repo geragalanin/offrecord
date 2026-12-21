@@ -8,10 +8,26 @@ use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::index::{self, Connection};
 use offrecord_core::{paths, providers};
+use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::jobs::Job;
 use crate::unfinished::Unfinished;
+
+/// What the app does with a meeting, waiting or running, so that its page
+/// says that and doesn't have to guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Work {
+    Transcribing,
+    /// From the video. `notes_follow`: the notes are written right after.
+    ReadingNames {
+        notes_follow: bool,
+    },
+    WritingNotes,
+    /// The video is replaced by its audio.
+    KeepingAudio,
+}
 
 pub struct AppState {
     pub config: RwLock<Config>,
@@ -20,12 +36,9 @@ pub struct AppState {
     pub jobs: mpsc::UnboundedSender<Job>,
     /// Staging sessions already handed to the job queue.
     pub queued_sessions: Mutex<BTreeSet<String>>,
-    /// Meeting ids with a queued or running job (prevents double work).
-    pub busy: Mutex<BTreeSet<String>>,
-    /// Of those, meetings whose job is reading names from the video (so the
-    /// page doesn't take a queued one for notes being written), and whether
-    /// the notes are written right after it.
-    pub naming_queued: Mutex<BTreeMap<String, bool>>,
+    /// Meeting ids with a queued or running job (prevents double work), and
+    /// what is done with each.
+    pub busy: Mutex<BTreeMap<String, Work>>,
     /// The jobs behind `busy`, for the next launch.
     pub unfinished: Mutex<Unfinished>,
     /// Held for reading by everything that works in the library folder for
@@ -65,8 +78,7 @@ impl AppState {
             index: Mutex::new(index),
             jobs,
             queued_sessions: Mutex::new(BTreeSet::new()),
-            busy: Mutex::new(BTreeSet::new()),
-            naming_queued: Mutex::new(BTreeMap::new()),
+            busy: Mutex::new(BTreeMap::new()),
             unfinished: Mutex::new(Unfinished::open(paths::app_data_dir().join("queue.json"))),
             library_use: Arc::default(),
             extension_dir,
@@ -97,6 +109,17 @@ impl AppState {
                 "ffmpeg was not found. Install Offrecord again.".to_string()
             }
         })
+    }
+
+    /// Marks a meeting as being worked on, unless it already is. Whoever
+    /// calls this takes it out of `busy` again.
+    pub fn start_work(&self, id: &str, work: Work) -> bool {
+        let mut busy = self.busy.lock().expect("busy lock");
+        if busy.contains_key(id) {
+            return false;
+        }
+        busy.insert(id.to_string(), work);
+        true
     }
 
     /// Re-indexes one meeting folder.

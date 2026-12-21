@@ -18,6 +18,7 @@ import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
 import { normalizeTag, sameTag, tagCounts } from "../lib/tags";
 import type { UpdateStatus } from "../lib/updates";
+import { demo, demoAnswer, showPictures } from "./demo";
 
 const now = Date.now();
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -1296,5 +1297,12 @@ export function install() {
         return null;
     }
   };
-  mockIPC(answer, { shouldMockEvents: true });
+  if (demo) showPictures();
+  mockIPC(
+    (cmd, args) =>
+      demo
+        ? demoAnswer(cmd, (args ?? {}) as Record<string, unknown>, answer(cmd, args))
+        : answer(cmd, args),
+    { shouldMockEvents: true },
+  );
 }

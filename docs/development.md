@@ -47,7 +47,8 @@ apps/desktop dev` and open http://localhost:1420: a development-only mock
 **Import** acts out an import of two files; with `?broken` in the address the
 second one fails, and the player shows a file that doesn't play. `?speakers=8`
 gives the sample meeting eight speakers (up to 10), more than fit below the
-player.
+player. `?demo` shows the tidy library of the README's pictures instead
+(`?demo=recording`: with a Zoom call being recorded).
 
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder, and
 `OFFRECORD_SKIP_HELPER_INSTALL=1` to keep the app from registering helpers.
@@ -89,6 +90,23 @@ for the model. "Order:" keeps the order of Auto.
 `?stt=openai` is an app with only an OpenAI key, whose model doesn't tell
 voices apart: today's Microsoft Teams call has "Others", the imported Customer
 call no speakers. `?stt=openai-first` has another key too.
+
+## The README and its pictures
+
+The README is Offrecord's landing page: there is no website. It is written for
+people who don't program, so it says what the app does and how to start, and
+leaves the rest to these docs. Its pictures are the app itself on made-up data
+(`apps/desktop/src/dev/demo.ts`), never a real library. When a screen in them
+changes, take them again, with the UI running in another terminal:
+
+```bash
+bun run --cwd apps/desktop dev
+bun scripts/readme-screens.ts          # or some of them: … meeting popup
+```
+
+It needs Google Chrome (`CHROME` points at another Chromium) and writes
+`docs/assets/screens/`; [docs/assets](assets/README.md) lists the other
+pictures.
 
 ## Dependency updates
 
@@ -425,6 +443,17 @@ pinned by version and hash in the workflow).
    Publish it. A full release becomes the latest one, which
    installed apps pick up within a day; a version with a `-` is published as
    a pre-release, which they never get.
+5. After a full release, point the README at the new version, on a branch as
+   any other change (a pre-release is for testers and stays off the page):
+
+   ```bash
+   bash scripts/readme-release.sh
+   ```
+
+   It takes the latest full release, checks that its files can be
+   downloaded and rewrites the download links and the version. They can't
+   follow releases by themselves: the file names have the version in them. Not
+   before publishing: the links would lead nowhere.
 
 A maintainer can build a platform's files on that platform too, with the
 same environment variables (on a Mac `APPLE_API_KEY_PATH` points at the

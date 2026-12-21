@@ -315,7 +315,7 @@ the signatures, the hardened runtime, both architectures, notarization and
 that ffmpeg is there.
 Linux: the helpers, the extension, the ffmpeg dependency and the package type
 in both packages. Windows: the code signatures, when it signs, and then the installer itself: it is
-run twice, the second time while its ffmpeg is working
+run twice, the second time while the app and its ffmpeg are running
 (`scripts/check-windows-install.ps1`).
 
 A pull request that changes the release (the workflow, these scripts,

@@ -1480,10 +1480,9 @@ bring their own.
   doesn't bring one either: Linux has no H.264 encoder of its own that an LGPL
   build could use, so ours would do less than the distribution's, and people
   who use AppImages have a package manager.
-- **Size.** The macOS download and update grow from 21 to
-  44 MB, the Windows installer from 8 to 16 MB. Updates
-  carry the whole app, so each one is that much larger; most of it is there
-  twice (two programs, on macOS for two architectures). Sharing it through
+- **Size.** The macOS download and update grow from 21 to 44 MB, the
+  Windows installer from 8 to 18 MB. Updates carry the whole app, so each one
+  is that much larger; most of it is there twice (two programs, on macOS for two architectures). Sharing it through
   libraries would save almost half of that, for one more thing to sign, load and
   get wrong.
 - **Security updates are ours now** on macOS and Windows: a fixed ffmpeg

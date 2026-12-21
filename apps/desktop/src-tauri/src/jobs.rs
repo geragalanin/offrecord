@@ -200,17 +200,19 @@ async fn run(app: &AppHandle, job: Job) {
                 Ok(meeting_dir) => {
                     tracing::info!(dir = %meeting_dir.display(), "recording finalized");
                     state.reindex(&meeting_dir);
-                    notify(app, Some(id.clone()));
                     let config = state.config();
                     if config.auto_transcribe && within_budget(&config) {
                         enqueue(
                             &state,
                             Job::Transcribe {
-                                id,
+                                id: id.clone(),
                                 dir: meeting_dir,
                             },
                         );
                     }
+                    // With the next job queued, as below: an open page would
+                    // offer to transcribe it.
+                    notify(app, Some(id));
                 }
                 Err(e) => {
                     tracing::error!(session = %id, "finalize failed: {e}");
@@ -666,27 +668,34 @@ fn names_from_video(config: &Config, dir: &Path) -> bool {
         && within_budget(config)
 }
 
-/// Automatic processing pauses once this month's spend reaches the budget
-/// (when the user set one); manual runs still work.
-pub fn within_budget(config: &Config) -> bool {
-    let Some(budget) = config.monthly_budget_usd.filter(|b| *b > 0.0) else {
-        return true;
-    };
+/// This month's spend and the budget, once it is reached: automatic
+/// processing pauses then (when the user set a budget); manual runs still work.
+fn reached_budget(config: &Config) -> Option<(f64, f64)> {
+    let budget = config.monthly_budget_usd.filter(|b| *b > 0.0)?;
     if !config.pause_when_over_budget {
-        return true;
+        return None;
     }
     let now = offrecord_core::time::now_local();
-    let spent =
-        usage::summarize(&usage::read(), usage::Period::ThisMonth.start(&now), &now).this_month_usd;
-    let ok = spent < budget;
-    if !ok {
-        tracing::info!(
-            spent,
-            budget,
-            "monthly budget reached; automatic processing paused"
-        );
-    }
-    ok
+    let month = usage::Period::ThisMonth.start(&now);
+    let spent = usage::summarize(&usage::read(), month, &now).this_month_usd;
+    (spent >= budget).then_some((spent, budget))
+}
+
+pub fn over_budget(config: &Config) -> bool {
+    reached_budget(config).is_some()
+}
+
+/// Whether the next automatic job may start; the log says when it may not.
+pub fn within_budget(config: &Config) -> bool {
+    let Some((spent, budget)) = reached_budget(config) else {
+        return true;
+    };
+    tracing::info!(
+        spent,
+        budget,
+        "monthly budget reached; automatic processing paused"
+    );
+    false
 }
 
 #[cfg(test)]

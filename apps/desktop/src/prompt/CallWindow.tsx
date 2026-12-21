@@ -441,10 +441,13 @@ export function CallWindow({ ui }: { ui: CallUi }) {
           </div>
           <button
             type="button"
-            onClick={() => {
-              void callsApi.openApp(ui.needs_key ? "keys" : undefined);
-              void callsApi.close();
-            }}
+            onClick={() =>
+              void callsApi.openApp(
+                ui.needs_key
+                  ? { view: "settings", section: "keys" }
+                  : { view: "meeting", id: ui.id },
+              )
+            }
             className="inline-flex h-7 shrink-0 items-center rounded-md border border-border px-2 text-[12px] font-medium hover:bg-subtle"
           >
             {ui.needs_key ? "Add key" : "Open"}

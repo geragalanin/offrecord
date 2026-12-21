@@ -157,7 +157,8 @@ any other tab can be recorded with the icon or the shortcut.
 - The recording shows in Offrecord right away (**Recording**, then
   **Processing…** for a minute or two after a long call), then gets
   transcribed and summarized automatically (you can turn that off in
-  Settings).
+  Settings). You can open it at any time: its page fills in as the recording,
+  the transcript and the notes get ready.
 - For video recordings, Offrecord reads who is talking from a few frames of
   the video (the call app marks the speaker) and names the speakers, using
   your AI notes provider. This happens by itself before the notes are written,
@@ -220,6 +221,9 @@ its window keeps it in the menu bar.
    Recording Controls** there brings up a small panel (time, microphone,
    video, **Stop**) until you close it. If your microphone or video can't be
    recorded, a short message says why.
+4. After the call a short message says that the recording is saved. **Open**
+   there shows its page, where the transcript and the notes appear when they
+   are ready.
 
 During a call the menu bar menu also offers **Record Zoom Call**. Prefer a
 less visible prompt? **Settings → Calls → Shrink the prompt after 20

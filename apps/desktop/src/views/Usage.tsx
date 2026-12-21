@@ -3,6 +3,7 @@ import { Pencil } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { Button, Dialog, Input, Notice, Segmented, Spinner, Switch } from "../components/ui";
 import { type AppInfo, api, errorText, type UsagePeriod, type UsageView } from "../lib/api";
+import { keys } from "../lib/data";
 import { formatCount, formatHours, formatUsd } from "../lib/format";
 import type { Router } from "../lib/route";
 
@@ -159,6 +160,8 @@ function BudgetDialog({
     try {
       await api.setBudget(budget, pause);
       await client.invalidateQueries({ queryKey: ["usage"] });
+      // Whether the budget is spent now.
+      await client.invalidateQueries({ queryKey: keys.app });
       onClose();
     } catch (e) {
       setError(errorText(e));

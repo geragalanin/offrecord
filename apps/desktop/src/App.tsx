@@ -9,7 +9,7 @@ import { useAppInfo, useLibraryEvents, useMeetings } from "./lib/data";
 import { useRouter } from "./lib/route";
 import { useTheme } from "./lib/theme";
 import { importFiles, LibraryView, MEDIA_EXTENSIONS, pickAndImport } from "./views/Library";
-import { MeetingView } from "./views/Meeting";
+import { MeetingPage } from "./views/MeetingPage";
 import { Onboarding } from "./views/Onboarding";
 import { SettingsView } from "./views/Settings";
 import { UsagePage } from "./views/Usage";
@@ -100,13 +100,14 @@ export function App() {
           />
         ) : null}
         {route.view === "meeting" ? (
-          <MeetingView
+          <MeetingPage
             key={route.id}
             id={route.id}
             at={route.at}
             review={route.review}
             router={router}
             info={info}
+            meetings={meetings}
           />
         ) : null}
         {route.view === "usage" ? <UsagePage router={router} info={info} /> : null}

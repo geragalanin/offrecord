@@ -28,8 +28,9 @@ export function useMeetings(source?: string) {
   return useQuery({ queryKey: keys.meetings(source), queryFn: () => api.listMeetings(source) });
 }
 
-export function useMeeting(id: string) {
-  return useQuery({ queryKey: keys.meeting(id), queryFn: () => api.getMeeting(id) });
+/** `enabled`: false while the recording isn't in the library yet. */
+export function useMeeting(id: string, enabled = true) {
+  return useQuery({ queryKey: keys.meeting(id), queryFn: () => api.getMeeting(id), enabled });
 }
 
 /** Older video meetings whose speakers were never named from the video. */
@@ -70,6 +71,18 @@ export function useImportProgress(): ImportProgress | null {
     };
   }, []);
   return progress;
+}
+
+/** The current time, every second while `live`. */
+export function useNow(live: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(t);
+  }, [live]);
+  return now;
 }
 
 /** Refreshes data whenever the backend reports a library change. */

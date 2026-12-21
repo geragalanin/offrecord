@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Route } from "./route";
 
 // Mirrors apps/desktop/src-tauri/src/calls.rs and crates/offrecord-capture.
 
@@ -49,7 +50,8 @@ export type CallUi =
       message: string;
       permission: PermissionKind | null;
     }
-  | { mode: "saved"; app: CallAppView; needs_key: boolean }
+  /** `id`: the recording, and the meeting it becomes. */
+  | { mode: "saved"; app: CallAppView; id: string; needs_key: boolean }
   | {
       mode: "error";
       app: CallAppView | null;
@@ -118,6 +120,8 @@ export const callsApi = {
   restart: () => invoke<void>("calls_restart"),
   /** The first-launch setup was finished or put off (closes its window). */
   setupDone: () => invoke<void>("calls_setup_done"),
-  /** Shows the main window at a Settings section ("keys"...), or the library. */
-  openApp: (section?: string) => invoke<void>("calls_open_app", { section: section ?? null }),
+  /** Shows the main window at a recording or a Settings section. The "Saved"
+   * message closes by itself then. */
+  openApp: (page: Extract<Route, { view: "meeting" | "settings" }>) =>
+    invoke<void>("calls_open_app", { page }),
 };

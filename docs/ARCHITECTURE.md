@@ -562,7 +562,9 @@ tested on real calls yet.
    the user asked (the controls), or for a few seconds to confirm a saved
    recording; none takes focus from the call app, and clicking one gives focus
    back to it. After the call a short **Saved** message offers **Open** (the
-   library) or, without a transcription key, **Add key**.
+   recording's page, see "Library feedback while recording and processing") or,
+   without a transcription key, **Add key**. These two keep the focus: the call
+   app, which is often still open after a call, would come up over the page.
 3. **Capture.** A Core Audio process tap (`CATapDescription`, stereo mixdown of
    all the app's processes, private, unmuted) inside a private tap-only
    aggregate device records what the call app plays: everyone else. A HAL
@@ -719,6 +721,21 @@ A recording shows up in the library at once, not when it is saved
   (`apps/desktop/src-tauri/src/pending.rs`): a **Recording** card with the
   running time, and once stopped a **Processing…** card until the finalized
   meeting replaces it. Failed sessions keep their own notice instead.
+- These cards open too (`views/MeetingPage.tsx`). A meeting keeps the id of its
+  staging session, so one address works from the start of the recording on:
+  the page shows the title, time and state from `pending_recordings`, and
+  becomes the meeting's page once the meeting is in the library. Both share a
+  layout (`MeetingFrame`), so the page fills in without jumping. Sound and
+  video can be played only once they are saved: until then the recording is
+  pieces that players can't seek in. If saving fails, the page says so and
+  offers **Try again**; if nothing was recorded, it says that.
+- The page fills in step by step: the player, the transcript, the speakers'
+  names, the notes. Before the recording is saved it promises a transcript or
+  notes only when the app will make them by itself: switched on, with a
+  provider, and within the budget. After that **Notes** says what they wait for
+  (`lib/notesStatus.ts`). A long call shows no transcript of its first part
+  meanwhile: the parts are joined, so that a speaker keeps one id, when all of
+  them are there.
 - The staging watcher sends `library-changed` whenever the sessions or their
   states change, and the call recorder sends it when it starts and stops.
 - A transcription, naming or notes job marks its stage `running` in
@@ -726,6 +743,10 @@ A recording shows up in the library at once, not when it is saved
   only reports when it ends), so the card shows **Transcribing…**, **Naming
   speakers…** or **Writing notes…** over its picture for the whole job. A crash mid-job leaves the stage `running`; the
   next launch queues it again.
+- A job that is followed by another one queues it before it sends
+  `library-changed`. The other way round, an open page could load the meeting
+  in between and offer **Transcribe** or **Write notes** for work that is
+  already waiting.
 - **Don't transcribe** sets the transcription stage to `skipped` (refused
   while the meeting is queued or running). A skipped meeting shows no status
   on its card, is never transcribed automatically, and **Transcribe** still
@@ -1793,6 +1814,11 @@ the last start, because nothing tells that Offrecord was removed there.
   (`--record`), and a darker red (`--danger`) marks errors and destructive
   actions.
 - Light, dark and system themes.
+- **Back** shows the library as it was left: the search and the scroll position
+  (`lib/place.ts`). The card that was opened comes back to the same height on
+  the screen, so a call that was saved meanwhile doesn't push it away. The
+  router keeps this for every page it can go back to; choosing a list in the
+  sidebar opens it from the top.
 - Inter Variable for Latin, Cyrillic, Greek and Vietnamese, falling back to system
   fonts for CJK, Arabic, Hebrew, Devanagari, Thai and others; tabular numbers for
   timestamps.

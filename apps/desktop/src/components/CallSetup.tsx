@@ -112,7 +112,11 @@ function StepBody({
   if (step.id === "key") {
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" size="sm" onClick={() => void callsApi.openApp("keys")}>
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => void callsApi.openApp({ view: "settings", section: "keys" })}
+        >
           Add a key
         </Button>
         <Button variant="ghost" size="sm" onClick={onSkip}>

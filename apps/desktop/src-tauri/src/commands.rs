@@ -100,6 +100,8 @@ pub struct AppInfo {
     host_installed: bool,
     mcp_path: Option<String>,
     recording: bool,
+    /// Nothing is transcribed or written by itself until next month.
+    over_budget: bool,
     failed_recordings: Vec<String>,
     /// Recordings that are not in the library yet (shown as cards meanwhile).
     pending_recordings: Vec<crate::pending::PendingRecording>,
@@ -241,6 +243,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
             .is_file(),
         mcp_path: mcp.is_file().then(|| mcp.display().to_string()),
         recording: sessions.iter().any(|s| s.state == SessionState::Recording),
+        over_budget: jobs::over_budget(&config),
         failed_recordings: sessions
             .iter()
             .filter(|s| s.state == SessionState::Failed)

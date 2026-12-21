@@ -1,13 +1,11 @@
-<h1 align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
     <img src="docs/assets/logo-light.svg" height="72" alt="Offrecord">
   </picture>
-</h1>
-
-<p align="center">
-  <strong>Record your calls. Keep them on your own computer.</strong>
 </p>
+
+<h3 align="center">Record your calls. Keep them on your own computer.</h3>
 
 <p align="center">
   Offrecord records Google Meet, Zoom and Microsoft Teams calls and turns them into transcripts and notes.
@@ -168,7 +166,7 @@ One key from xAI, OpenRouter or OpenAI is enough for both.
 
 ## Install
 
-It takes about ten minutes, once. You need the app, a free helper program called ffmpeg that handles audio and video, and a key for an AI service.
+You do this once. You need the app, a free helper program called ffmpeg that handles audio and video, and a key for an AI service.
 
 ### 1. Install the app
 

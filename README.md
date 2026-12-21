@@ -15,13 +15,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_universal.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-macos-dark.svg"><img src="docs/assets/download-macos-light.svg" height="46" alt="Download for macOS"></picture></a>
-  <a href="https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-windows-dark.svg"><img src="docs/assets/download-windows-light.svg" height="46" alt="Download for Windows"></picture></a>
+  <a href="https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_universal.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-macos-dark.svg"><img src="docs/assets/download-macos-light.svg" height="46" alt="Download for macOS"></picture></a>
+  <a href="https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-windows-dark.svg"><img src="docs/assets/download-windows-light.svg" height="46" alt="Download for Windows"></picture></a>
   <a href="#linux"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-linux-dark.svg"><img src="docs/assets/download-linux-light.svg" height="46" alt="Download for Linux"></picture></a>
 </p>
 
 <p align="center">
-  <sub>Version 0.1.0-rc.6 · macOS 13+, Windows 10 and 11, Linux · <a href="#install"><b>How to install</b></a> · <a href="https://github.com/geragalanin/offrecord/releases">All versions</a></sub>
+  <sub>Version 0.1.0 · macOS 13+, Windows 10 and 11, Linux · <a href="#install"><b>How to install</b></a> · <a href="https://github.com/geragalanin/offrecord/releases">All versions</a></sub>
 </p>
 
 <p align="center">
@@ -173,7 +173,7 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 
 #### macOS
 
-1. **[Download Offrecord for macOS](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_universal.dmg)** (macOS 13 or later), open the file and drag Offrecord to Applications. It is signed and notarized by Apple.
+1. **[Download Offrecord for macOS](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_universal.dmg)** (macOS 13 or later), open the file and drag Offrecord to Applications. It is signed and notarized by Apple.
 2. Install ffmpeg: open the **Terminal** app, paste this line and press Return.
 
    ```bash
@@ -188,7 +188,7 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 
 #### Windows
 
-1. **[Download Offrecord for Windows](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_x64-setup.exe)** (Windows 10 or 11, 64-bit Intel or AMD) and run it. The installer isn't code-signed yet, so Windows may say that it protected your PC: choose **More info → Run anyway**.
+1. **[Download Offrecord for Windows](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_x64-setup.exe)** (Windows 10 or 11, 64-bit Intel or AMD) and run it. The installer isn't code-signed yet, so Windows may say that it protected your PC: choose **More info → Run anyway**.
 2. Install ffmpeg: open **Terminal** or **PowerShell**, paste this line and press Enter.
 
    ```powershell
@@ -197,13 +197,13 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 
 #### Linux
 
-- **Ubuntu, Debian and relatives:** [download the .deb](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_amd64.deb) and install it. It brings ffmpeg along.
+- **Ubuntu, Debian and relatives:** [download the .deb](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_amd64.deb) and install it. It brings ffmpeg along.
 
   ```bash
-  sudo apt install ./Offrecord_0.1.0-rc.6_amd64.deb
+  sudo apt install ./Offrecord_0.1.0_amd64.deb
   ```
 
-- **Other distributions:** [download the AppImage](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_amd64.AppImage), make it executable (`chmod +x`), and install ffmpeg with your package manager (not as a snap).
+- **Other distributions:** [download the AppImage](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_amd64.AppImage), make it executable (`chmod +x`), and install ffmpeg with your package manager (not as a snap).
 
 For 64-bit Intel and AMD computers with Ubuntu 22.04 or later, or another distribution as recent. → [More about Linux](docs/getting-started.md#1-install-the-app)
 

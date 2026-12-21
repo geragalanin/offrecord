@@ -48,7 +48,10 @@ impl AppState {
             tracing::warn!("could not save the config without a retired model: {e}");
         }
         let ffmpeg = match Ffmpeg::locate() {
-            Ok(f) => Some(f),
+            Ok(f) => {
+                tracing::info!("ffmpeg: {}", f.ffmpeg.display());
+                Some(f)
+            }
             Err(e) => {
                 tracing::error!("ffmpeg unavailable: {e}");
                 None

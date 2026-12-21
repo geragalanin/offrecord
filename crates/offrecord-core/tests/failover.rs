@@ -139,8 +139,9 @@ async fn transcription_and_notes_fall_back_to_the_next_provider() {
     assert_eq!(notes_usage.provider, "openai");
     assert_eq!(notes_usage.input_tokens, Some(1200));
     assert_eq!(notes_usage.cache_read_tokens, Some(300));
-    // 1200 input + 300 cached (billed as input) at $2/M, 400 output at $10/M.
-    assert!((notes_usage.cost_usd.unwrap() - (1500.0 * 2.0 + 400.0 * 10.0) / 1e6).abs() < 1e-12);
+    // 1200 input at $2/M, 300 cached at $0.10/M, 400 output at $10/M.
+    let expected = (1200.0 * 2.0 + 300.0 * 0.10 + 400.0 * 10.0) / 1e6;
+    assert!((notes_usage.cost_usd.unwrap() - expected).abs() < 1e-12);
     let m = Meeting::load(&dir).unwrap();
     assert_eq!(m.stages.summarize.status, StageStatus::Done);
     assert_eq!(

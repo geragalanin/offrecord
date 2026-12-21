@@ -77,13 +77,19 @@ describe("meetingCost", () => {
 
   it("says when a price is unknown instead of $0", () => {
     expect(meetingCost([record("transcription", 0.1), record("notes", null)])).toEqual({
-      spent: "$0.10 spent",
+      spent: "$0.10 + unknown price",
       details: "Transcription $0.10 · Notes: price unknown",
     });
     expect(meetingCost([record("notes", 0.03), record("notes", null)]).details).toBe(
       "Transcription $0 · Notes $0.03 and some at an unknown price",
     );
     expect(meetingCost([record("notes", null)]).spent).toBe("Price unknown");
+    // Free notes of a local model don't make the rest free.
+    expect(meetingCost([record("transcription", null), record("notes", 0)])).toEqual({
+      spent: "Price unknown",
+      details: "Transcription: price unknown · Notes $0",
+    });
+    expect(meetingCost([record("notes", 0)]).spent).toBe("$0 spent");
   });
 });
 

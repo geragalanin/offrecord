@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::pricing::TokenUsage;
+use crate::pricing::{TokenUsage, reported_cost};
 
 use super::{
     JsonRequest, JsonResponse, LlmError, MAX_RETRIES, error_message, is_retryable, parse_json_text,
@@ -137,19 +137,16 @@ impl Client {
         let n = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_u64()).unwrap_or(0);
         let prompt = n("/usage/prompt_tokens");
         let cached = n("/usage/prompt_tokens_details/cached_tokens").min(prompt);
+        let written = n("/usage/prompt_tokens_details/cache_write_tokens").min(prompt - cached);
         // xAI and Gemini leave the thinking, billed as output, out of
         // `completion_tokens`; the total has it. Some servers send no total.
         let answered = n("/usage/total_tokens").saturating_sub(prompt);
-        let number = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_f64());
         *spent = spent.plus(&TokenUsage {
-            input: prompt - cached,
+            input: prompt - cached - written,
             output: n("/usage/completion_tokens").max(answered),
             cache_read: cached,
-            cache_write: 0,
-            // What the request actually cost: OpenRouter says it in dollars,
-            // xAI in ticks, 10^10 to the dollar.
-            reported_cost_usd: number("/usage/cost")
-                .or_else(|| number("/usage/cost_in_usd_ticks").map(|ticks| ticks / 1e10)),
+            cache_write: written,
+            reported_cost_usd: v.get("usage").and_then(reported_cost),
         });
         let choice = v
             .pointer("/choices/0")
@@ -230,18 +227,33 @@ mod tests {
             "completion_tokens_details": {"reasoning_tokens": 512},
         }));
         assert_eq!(openai.output, 651);
+        assert_eq!(openai.input, 1486);
         // No total.
         let local = spent(json!({"prompt_tokens": 10, "completion_tokens": 5}));
         assert_eq!(local.output, 5);
     }
 
     #[test]
-    fn takes_the_cost_the_provider_reports() {
-        let cost = |usage| spent(usage).reported_cost_usd;
-        assert_eq!(cost(json!({"cost": 0.0123})), Some(0.0123));
-        let xai = cost(json!({"cost_in_usd_ticks": 37_756_000u64})).unwrap();
-        assert!((xai - 0.0037756).abs() < 1e-12, "{xai}");
-        assert_eq!(cost(json!({"prompt_tokens": 10})), None);
+    fn cache_reads_and_writes_are_told_apart() {
+        let u = spent(json!({
+            "prompt_tokens": 12_000, "completion_tokens": 5, "total_tokens": 12_005,
+            "prompt_tokens_details": {"cached_tokens": 4_000, "cache_write_tokens": 7_000},
+        }));
+        assert_eq!(
+            (u.input, u.cache_read, u.cache_write),
+            (1_000, 4_000, 7_000)
+        );
+        assert_eq!(u.reported_cost_usd, None);
+    }
+
+    #[test]
+    fn keeps_the_cost_the_provider_reports() {
+        assert_eq!(
+            spent(json!({"cost": 0.0123})).reported_cost_usd,
+            Some(0.0123)
+        );
+        let xai = spent(json!({"prompt_tokens": 1, "cost_in_usd_ticks": 10_000_000_000u64}));
+        assert_eq!(xai.reported_cost_usd, Some(1.0));
     }
 
     #[tokio::test]

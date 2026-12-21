@@ -183,7 +183,7 @@ export function formatUsd(usd: number): string {
 
 /**
  * What processing a meeting cost: `$0.19 spent`, and what it was spent on. A
- * request to a model without a known price is named, not shown as $0.
+ * request to a model without a known price is named in both, not shown as $0.
  */
 export function meetingCost(usage: UsageRecord[]): { spent: string; details: string } {
   const add = (records: UsageRecord[]) =>
@@ -201,10 +201,11 @@ export function meetingCost(usage: UsageRecord[]): { spent: string; details: str
   if (usage.some((u) => u.kind === "speaker_names" && u.cost_usd !== 0)) {
     details.push(part("Names from the video", "speaker_names"));
   }
-  return {
-    spent: usage.some((u) => u.cost_usd != null) ? `${add(usage)} spent` : "Price unknown",
-    details: details.join(" · "),
-  };
+  const unknown = usage.some((u) => u.cost_usd == null);
+  const paid = usage.some((u) => u.cost_usd);
+  let spent = `${add(usage)} spent`;
+  if (unknown) spent = paid ? `${add(usage)} + unknown price` : "Price unknown";
+  return { spent, details: details.join(" · ") };
 }
 
 /** `1.2 h`, `45 min` of audio. */

@@ -15,17 +15,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_universal.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-macos-dark.svg"><img src="docs/assets/download-macos-light.svg" height="46" alt="Download for macOS"></picture></a>
-  <a href="https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-windows-dark.svg"><img src="docs/assets/download-windows-light.svg" height="46" alt="Download for Windows"></picture></a>
+  <a href="https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_universal.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-macos-dark.svg"><img src="docs/assets/download-macos-light.svg" height="46" alt="Download for macOS"></picture></a>
+  <a href="https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-windows-dark.svg"><img src="docs/assets/download-windows-light.svg" height="46" alt="Download for Windows"></picture></a>
   <a href="#linux"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/download-linux-dark.svg"><img src="docs/assets/download-linux-light.svg" height="46" alt="Download for Linux"></picture></a>
 </p>
 
 <p align="center">
-  <sub>Version 0.1.0-rc.6, an early release · macOS 13+, Windows 10 and 11, Linux · <a href="#install"><b>How to install</b></a> · <a href="https://github.com/geragalanin/offrecord/releases">All versions</a></sub>
+  <sub>Version 0.1.0 · macOS 13+, Windows 10 and 11, Linux · <a href="#install"><b>How to install</b></a> · <a href="https://github.com/geragalanin/offrecord/releases">All versions</a></sub>
 </p>
 
 <p align="center">
-  <a href="https://github.com/geragalanin/offrecord/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/geragalanin/offrecord?include_prereleases&label=version&labelColor=27272a&color=52525b"></a>
+  <a href="https://github.com/geragalanin/offrecord/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/geragalanin/offrecord?label=version&labelColor=27272a&color=52525b"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-52525b?labelColor=27272a"></a>
   <img alt="Price: free" src="https://img.shields.io/badge/price-free-52525b?labelColor=27272a">
   <img alt="Telemetry: none" src="https://img.shields.io/badge/telemetry-none-52525b?labelColor=27272a">
@@ -55,7 +55,7 @@ I wanted recordings and notes of my calls, and the services that make them bothe
 
 **My calls would live on somebody else's servers.** I couldn't tell where exactly, and I could lose access to them.
 
-**I'd pay a subscription for something fairly simple:** record a call and have an AI model write it down.
+**I didn't want to pay a subscription for something fairly simple:** recording a call and having AI turn it into a transcript and notes.
 
 So I made Offrecord for myself. It runs on my computer, saves ordinary video, audio and text files to my own folder, and talks to AI services directly with my own keys. There is no Offrecord server in between, so there is nothing to sign up for and nothing to lose access to. If you stop using Offrecord tomorrow, your recordings are still there and still open in any player.
 
@@ -173,7 +173,7 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 
 #### macOS
 
-1. **[Download Offrecord for macOS](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_universal.dmg)** (macOS 13 or later), open the file and drag Offrecord to Applications. It is signed and notarized by Apple.
+1. **[Download Offrecord for macOS](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_universal.dmg)** (macOS 13 or later), open the file and drag Offrecord to Applications. It is signed and notarized by Apple.
 2. Install ffmpeg: open the **Terminal** app, paste this line and press Return.
 
    ```bash
@@ -188,7 +188,7 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 
 #### Windows
 
-1. **[Download Offrecord for Windows](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_x64-setup.exe)** (Windows 10 or 11, 64-bit Intel or AMD) and run it. The installer isn't code-signed yet, so Windows may say that it protected your PC: choose **More info → Run anyway**.
+1. **[Download Offrecord for Windows](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_x64-setup.exe)** (Windows 10 or 11, 64-bit Intel or AMD) and run it. The installer isn't code-signed yet, so Windows may say that it protected your PC: choose **More info → Run anyway**.
 2. Install ffmpeg: open **Terminal** or **PowerShell**, paste this line and press Enter.
 
    ```powershell
@@ -197,13 +197,13 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 
 #### Linux
 
-- **Ubuntu, Debian and relatives:** [download the .deb](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_amd64.deb) and install it. It brings ffmpeg along.
+- **Ubuntu, Debian and relatives:** [download the .deb](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_amd64.deb) and install it. It brings ffmpeg along.
 
   ```bash
-  sudo apt install ./Offrecord_0.1.0-rc.6_amd64.deb
+  sudo apt install ./Offrecord_0.1.0_amd64.deb
   ```
 
-- **Other distributions:** [download the AppImage](https://github.com/geragalanin/offrecord/releases/download/v0.1.0-rc.6/Offrecord_0.1.0-rc.6_amd64.AppImage), make it executable (`chmod +x`), and install ffmpeg with your package manager (not as a snap).
+- **Other distributions:** [download the AppImage](https://github.com/geragalanin/offrecord/releases/download/v0.1.0/Offrecord_0.1.0_amd64.AppImage), make it executable (`chmod +x`), and install ffmpeg with your package manager (not as a snap).
 
 For 64-bit Intel and AMD computers with Ubuntu 22.04 or later, or another distribution as recent. → [More about Linux](docs/getting-started.md#1-install-the-app)
 
@@ -295,7 +295,9 @@ They stay where they are: in your folder, as normal video, audio and text files.
 <summary><b>How do updates work?</b></summary>
 <br>
 
-New versions come out often. Early releases (with "rc" in the version) are installed by hand: download the new one and install it over the old one; your recordings and settings stay. From the first full release on, Offrecord updates itself. To hear about new versions, choose **Watch → Custom → Releases** at the top of this page.
+New versions come out often. Offrecord finds them on GitHub, downloads them in the background and installs them when it isn't busy: never during a call or a recording. With the .deb package it waits for you to choose **Restart to update** and enter your password. **Settings → About** checks right away and lets you turn automatic updates off.
+
+To hear about new versions, choose **Watch → Custom → Releases** at the top of this page.
 
 </details>
 

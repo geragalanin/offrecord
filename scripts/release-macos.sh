@@ -142,6 +142,12 @@ build() {
   rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
   ensure_dmgbuild
   bash scripts/build-ffmpeg.sh "$target"
+  # Here, not after signing: it was compiled a moment ago, and this step has
+  # no secrets it could reach.
+  local tool
+  for tool in ffmpeg ffprobe; do
+    "apps/desktop/src-tauri/binaries/$tool-$target" -version >/dev/null || fail "$tool doesn't run."
+  done
   # Turns on the updater in this build (src-tauri/src/updates.rs).
   export OFFRECORD_UPDATES=1
   bun run --cwd apps/desktop tauri build --ci --target "$target" --no-bundle \
@@ -249,7 +255,6 @@ package() {
   local exe info archs
   for exe in ffmpeg ffprobe; do
     [[ -x "$app/Contents/MacOS/$exe" ]] || fail "the app lacks $exe."
-    "$app/Contents/MacOS/$exe" -version >/dev/null || fail "$exe doesn't run."
   done
   [[ -f "$app/Contents/Resources/licenses/ffmpeg.txt" ]] || fail "the app lacks ffmpeg's license."
   for exe in "$app"/Contents/MacOS/*; do

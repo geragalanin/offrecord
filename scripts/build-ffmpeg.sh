@@ -285,6 +285,9 @@ EOF
     cd "$dir/src/ffmpeg-$ffmpeg_version"
     PATH="$dir/tools:$PATH" run "$log" ./configure "${configure_flags[@]}" "${flags[@]}" --extra-cflags="$cflags" \
       --x86asmexe=nasm --pkg-config=pkg-config
+    # Only a warning for configure: a name in the lists above that this
+    # version doesn't have.
+    ! grep "did not match anything" "$log" >&2 || fail "the lists in this script name something unknown."
     PATH="$dir/tools:$PATH" run "$log" make -j"$jobs" "ffmpeg$ext" "ffprobe$ext"
     grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"$' config.h ||
       fail "this ffmpeg is not under the LGPL 2.1."

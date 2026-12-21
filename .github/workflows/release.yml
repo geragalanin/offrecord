@@ -22,6 +22,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/build-ffmpeg.sh
+      - scripts/check-windows-install.ps1
       - scripts/prepare-sidecars.sh
       - scripts/release-*.sh
       - scripts/sign-windows.ps1
@@ -355,8 +356,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           OFFRECORD_UPDATER_PUBKEY: ${{ needs.prepare.outputs.dry-run-pubkey }}
         run: bash scripts/release-windows.sh package "$TAG"
-      - name: Install it and update it while ffmpeg runs (dry run)
-        if: github.event_name == 'pull_request'
+      - name: Install it, and update it while ffmpeg runs
         shell: pwsh
         run: scripts/check-windows-install.ps1 (Get-Item target/release-assets/*-setup.exe).FullName
 

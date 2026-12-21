@@ -24,13 +24,14 @@ foreach ($file in $expected) {
 # No other ffmpeg, and none of the developer tools' DLLs, on PATH.
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 foreach ($name in 'ffmpeg', 'ffprobe') {
-    & (Join-Path $dir "$name.exe") -hide_banner -version | Select-Object -First 1
+    $version = & (Join-Path $dir "$name.exe") -hide_banner -version
     if ($LASTEXITCODE -ne 0) { throw "$name does not run." }
+    $version[0]
 }
 
 # A minute of work that outlives the app, as a conversion may.
 $busy = Start-Process (Join-Path $dir 'ffmpeg.exe') -PassThru -WindowStyle Hidden -ArgumentList `
-    '-hide_banner -loglevel error -re -f lavfi -i testsrc=duration=60 -f null -'
+    '-hide_banner -loglevel error -re -f lavfi -i testsrc=duration=60 -c:v mjpeg -f null -'
 Start-Sleep -Seconds 1
 if ($busy.HasExited) { throw 'ffmpeg was meant to be running.' }
 Install

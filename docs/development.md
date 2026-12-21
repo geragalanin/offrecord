@@ -274,8 +274,8 @@ through an import. When the app asks ffmpeg for something new (a filter, a
 format, an encoder), add it to the lists in the script. **To update** ffmpeg
 or one of its libraries, change the version and the SHA-256 there, after
 comparing the hash with another source (the project's signature, Homebrew's
-formula), read the release notes for removed options, and run the tests as
-above. Do it soon after a security release: people open files from others with
+formula), read the release notes for removed options, look for new notices in
+files we compile (`licenses/ffmpeg.txt`), and run the tests as above. Do it soon after a security release: people open files from others with
 it.
 
 ## Releases
@@ -312,16 +312,17 @@ then one that puts it all together.
 Compiling runs without secrets; only the signing steps get them. Each
 platform script checks its own result before anything is uploaded. macOS:
 the signatures, the hardened runtime, both architectures, notarization and
-that ffmpeg is there and runs.
+that ffmpeg is there.
 Linux: the helpers, the extension, the ffmpeg dependency and the package type
-in both packages. Windows: the code signatures, when it signs.
+in both packages. Windows: the code signatures, when it signs, and then the installer itself: it is
+run twice, the second time while its ffmpeg is working
+(`scripts/check-windows-install.ps1`).
 
 A pull request that changes the release (the workflow, these scripts,
 `prepare-sidecars.sh`, `build-ffmpeg.sh` or the bundler's configuration) runs
 it as a dry run: Windows and Linux are built and packaged, their updates
 signed with a throwaway key made for the run, and `latest.json` is kept as the
-run's artifact. The Windows installer is also run there, twice, the second
-time while its ffmpeg is working (`scripts/check-windows-install.ps1`). It uses
+run's artifact. It uses
 no secrets, creates no release and leaves macOS out (it needs the Apple
 certificate).
 

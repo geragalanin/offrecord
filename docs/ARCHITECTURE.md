@@ -1448,14 +1448,18 @@ bring their own.
   a file, and it stays as imported; at the same size, x264 looks somewhat
   better than Windows' encoder.
 - **What the license asks for.** The text and the notices are in the app
-  (`licenses/ffmpeg.txt`, and Settings → About names FFmpeg). Every release
+  (`licenses/ffmpeg.txt`, and Settings → About names FFmpeg), with those of
+  the files inside FFmpeg and of the MinGW-w64 runtime that ask for it. Every
+  release
   carries `Offrecord_<version>_ffmpeg-sources.tar`: the unchanged sources of
   FFmpeg, libopus and dav1d with the script that builds them.
 - **Built by us from pinned sources** (`scripts/build-ffmpeg.sh`), by version
   and SHA-256. Ready-made builds are several times larger, change under the
   same address or come from one person's site, and none for macOS was both LGPL
   and universal. The release builds it anew each time, in steps without
-  secrets; CI keeps the result until the script changes.
+  secrets; CI keeps the result until the script changes. Not pinned are the
+  compilers (Xcode's; Ubuntu 24.04's MinGW-w64, whose small runtime goes into
+  the Windows programs): they come from Apple and Ubuntu as those ship them.
 - **Only what the app uses.** ffmpeg is configured from nothing: the import
   formats and the codecs usually found in them, and the few formats the app
   writes. The rest of its decoders, for games, broadcast and long-gone cameras,
@@ -1469,7 +1473,8 @@ bring their own.
   on Linux, because ffmpeg's configure takes many minutes on Windows; one file
   each, without DLLs. An update can meet a running ffmpeg there: it goes on for
   a while after Offrecord quits, and Windows doesn't replace a running program.
-  The installer renames it first (`installer-hooks.nsh`).
+  The installer renames it first (`installer-hooks.nsh`), once Offrecord itself
+  has quit.
 - **Linux keeps the distribution's ffmpeg.** The `.deb` depends on it, so it is
   installed along and gets security updates with the system. The AppImage
   doesn't bring one either: Linux has no H.264 encoder of its own that an LGPL

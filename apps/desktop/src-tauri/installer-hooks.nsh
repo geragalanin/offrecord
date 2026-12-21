@@ -11,6 +11,9 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  ; The installer does this too, but only after this hook. Whoever cancels
+  ; here because Offrecord is running keeps an app with its ffmpeg.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro MOVE_ASIDE "ffmpeg.exe"
   !insertmacro MOVE_ASIDE "ffprobe.exe"
   ClearErrors

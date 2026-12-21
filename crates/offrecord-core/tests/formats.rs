@@ -26,6 +26,8 @@ fn make(ff: &Ffmpeg, file: &Path, args: &[&str]) -> bool {
         .for_test_files()
         .run([&inputs[..], &tone, args, &file].concat());
     if let Err(e) = &made {
+        // The complete one has to be complete.
+        assert!(std::env::var_os("OFFRECORD_TEST_FFMPEG").is_none(), "{e}");
         eprintln!("{} is left out: {e}", file[0]);
     }
     made.is_ok()

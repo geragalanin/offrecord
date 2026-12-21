@@ -35,7 +35,7 @@ case "$phase" in
 esac
 [[ "$(uname)" == "Linux" ]] || fail "Linux releases are built on Linux."
 [[ "$(uname -m)" == "x86_64" ]] || fail "Linux releases are built on x86_64."
-for tool in jq cargo bun dpkg-deb file; do
+for tool in jq cargo bun dpkg dpkg-deb file; do
   command -v "$tool" >/dev/null || fail "$tool is not installed."
 done
 
@@ -59,6 +59,40 @@ check_marker() {
     fail "$(basename "$exe") in the $kind package doesn't know its package type."
 }
 
+# Debian's version for an app version. Debian sorts 0.2.0-rc.1 after 0.2.0, so
+# the final release would look like a downgrade to whoever has the pre-release.
+# A tilde sorts before everything, even the end: 0.2.0~rc.1 comes before 0.2.0.
+deb_version() {
+  case "$1" in
+    *-*) printf '%s~%s' "${1%%-*}" "${1#*-}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Tauri writes the app version into the .deb as it is and has no option for
+# another one, so a pre-release's package is packed again with Debian's
+# version, and signed again. The file keeps the app version in its name (GitHub
+# doesn't keep a tilde there), and so does the signature, which the updater
+# compares with latest.json.
+fix_deb_version() {
+  local deb="$1" dir
+  dir="$(mktemp -d)"
+  dpkg-deb -R "$deb" "$dir/deb"
+  sed -i "s/^Version: .*/Version: $(deb_version "$version")/" "$dir/deb/DEBIAN/control"
+  # gzip, as Tauri packs it: Ubuntu's dpkg-deb would choose zstd, which
+  # Debian 11 can't open.
+  dpkg-deb --root-owner-group -Zgzip -b "$dir/deb" "$deb"
+  rm -rf "$dir" "$deb.sig"
+  (
+    # The bundler takes the key or its path from one variable, the signer from two.
+    if [[ -f "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+      export TAURI_SIGNING_PRIVATE_KEY_PATH="$TAURI_SIGNING_PRIVATE_KEY"
+      unset TAURI_SIGNING_PRIVATE_KEY
+    fi
+    bun run --cwd apps/desktop tauri signer sign --app-version "$version" "$deb"
+  )
+}
+
 package() {
   [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]] || fail "TAURI_SIGNING_PRIVATE_KEY is not set."
   rm -rf "$bundle_dir"
@@ -68,6 +102,10 @@ package() {
   local appimage="$bundle_dir/appimage/Offrecord_${version}_amd64.AppImage"
   local deb="$bundle_dir/deb/Offrecord_${version}_amd64.deb"
   local file
+  if [[ "$version" == *-* ]]; then
+    [[ -f "$deb" ]] || fail "the bundler did not produce $(basename "$deb")."
+    fix_deb_version "$deb"
+  fi
   for file in "$appimage" "$deb"; do
     [[ -f "$file" && -f "$file.sig" ]] ||
       fail "the bundler did not produce $(basename "$file") and its signature."
@@ -92,6 +130,12 @@ package() {
 
   info="$(dpkg-deb -f "$deb" Depends)"
   [[ ", $info," == *", ffmpeg,"* ]] || fail "the .deb does not depend on ffmpeg: $info"
+  info="$(dpkg-deb -f "$deb" Version)"
+  [[ "$info" == "$(deb_version "$version")" ]] || fail "the .deb has the version $info."
+  if [[ "$version" == *-* ]]; then
+    dpkg --compare-versions "$info" lt "${version%%-*}" ||
+      fail "Debian sorts the .deb's version $info after ${version%%-*}."
+  fi
   dpkg-deb -x "$deb" "$tmp/deb"
   check_marker "$tmp/deb/usr/bin/offrecord-desktop" DEB
   for file in offrecord-host offrecord-mcp; do

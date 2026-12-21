@@ -249,7 +249,7 @@ Offrecord/2026/2026-12-08 14.30 Weekly product sync/
 
 Your AI keys are kept in your system's keychain. Offrecord has no servers, no accounts and no telemetry: I don't see who uses it, let alone your calls.
 
-**What leaves it:** to write a call down, Offrecord sends its sound to the AI service you chose, then the transcript for the notes and, for video calls, a few still frames to read the speakers' names. Each service's own privacy policy applies to that. You can turn each of these off, or have the notes written by a model on your own computer. The app also asks GitHub whether a new version is out, which you can turn off too.
+**What leaves it:** to write a call down, Offrecord sends its sound to the AI service you chose, then the transcript for the notes and, for video calls, a few still frames to read the speakers' names. Each service's own privacy policy applies to that. You can turn each of these off, or have the notes written by a model on your own computer. An AI assistant you connect sends what it reads to its own service. The app also asks GitHub whether a new version is out, which you can turn off too.
 
 → [Everything about privacy](docs/PRIVACY.md)
 

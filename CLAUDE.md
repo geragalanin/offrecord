@@ -76,12 +76,13 @@ opens the PR.
 
 A pull request is not ready, and is not reported as ready to merge, until it
 has had an independent review and its review comments are handled. An agent
-that did not write the code always reviews the diff. People review too, and
-so does Codex (`chatgpt-codex-connector[bot]`) when a pull request opens: its
-comments are checked, fixed, answered and resolved like people's, by the
-steps below. If Codex has not answered within 30 minutes, ask it once with
-`@codex review`; if another 30 minutes bring nothing, go on without it and
-say so.
+that did not write the code always reviews the diff, whether or not Codex
+does. People review too, and so does Codex (`chatgpt-codex-connector[bot]`)
+when a pull request opens: its comments are checked, fixed, answered and
+resolved like people's, by the steps below. If Codex has not finished a
+review within 30 minutes (a comment that it is running, failed or reached its
+limits is not a review), ask it once with `@codex review`; if another
+30 minutes bring none, go on without it and say so.
 
 1. After opening a PR, have that agent review the whole diff against `main`.
    Give it the diff and the goal, not your own conclusions. Wait for CI, then

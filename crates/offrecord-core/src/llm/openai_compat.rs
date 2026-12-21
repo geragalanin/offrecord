@@ -137,13 +137,19 @@ impl Client {
         let n = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_u64()).unwrap_or(0);
         let prompt = n("/usage/prompt_tokens");
         let cached = n("/usage/prompt_tokens_details/cached_tokens").min(prompt);
+        // xAI and Gemini leave the thinking, billed as output, out of
+        // `completion_tokens`; the total has it. Some servers send no total.
+        let answered = n("/usage/total_tokens").saturating_sub(prompt);
+        let number = |ptr: &str| v.pointer(ptr).and_then(|x| x.as_f64());
         *spent = spent.plus(&TokenUsage {
             input: prompt - cached,
-            output: n("/usage/completion_tokens"),
+            output: n("/usage/completion_tokens").max(answered),
             cache_read: cached,
             cache_write: 0,
-            // OpenRouter reports what the request actually cost.
-            reported_cost_usd: v.pointer("/usage/cost").and_then(|c| c.as_f64()),
+            // What the request actually cost: OpenRouter says it in dollars,
+            // xAI in ticks, 10^10 to the dollar.
+            reported_cost_usd: number("/usage/cost")
+                .or_else(|| number("/usage/cost_in_usd_ticks").map(|ticks| ticks / 1e10)),
         });
         let choice = v
             .pointer("/choices/0")
@@ -196,6 +202,46 @@ mod tests {
             "model": "grok-4.7",
             "choices": [{"finish_reason": "stop", "message": {"content": content}}]
         }))
+    }
+
+    fn spent(usage: Value) -> TokenUsage {
+        let c = Client::new(reqwest::Client::new(), "xai", "http://x", None, "grok-4.7");
+        let answer = json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+            "usage": usage,
+        });
+        let mut spent = TokenUsage::default();
+        c.parse(&answer.to_string(), &mut spent).unwrap();
+        spent
+    }
+
+    #[test]
+    fn thinking_counts_as_output() {
+        // xAI: 94 tokens of thinking are only in the total and the details.
+        let xai = spent(json!({
+            "prompt_tokens": 32, "completion_tokens": 9, "total_tokens": 135,
+            "prompt_tokens_details": {"cached_tokens": 6},
+            "completion_tokens_details": {"reasoning_tokens": 94},
+        }));
+        assert_eq!((xai.input, xai.cache_read, xai.output), (26, 6, 103));
+        // OpenAI: already in `completion_tokens`.
+        let openai = spent(json!({
+            "prompt_tokens": 1486, "completion_tokens": 651, "total_tokens": 2137,
+            "completion_tokens_details": {"reasoning_tokens": 512},
+        }));
+        assert_eq!(openai.output, 651);
+        // No total.
+        let local = spent(json!({"prompt_tokens": 10, "completion_tokens": 5}));
+        assert_eq!(local.output, 5);
+    }
+
+    #[test]
+    fn takes_the_cost_the_provider_reports() {
+        let cost = |usage| spent(usage).reported_cost_usd;
+        assert_eq!(cost(json!({"cost": 0.0123})), Some(0.0123));
+        let xai = cost(json!({"cost_in_usd_ticks": 37_756_000u64})).unwrap();
+        assert!((xai - 0.0037756).abs() < 1e-12, "{xai}");
+        assert_eq!(cost(json!({"prompt_tokens": 10})), None);
     }
 
     #[tokio::test]

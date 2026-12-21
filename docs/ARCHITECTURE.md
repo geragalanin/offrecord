@@ -1385,9 +1385,12 @@ length, not the overlap between parts (only the speech when it goes line by
 line); parts a failed provider already transcribed are not counted. A model
 that answers under a dated name costs what the one that was asked for does.
 Costs are estimated from a dated price table
-(`offrecord_core::pricing`); OpenRouter reports the real cost (`usage.cost` in
-every answer, for notes and for each transcription part, overlaps included),
-which is used instead. Records are stored in the meeting's `meeting.json` and
+(`offrecord_core::pricing`). Where the provider reports the real cost, that is
+used instead: OpenRouter does in every answer (`usage.cost`, for notes and for
+each transcription part, overlaps included), xAI for notes and names
+(`usage.cost_in_usd_ticks`). Thinking is billed as output, but xAI and Gemini
+leave it out of `completion_tokens`, so the output is what the total has beyond
+the prompt. Records are stored in the meeting's `meeting.json` and
 appended to `<app data>/usage.jsonl`, so the history survives deleting
 meetings. The **Usage and costs** screen aggregates them by period, provider
 and meeting, and says there that sums are estimates and the provider's invoice

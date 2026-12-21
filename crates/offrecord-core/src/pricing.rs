@@ -107,7 +107,7 @@ pub struct TokenUsage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
-    /// Cost the provider reported itself (OpenRouter).
+    /// Cost the provider reported itself (OpenRouter, xAI).
     pub reported_cost_usd: Option<f64>,
 }
 

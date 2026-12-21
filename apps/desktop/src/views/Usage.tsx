@@ -395,8 +395,8 @@ export function UsagePage({ router, info }: { router: Router; info: AppInfo }) {
 
               <p className="text-[12px] text-fg-subtle">
                 Estimates from the audio length and tokens of each request at list prices (checked{" "}
-                {view.prices_as_of}); OpenRouter reports exact costs. Local models are free. Your
-                providers' invoices are the final word.
+                {view.prices_as_of}). OpenRouter reports exact costs, and so does xAI for notes and
+                names. Local models are free. Your providers' invoices are the final word.
                 {s.unpriced_requests
                   ? ` ${s.unpriced_requests} requests used models without a known price and are not counted.`
                   : ""}

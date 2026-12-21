@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppInfo, MeetingDetail, NotesFrom, NotesVersion, Template } from "../lib/api";
 import { keys } from "../lib/data";
@@ -88,7 +88,11 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+/** Several turns of the event loop: what is waited for may take a few, however slow each is. */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 4));
+  });
 
 /** Opens the page as it is `now`, after it was open `before`. */
 async function open(now: MeetingDetail, before?: MeetingDetail, found?: string) {
@@ -111,6 +115,7 @@ async function open(now: MeetingDetail, before?: MeetingDetail, found?: string) 
       />
     </QueryClientProvider>,
   );
+  await waitFor(() => expect(client.isFetching()).toBe(0));
   await settle();
 }
 const kind = () => screen.getByLabelText("Kind of notes").textContent;

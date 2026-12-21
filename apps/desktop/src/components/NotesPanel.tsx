@@ -491,9 +491,7 @@ function CustomNotesDialog({
 }) {
   const client = useQueryClient();
   const base = text ?? "";
-  const [draft, setDraft] = useState<Draft>({ text: "", keep: false, name: "" });
-  /** The template it was saved as, when writing failed after that. */
-  const [saved, setSaved] = useState("");
+  const [draft, setDraft] = useState<Draft>({ text: "", keep: false, name: "", saved: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [wasText, setWasText] = useState<string | null>(null);
@@ -501,7 +499,6 @@ function CustomNotesDialog({
     setWasText(text);
     if (text !== null) {
       setDraft(openDraft(meetingId, text));
-      setSaved("");
       setError(null);
     }
   }
@@ -521,13 +518,13 @@ function CustomNotesDialog({
     try {
       if (keep) {
         const template = await api.saveTemplate({
-          id: saved,
+          id: draft.saved,
           name,
           description: "",
           prompt: instructions,
         });
         // Another try changes it, and doesn't make a second one.
-        setSaved(template);
+        change({ saved: template });
         await client.invalidateQueries({ queryKey: keys.app });
         await onWrite({ template });
       } else await onWrite({ instructions });
@@ -577,6 +574,7 @@ function CustomNotesDialog({
         autoFocus
         rows={6}
         value={draft.text}
+        readOnly={busy}
         onChange={(e) => change({ text: e.target.value })}
         aria-label="What to write"
         placeholder="A short follow-up email to the client: what we agreed on, who does what, and when we talk next."
@@ -585,6 +583,7 @@ function CustomNotesDialog({
         <input
           type="checkbox"
           checked={keep}
+          disabled={busy}
           onChange={(e) => change({ keep: e.target.checked })}
           className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg)]"
         />
@@ -599,6 +598,7 @@ function CustomNotesDialog({
         <Input
           autoFocus
           value={name}
+          readOnly={busy}
           onChange={(e) => change({ name: e.target.value })}
           onKeyDown={(e) => {
             if (isEnter(e)) void submit();
@@ -635,14 +635,13 @@ function SaveInstructionsDialog({
 }) {
   const client = useQueryClient();
   const [name, setName] = useState("");
-  /** The template, when the notes couldn't be moved to it. */
-  const [saved, setSaved] = useState("");
+  /** What was saved already, when the notes couldn't be moved to it. */
+  const [saved, setSaved] = useState<{ words: string; template: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (instructions === null) return;
     setName("");
-    setSaved("");
     setError(null);
   }, [instructions]);
 
@@ -651,11 +650,13 @@ function SaveInstructionsDialog({
     setBusy(true);
     setError(null);
     try {
+      const id = saved?.words === instructions ? saved.template : "";
       const words = { description: "", prompt: instructions };
-      const template = await api.saveTemplate({ id: saved, name, ...words });
+      const template = await api.saveTemplate({ id, name, ...words });
       // Another try goes on with it, and doesn't make a second one.
-      setSaved(template);
+      setSaved({ words: instructions, template });
       await api.notesToTemplate(meetingId, instructions, template);
+      setSaved(null);
       // Both know about the new kind before it is shown.
       await Promise.all(
         [keys.app, keys.meeting(meetingId)].map((queryKey) =>

@@ -20,7 +20,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 40)));
+/** Several turns of the event loop: what is waited for may take a few, however slow each is. */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 4));
+  });
 const focused = () => document.activeElement?.getAttribute("aria-label");
 async function press(el: Element, key: string) {
   (el as HTMLElement).focus();

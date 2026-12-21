@@ -3,6 +3,8 @@ export interface Draft {
   text: string;
   keep: boolean;
   name: string;
+  /** The id of that template, when it was saved and writing failed after that. */
+  saved: string;
 }
 
 /**
@@ -15,7 +17,7 @@ const drafts = new Map<string, Draft>();
 const keyOf = (meeting: string, base: string) => JSON.stringify([meeting, base]);
 
 export const openDraft = (meeting: string, base: string): Draft =>
-  drafts.get(keyOf(meeting, base)) ?? { text: base, keep: false, name: "" };
+  drafts.get(keyOf(meeting, base)) ?? { text: base, keep: false, name: "", saved: "" };
 
 export function keepDraft(meeting: string, base: string, draft: Draft) {
   const isChanged = draft.text !== base || draft.keep || !!draft.name;

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { dropDraft, keepDraft, openDraft } from "./drafts";
 
-const draft = (text: string, name = "") => ({ text, keep: !!name, name });
+const draft = (text: string, name = "") => ({ text, keep: !!name, name, saved: "" });
 
 it("keeps what was typed apart by meeting and by what it started with", () => {
   keepDraft("a", "", draft("A long text", "Email"));

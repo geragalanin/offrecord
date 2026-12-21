@@ -129,7 +129,11 @@ function open(first: MeetingDetail, settings = info, isFetching = false) {
   return (detail: MeetingDetail, info = settings) =>
     rerender(page({ detail, info, isFetching: false }));
 }
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+/** Several turns of the event loop: what is waited for may take a few, however slow each is. */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 4));
+  });
 async function options() {
   fireEvent.keyDown(screen.getByLabelText("Kind of notes"), { key: "Enter" });
   return screen.findAllByRole("option");
@@ -358,6 +362,11 @@ it("makes one template, however many times writing from it is tried", async () =
   type(screen.getByLabelText("Template name"), "Email");
   fireEvent.click(button("Write notes"));
   expect(await screen.findByText("The library folder isn't there.")).toBeTruthy();
+  // Also after a look at something else.
+  await pressEscape();
+  await isClosed();
+  await choose(/^Custom notes…/);
+  expect(words().value).toBe(email);
   fireEvent.click(button("Write notes"));
   await isClosed();
   expect(sent("save_template").map((t) => t.id)).toEqual(["", "mine"]);
@@ -430,6 +439,10 @@ it("shows what custom notes were asked for, to change it or to keep it", async (
   expect(await screen.findByText("The file is open.")).toBeTruthy();
   // Another try goes on with the same template.
   isHeld = false;
+  fireEvent.click(screen.getByText("Cancel"));
+  await isClosed();
+  fireEvent.click(button("Save as a template"));
+  type(await screen.findByLabelText("Template name"), "Follow-up");
   fireEvent.click(button("Save"));
   await isClosed();
   expect(sent("save_template").map((t) => [t.id, t.name, t.prompt])).toEqual([

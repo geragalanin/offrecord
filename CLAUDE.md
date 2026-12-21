@@ -75,9 +75,13 @@ branch goes the same way: that session updates its branch from `main` and
 opens the PR.
 
 A pull request is not ready, and is not reported as ready to merge, until it
-has had an independent review and its review comments are handled. No review
-bot runs here: an agent that did not write the code reviews the diff.
-People review too.
+has had an independent review and its review comments are handled. An agent
+that did not write the code always reviews the diff. People review too, and
+so does Codex (`chatgpt-codex-connector[bot]`) when a pull request opens: its
+comments are checked, fixed, answered and resolved like people's, by the
+steps below. If Codex has not answered within 30 minutes, ask it once with
+`@codex review`; if another 30 minutes bring nothing, go on without it and
+say so.
 
 1. After opening a PR, have that agent review the whole diff against `main`.
    Give it the diff and the goal, not your own conclusions. Wait for CI, then
@@ -101,10 +105,9 @@ People review too.
 6. After the last push, wait for CI and read new comments again. Only then say
    the PR is ready. Say what the reviews found, what is still open and why,
    which fixes nobody reviewed and what was not verified.
-7. After the merge, delete the pull request's branch on GitHub without asking.
-   Check first that its last commit is in `origin/main`, and delete it with
-   `git push --force-with-lease=refs/heads/<branch>:<sha> origin :refs/heads/<branch>`,
-   so that a commit pushed meanwhile keeps the branch.
+7. GitHub deletes the pull request's branch when it merges. That setting
+   (*Automatically delete head branches*) stays on. Further work on the same
+   thing starts a new branch from `origin/main`.
 
 ## Patterns
 

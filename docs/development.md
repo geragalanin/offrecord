@@ -86,6 +86,10 @@ merge made from it (**1 merged** unfolds it, **Separate** works in the mock, and
 `?names=running|failed` shows
 naming in progress or failed, `?names=first` the first naming, with the notes
 waiting for it, and `?names=stale` notes older than the names.
+It also has notes of several kinds: general notes in two versions, key
+takeaways and an email by own instructions. Writing (three seconds), deleting
+and saving a template work; `?notes=failed` makes writing fail, and
+`?notes=stale` shows notes older than the transcript.
 `?work=transcribing|reading_names|writing_notes|keeping_audio` shows the app
 at work on that meeting.
 Design review: onboarding has names waiting for review (**Names to
@@ -591,6 +595,8 @@ cargo run -p offrecord-cli -- info                 # shows which providers will 
 cargo run -p offrecord-cli -- import ~/Downloads/call.mp4
 cargo run -p offrecord-cli -- transcribe --pending
 cargo run -p offrecord-cli -- name-speakers "<meeting folder>"   # or --pending, --review
+cargo run -p offrecord-cli -- summarize "<meeting folder>" --template action-items
+cargo run -p offrecord-cli -- summarize "<meeting folder>" --instructions "A short follow-up email"
 cargo run -p offrecord-cli -- search budget
 ```
 

@@ -63,6 +63,8 @@ export interface Template {
   description: string;
   prompt: string;
   builtin: boolean;
+  /** The user's version of a built-in one, which is back once it is deleted. */
+  customized: boolean;
 }
 
 export interface AppInfo {
@@ -172,6 +174,24 @@ export interface ProviderInfo {
   failed?: FailedAttempt[];
 }
 
+/** What notes are written from, which makes their kind. */
+export type NotesFrom =
+  /** A template's id. */
+  | { template: string }
+  /** The user's own words, for this meeting only. */
+  | { instructions: string };
+
+/** One version of a meeting's notes. */
+export interface NotesVersion extends ProviderInfo {
+  /** What the template was called: it may be deleted since. */
+  template_name?: string;
+  /** What the user asked for, in notes without a template. */
+  instructions?: string;
+  markdown: string;
+  /** `summary.md`: what agents read first and what names the meeting. */
+  main: boolean;
+}
+
 export interface UsageRecord {
   at: string;
   kind: "transcription" | "notes" | "speaker_names";
@@ -263,11 +283,19 @@ export interface Meeting {
   participants?: { name: string; id?: string; is_self?: boolean }[];
   speakers?: Record<string, Speaker>;
   merges?: SpeakerMerge[];
-  stages: { finalize: Stage; transcribe: Stage; speakers: Stage; summarize: Stage };
+  stages: {
+    finalize: Stage;
+    transcribe: Stage;
+    speakers: Stage;
+    summarize: Stage;
+    /** Which notes `summarize` is about; not in meetings from before kinds. */
+    summarize_from?: NotesFrom;
+    /** The user's own instructions, until there are notes from them. */
+    unwritten?: string;
+  };
   recording?: { interrupted?: boolean; mic_captured?: boolean };
   import?: { original_path: string; imported_at: string; mode: string };
   transcription?: ProviderInfo;
-  summary?: ProviderInfo;
   /** Who read the speakers' names from the video. */
   naming?: ProviderInfo;
   /** Names read from the video, waiting for the user's review. */
@@ -350,25 +378,12 @@ export interface Transcript {
   segments: Segment[];
 }
 
-export interface ActionItem {
-  task: string;
-  owner: string;
-  due: string;
-  timestamp: string;
-}
-
-export interface Notes {
-  title: string;
-  overview: string;
-  notes_markdown: string;
-  action_items: ActionItem[];
-}
-
 export type MeetingWork =
   | { kind: "transcribing" }
   /** From the video; `notes_follow`: the notes are written right after. */
   | { kind: "reading_names"; notes_follow: boolean }
-  | { kind: "writing_notes" }
+  /** `from`: `null` for the usual kind, which is decided when it starts. */
+  | { kind: "writing_notes"; from: NotesFrom | null }
   /** The video is replaced by its audio. */
   | { kind: "keeping_audio" };
 
@@ -379,8 +394,12 @@ export interface MeetingDetail {
   size: { total_bytes: number; video_bytes: number };
   media_path: string | null;
   transcript: Transcript | null;
-  notes: Notes | null;
-  summary_markdown: string | null;
+  /** Every version of every kind, the oldest first. */
+  notes: NotesVersion[];
+  /** What notes come from by themselves, as after a new transcript. */
+  usual_notes: NotesFrom;
+  /** What the main notes are written from again. */
+  notes_again: NotesFrom;
   /** What the app does with it, waiting or running. */
   work: MeetingWork | null;
   estimated_cost_usd: number | null;
@@ -465,8 +484,15 @@ export const api = {
   transcribe: (id: string) => invoke<void>("transcribe", { id }),
   /** Stops showing a failed or missing transcript as a problem. */
   skipTranscription: (id: string) => invoke<void>("skip_transcription", { id }),
-  summarize: (id: string, template?: string) =>
-    invoke<void>("summarize", { id, template: template ?? null }),
+  /** Writes notes; earlier ones of the same kind stay as versions. */
+  summarize: (id: string, from: NotesFrom) => invoke<void>("summarize", { id, from }),
+  /** Deletes the version written `at` that time, for good. */
+  deleteNotes: (id: string, at: string) => invoke<void>("delete_notes", { id, at }),
+  /** Makes the notes by these instructions the first ones of a template. */
+  notesToTemplate: (id: string, instructions: string, template: string) =>
+    invoke<void>("notes_to_template", { id, instructions, template }),
+  /** Forgets instructions that gave no notes. */
+  discardInstructions: (id: string) => invoke<void>("discard_instructions", { id }),
   importFiles: (paths: string[], moveFiles: boolean) =>
     invoke<number>("import_files", { paths, moveFiles }),
   search: (query: string, filter: LibraryFilter) =>
@@ -478,8 +504,9 @@ export const api = {
   exportTranscript: (id: string, format: string, path: string) =>
     invoke<void>("export_transcript", { id, format, path }),
   retryFailedRecordings: () => invoke<void>("retry_failed_recordings"),
+  /** Returns its id; an empty one asks for a new template. */
   saveTemplate: (t: { id: string; name: string; description: string; prompt: string }) =>
-    invoke<void>("save_template", t),
+    invoke<string>("save_template", t),
   deleteTemplate: (id: string) => invoke<void>("delete_template", { id }),
   getLaunchAtLogin: () => invoke<boolean>("get_launch_at_login"),
   setLaunchAtLogin: (enabled: boolean) => invoke<void>("set_launch_at_login", { enabled }),

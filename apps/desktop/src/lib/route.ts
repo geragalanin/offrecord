@@ -7,9 +7,10 @@ export type LibraryFilter = "all" | "recorded" | "imported" | { tag: string };
 
 export type Route =
   | { view: "library"; filter: LibraryFilter }
-  /** `review`: open the review of names read from the video (a timestamp, so
+  /** `at`, `found`: what a search found, a moment or a piece of the notes.
+   * `review`: open the review of names read from the video (a timestamp, so
    * asking again while on the page opens it again). */
-  | { view: "meeting"; id: string; at?: number; review?: number }
+  | { view: "meeting"; id: string; at?: number; found?: string; review?: number }
   | { view: "settings"; section: SettingsSection }
   | { view: "usage" };
 

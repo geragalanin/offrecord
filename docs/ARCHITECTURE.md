@@ -108,8 +108,11 @@ Files are the source of truth; `index.db` can always be rebuilt from them.
       raw/names-video.json  the frames' moments and what the model read in each
       transcript.json       canonical transcript (segments, speakers, words)
       transcript.md         human-readable transcript
-      notes.json            the notes as JSON
+      notes.json            the notes as JSON, by whom they were written and
+                            from what
       summary.md            AI notes
+      notes/                other kinds of notes and earlier versions, an .md
+                            and a .json each (see "Notes")
 ```
 
 Rules:
@@ -174,7 +177,13 @@ Rules:
   being on the list is left alone for six hours. A stage that was
   running each time the app ended without quitting, three times in a row, fails
   instead: it may be what makes the app crash, and each try pays for its
-  requests again.
+  requests again. A transcript or notes that wait reset their stage, so when
+  it is done at the next launch, for the same kind of notes, the app ended
+  between the result and the list: they aren't made, and paid for, twice. Nor
+  are notes that are in the folder while `meeting.json` still says they are
+  being written, because the end of the job couldn't be saved. (Names from the
+  video leave their stage alone while they wait: it says whether they were ever
+  read.)
 - Importing copies (or moves) the file as it is, with two exceptions. If
   either fails, the file is imported as it was; only a full disk fails the
   import. Files are imported one after another (`imports.rs` in the app);
@@ -248,11 +257,11 @@ Rules:
     has other things in it.
 - The app rebuilds the index at launch (a damaged one is deleted and starts
   over) and then checks the library folder every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
-  that appeared, changed (`meeting.json`, `transcript.json` or `summary.md`
-  has another modification time, also an older one: a sync tool may bring the
-  transcript after `meeting.json`), were renamed or were deleted outside the app
-  (the CLI, Finder, a synced folder) are re-indexed or dropped, and the UI
-  gets `library-changed`. Polling instead of file system events: it works
+  that appeared, changed (`meeting.json`, `transcript.json`, `summary.md`, the
+  folder `notes/` or a file in it has another modification time, also an older
+  one: a sync tool may bring the transcript after `meeting.json`), were renamed
+  or were deleted outside the app (the CLI, Finder, a synced folder) are
+  re-indexed or dropped, and the UI gets `library-changed`. Polling instead of file system events: it works
   the same on every platform and on network or synced folders, and a stat
   per file every few seconds costs little.
 
@@ -1172,7 +1181,9 @@ queues them all, one at a time).
   person, with their lines. Each change has a checkbox, a name can be corrected
   (it then counts as typed by the user), and a line shows the result
   ("After: 3 speakers (now 4): …"). With notes, **Write the notes again
-  with the new names** (on) queues them with the same template.
+  with the new names** (on) queues the main ones, from the same template or
+  instructions. Other kinds would be a paid request each: their page says that
+  the names are newer and offers to write them again.
 - **What the video doesn't settle** stays, and the row says why: too little
   talk for a frame (with the line itself), not clear in the video (with its
   frames), lines left of several people, or someone in the user's room. The user often knows better, so
@@ -1365,14 +1376,123 @@ refusal and a malformed answer hand over too. OpenRouter can also put an error i
 provider that did the work and the failed attempts are recorded in
 `meeting.json`.
 
-## Notes (summaries)
+## Notes
 
 Templates are Markdown files with front matter; templates in
-`<app data>/templates` replace built-ins with the same id. Two clients cover
-all providers: Anthropic Messages and OpenAI-compatible Chat Completions
-(OpenAI, xAI, Gemini, OpenRouter, Ollama, LM Studio). Notes are saved as
-`notes.json` and `summary.md`; their title replaces the meeting title unless
-the user renamed the meeting; an empty answer is asked for once more.
+`<app data>/templates` replace built-ins with the same id. The id of a new one
+ends in random characters, so none ever comes back: notes know by the id what
+they were written from, and those of a deleted template would become the new
+one's.
+
+Two clients cover all providers: Anthropic Messages and OpenAI-compatible Chat
+Completions (OpenAI, xAI, Gemini, OpenRouter, Ollama, LM Studio). An empty
+answer is asked for once more.
+
+### Kinds and versions
+
+A meeting can have notes of every template, each in several versions, because
+writing them again never replaces what was there (`offrecord_core::note_files`).
+
+- **The main notes are `summary.md`** with `notes.json`: the newest version of
+  the kind the meeting got first. It is where people, agents, search and older
+  versions of Offrecord look, so it stays the summary of the meeting when
+  somebody asks for its action items as well. Everything else is in `notes/`,
+  two files per version, named by when and what:
+  `2026-12-22 15.12.40 Key takeaways.md` and `.json`.
+- **Some give up that place.** Those by the user's own instructions do it for
+  any notes from a template (see below). Those of a template that isn't here,
+  because it was deleted or is on another computer with the same library, can't
+  be written again after a new transcript. So the notes that come by themselves
+  take their place, but not others that somebody asks for.
+- **Only the main notes name the meeting** (unless the user did). With several
+  kinds the title would change with each.
+- **A version tells about itself.** Its JSON says who wrote it, when and from
+  what (`written`), and there is no list of versions elsewhere. One in
+  `meeting.json` would be lost as soon as an older Offrecord saves that file:
+  an agent's server that still runs after an update, or another computer with
+  the same synced library. So notes can also be copied or removed in Finder, the
+  two files of a version together: without its `.md` a version shows as it was
+  written, without the user's changes. A `notes.json` from before versions has
+  no `written`; `meeting.json` (`summary`) tells then. An older Offrecord that
+  writes notes replaces the main ones, as it always did.
+- **Told apart by time.** When a version was written is its id, which stays the
+  same when it moves.
+- **A change that stops half-way loses nothing.** New notes are complete in
+  `notes/` before anything else happens, since they are paid for. Then the old
+  main notes are copied there, and only then the new ones take `summary.md`
+  (`settle`). So after a crash, on a full disk, or while another program holds
+  `summary.md` open on Windows, a version is in both places at worst. It counts
+  once, and the next change goes on from there. A unit test stops every kind of
+  change at every file operation. What the user changed in `summary.md` by hand
+  goes along, in the encoding their editor chose.
+- **What isn't known isn't touched.** A file that can't be read just now (still
+  in the cloud, no permission) doesn't pass for a missing one, and a copy of a
+  version with another text, from another computer, is no copy: both stay as
+  they are.
+- **Deleting is for good**, not into the Trash: the files' names there would
+  mean nothing, and the transcript can give notes again. After the main notes
+  the next take their place: an earlier version of the same kind, or else the
+  newest from a template, if possible one that is here, or else custom notes.
+  While the next ones of the kind are being written, the place waits for them:
+  others would have it for good. After the last ones the stage becomes
+  `skipped`, so nothing writes notes again by itself, except after a new
+  transcript.
+- **Automatic notes** are of the main notes' template, also after the meeting
+  is transcribed again, or else of the one in Settings (`note_files::usual`;
+  the general notes if that template was deleted).
+- **Search** looks in the newest version of each kind. A word that only an
+  earlier version has would lead to notes without it. Opening what it found
+  shows the kind with that line.
+- **Which notes failed** is in `stages.summarize_from`, so the error shows
+  where those notes would be and not over others. A card in the library says
+  **Notes failed** only when there are no main notes, or those failed.
+
+### Own instructions
+
+**Custom notes…** in the list of kinds asks for notes in the user's own words.
+They are for this meeting only, unless **Save as a template** is ticked. The
+words are kept with the notes, so they can be changed and tried again, and
+saved as a template once they turned out well: the notes become the first ones
+of that template (`note_files::move_to_template`).
+
+- All custom notes are one kind, however the words differ: changing them is
+  how people get to what they want, and each try is a version. Two texts to
+  keep side by side are what templates are for.
+- They can be anything, such as an email. So they are the main notes only while
+  there are no others, and then give up the place.
+- The words don't get lost on the way. They are in `meeting.json`
+  (`stages.unwritten`) from when they are sent until there are notes from them.
+  Until then they stand after the versions as **Not written yet**, with **Try
+  again** and **Delete**, also when other notes were written since. What was
+  typed into the dialog and not sent is still there when it was closed by
+  accident, or for a look at the transcript, until **Cancel** or until the app
+  quits.
+- The words are asked for like a template of the user's own, down to the same
+  sentences around them (`notes::instruction`): saved as a template they go on
+  giving the same. Unlike the built-in ones, both may name a language of their
+  own, or ask for one text without the overview and the action items.
+- Nothing in the request names Offrecord. A model that knew who asked put it
+  into an email to a client, as the product the call was about.
+
+### On the page
+
+The list of kinds (`NotesPanel.tsx`, with its logic in `lib/notes.ts`) says
+what there is of each. A kind without notes says so and offers to write it;
+looking at a kind never writes it. The tab opens with the notes that a search
+found, or else with what happened last: notes that are being written, that
+failed (unless they would hide others behind an error), or that were written
+last. From then on it stays with what the user reads or picks, also while they
+look into the transcript and when other notes arrive, such as from another
+computer. One kind is written at a time, and others can be read meanwhile. When
+those fail while the page is open, a line says so and leads to the reason.
+
+Several versions are rare, so nothing about them shows before the second one.
+Then **‹ Version 2 of 2 ›** stands in one line with **Regenerate**, which makes
+them. Below the notes it would move with their length, and comparing two
+versions would mean scrolling each time. **Delete** is rarer still and stands at
+the end of the notes, next to who wrote them and when. When the newest version
+is older than the transcript, or than names read from the video, a line above
+the notes says so.
 
 ## Usage and costs
 

@@ -384,7 +384,6 @@ function detail(c: MeetingCard): MeetingDetail {
       recording: { mic_captured: true },
       transcription: { ...stt, at: when },
       naming: { ...llm, at: when },
-      summary: { ...llm, at: when, template: "general-notes" },
       usage: [
         {
           at: when,
@@ -404,8 +403,9 @@ function detail(c: MeetingCard): MeetingDetail {
     size: { total_bytes: 268_000_000, video_bytes: 231_000_000 },
     media_path: `/Users/you/Offrecord/${c.title}/video.mp4`,
     transcript: { language: "en", ...stt, segments: conversation(duration) },
-    notes: null,
-    summary_markdown: notes,
+    notes: [{ ...llm, at: when, template: "general-notes", markdown: notes, main: true }],
+    usual_notes: { template: "general-notes" },
+    notes_again: { template: "general-notes" },
     work: null,
     estimated_cost_usd: 0.08,
     stt_provider: "xAI (Grok)",

@@ -71,6 +71,7 @@ On first launch Offrecord asks where to keep recordings (default
   tracks/remote.opus   everyone else
   transcript.md        who said what, with timestamps
   summary.md           AI notes and action items
+  notes/               other kinds of notes, and earlier versions
   meeting.json         metadata
 ```
 
@@ -248,7 +249,34 @@ in **Settings → Calls → Video or audio**.
 
 The Webex and Slack desktop apps are detected the same way.
 
-## 7. Sort recordings with tags
+## 7. Get the notes you need
+
+The **Notes** tab of a meeting opens with the notes written last. The list at
+the top has more kinds: general notes, key takeaways, action items, questions
+and answers, and your own templates. It says which of them this meeting has.
+Pick one that isn't written yet and click **Write notes**; a meeting can have
+all of them, and you switch between them in the same list. **Settings → AI
+notes → Default template** is the kind that new meetings get by themselves.
+
+- **Ask in your own words.** Choose **Custom notes…** in the list and say what
+  you need: a follow-up email, the risks you talked about, a summary for
+  someone who wasn't there. It is for this meeting only. To use it for others
+  too, tick **Save as a template** and give it a name, or do it later, above
+  the notes, when they turned out well. **Change** there edits what you asked
+  for and tries again. **Settings → Templates** has all your templates.
+- **Try again without losing anything.** **Regenerate** writes the notes once
+  more and keeps the earlier version. The arrows next to **Version 2 of 2** go
+  back and forth.
+- **Delete what you don't need.** **Delete** at the end of the notes removes
+  the version you are looking at, after asking. It can't be undone, but the
+  transcript stays, and you can write notes again.
+
+Every time, notes are one more request to your AI notes provider. In the
+meeting's folder `summary.md` has the main notes: the newest of the kind that
+the meeting got first, or custom notes as long as there are no others. Other
+kinds and earlier versions are in `notes/`.
+
+## 8. Sort recordings with tags
 
 Give a meeting tags for a client, a project or a kind of call: on its page,
 click **Add tag** under the title, then pick a tag or type a new name and
@@ -261,14 +289,14 @@ renames it (renaming onto another tag merges the two) or deletes it from
 every recording; the recordings stay. Tags are saved in each meeting's
 `meeting.json`, so they move with the library folder.
 
-## 8. Keep it running in the menu bar
+## 9. Keep it running in the menu bar
 
 Closing the window keeps Offrecord in the menu bar (no Dock icon), or in the
 tray on Windows and Linux, ready to process the next recording. A recording
 made while Offrecord isn't running is saved when it starts again. Use its menu to reopen the window, import files,
 see usage and costs, or quit. **Open at login** is on by default.
 
-## 9. Import recordings made elsewhere
+## 10. Import recordings made elsewhere
 
 Press **Import** in the library, or drop audio and video files onto the
 window. Offrecord copies them into the library and leaves the originals where
@@ -281,7 +309,7 @@ it. To set when it was really recorded, click the date under the title on its
 page. Hover over the date to see both: when it was recorded and when it was
 added.
 
-## 10. Watch what you spend
+## 11. Watch what you spend
 
 **Usage and costs** in the sidebar shows what transcription and notes cost per
 service, per meeting and per period. OpenRouter reports what each request cost,
@@ -289,7 +317,7 @@ and so does xAI for notes and names; the rest are estimates from Offrecord's
 price table. Your provider's bill is the final word. Set a monthly budget to
 pause automatic processing once it is reached.
 
-## 11. Save disk space
+## 12. Save disk space
 
 A meeting's page shows how much space it takes, next to its length. Video takes
 most of it. **Keep audio only** (in a meeting's **⋯** menu) keeps the audio,
@@ -299,7 +327,7 @@ for every recording older than a chosen age, once or automatically. An
 imported recording counts from the day you added it, so an old call you
 import today keeps its video as long as one recorded today.
 
-## 12. Use your meetings in AI agents
+## 13. Use your meetings in AI agents
 
 Open **Agents (MCP)** in the sidebar and click **Connect** next to your app.
 Claude Desktop opens and asks to install the Offrecord extension; restart

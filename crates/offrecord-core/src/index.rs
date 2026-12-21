@@ -7,6 +7,7 @@
 //! [`open_for_update`], which never migrates.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -16,6 +17,7 @@ use serde::Serialize;
 
 use crate::fsutil::composed;
 use crate::meeting::{MEETING_FILE, Meeting, StageStatus};
+use crate::note_files::{self, NOTES_DIR};
 use crate::tags;
 use crate::transcript::{TRANSCRIPT_JSON, Transcript, speaker_name};
 
@@ -243,7 +245,11 @@ fn stage_str(s: StageStatus) -> &'static str {
 pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
     let meeting = Meeting::load(dir)?;
     let transcript = Transcript::load(dir).ok();
-    let summary = std::fs::read_to_string(dir.join(SUMMARY_MD)).ok();
+    // The newest notes of every kind: a word in an earlier version only would
+    // lead to notes that no longer have it.
+    let notes = note_files::current(dir, &meeting);
+    let texts: Vec<&str> = notes.iter().map(|v| v.markdown.as_str()).collect();
+    let summary = (!texts.is_empty()).then(|| texts.join("\n"));
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM meetings WHERE id = ?1", params![meeting.id])?;
     tx.execute(
@@ -277,7 +283,7 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
             } else {
                 stage_str(meeting.stages.speakers.status)
             },
-            stage_str(meeting.stages.summarize.status),
+            stage_str(note_files::status(&meeting, &notes)),
             transcript.is_some(),
             summary.is_some(),
             summary,
@@ -376,8 +382,8 @@ pub fn remove_meeting(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Files of a meeting folder that the index reads.
-const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD];
+/// What the index reads in a meeting folder.
+const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD, NOTES_DIR];
 
 /// The library folder at one moment: every meeting folder with the
 /// modification times of the files the index reads. Comparing two snapshots
@@ -385,7 +391,11 @@ const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD];
 /// file's own time, not the newest: a sync tool may bring an older transcript
 /// after `meeting.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LibrarySnapshot(BTreeMap<PathBuf, [Option<SystemTime>; INDEXED_FILES.len()]>);
+pub struct LibrarySnapshot(BTreeMap<PathBuf, [Times; INDEXED_FILES.len()]>);
+
+/// When a file changed last, or a folder and every file in it by name. All of
+/// them, as one from a computer whose clock is ahead would hide the others.
+type Times = BTreeMap<OsString, SystemTime>;
 
 impl LibrarySnapshot {
     pub fn take(library: &Path) -> Self {
@@ -393,15 +403,27 @@ impl LibrarySnapshot {
             scan_library(library)
                 .into_iter()
                 .map(|dir| {
-                    let times = std::array::from_fn(|i| {
-                        let file = std::fs::metadata(dir.join(INDEXED_FILES[i]));
-                        file.and_then(|m| m.modified()).ok()
-                    });
+                    let times = std::array::from_fn(|i| times(&dir.join(INDEXED_FILES[i])));
                     (dir, times)
                 })
                 .collect(),
         )
     }
+}
+
+fn times(path: &Path) -> Times {
+    let mut out = Times::new();
+    let Ok(meta) = std::fs::metadata(path) else {
+        return out;
+    };
+    out.extend(meta.modified().map(|at| (OsString::new(), at)));
+    if meta.is_dir() {
+        // Its own time doesn't change when a file in it is edited in place.
+        let files = std::fs::read_dir(path).into_iter().flatten().flatten();
+        let time = |file: &std::fs::DirEntry| file.metadata()?.modified();
+        out.extend(files.filter_map(|file| Some((file.file_name(), time(&file).ok()?))));
+    }
+    out
 }
 
 /// Meeting folders that appeared or changed, and folders that are gone.
@@ -814,7 +836,9 @@ pub fn lines_around(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::meeting::{Source, Speaker};
+    use crate::config::Config;
+    use crate::meeting::{NotesFrom, ProviderInfo, Source, Speaker};
+    use crate::notes::Notes;
     use crate::time::Timestamp;
     use crate::transcript::{SCHEMA_VERSION as T_SCHEMA, Segment};
 
@@ -999,6 +1023,107 @@ mod tests {
             open_for_update(&path),
             Err(IndexError::Schema { .. })
         ));
+    }
+
+    fn write_notes(dir: &Path, text: &str, from: &str) {
+        let written = note_files::Written {
+            by: ProviderInfo {
+                provider: "x".into(),
+                model: "m".into(),
+                at: Timestamp::now(),
+                template: Some(from.into()),
+                failed: vec![],
+            },
+            template_name: None,
+            instructions: None,
+        };
+        let notes = Notes {
+            notes_markdown: text.into(),
+            ..Notes::default()
+        };
+        let (_, saved) = Meeting::update(dir, |m| {
+            m.stages.summarize.set(StageStatus::Done, None);
+            note_files::add(dir, m, &notes, written, &Config::default())
+        })
+        .unwrap();
+        saved.unwrap();
+    }
+
+    #[test]
+    fn searches_the_newest_notes_of_every_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let dir = make_meeting(&lib, "Call", &["hello"]);
+        write_notes(&dir, "The apples are red.", "test-a");
+        write_notes(&dir, "The pears are green.", "test-b");
+        write_notes(&dir, "The apples are yellow.", "test-a");
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        index_meeting(&mut conn, &dir).unwrap();
+        let found = |word: &str| {
+            let hits = search(&conn, word, 10).unwrap();
+            hits.first().map(|h| h.plain_snippet())
+        };
+        assert!(found("yellow").unwrap().contains("apples are «yellow»"));
+        assert!(found("green").unwrap().contains("pears are «green»"));
+        assert_eq!(found("red"), None, "an earlier version");
+    }
+
+    #[test]
+    fn notes_that_come_or_go_outside_the_app_are_a_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let dir = make_meeting(&lib, "Call", &["hello"]);
+        let without = LibrarySnapshot::take(&lib);
+        let folder = dir.join(NOTES_DIR);
+        std::fs::create_dir(&folder).unwrap();
+        let changed = |before: &LibrarySnapshot| {
+            let now = LibrarySnapshot::take(&lib);
+            (diff_snapshots(before, &now).changed, now)
+        };
+        let (dirs, empty) = changed(&without);
+        assert_eq!(dirs, std::slice::from_ref(&dir));
+        let file = folder.join("Key takeaways.md");
+        std::fs::write(&file, "One").unwrap();
+        // Coarse file clocks could leave the time unchanged.
+        let edited = |seconds: u64| {
+            let at = SystemTime::now() + Duration::from_secs(seconds);
+            let file = std::fs::File::options().write(true).open(&file).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        edited(5);
+        let (dirs, with) = changed(&empty);
+        assert_eq!(dirs, std::slice::from_ref(&dir));
+        assert!(changed(&with).0.is_empty());
+        // In place, as many editors save: the folder doesn't notice.
+        edited(10);
+        let (dirs, with) = changed(&with);
+        assert_eq!(dirs, std::slice::from_ref(&dir));
+        // Replaced by one from another computer, which changed it earlier.
+        edited(7);
+        let (dirs, _) = changed(&with);
+        assert_eq!(dirs, std::slice::from_ref(&dir));
+    }
+
+    #[test]
+    fn notes_that_failed_next_to_the_main_ones_are_no_trouble() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = make_meeting(&tmp.path().join("lib"), "Call", &["hello"]);
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        let mut after_failing = |from: Option<&str>| {
+            Meeting::update(&dir, |m| {
+                let error = Some("HTTP 402".into());
+                m.stages.summarize.set(StageStatus::Failed, error);
+                m.stages.summarize_from = from.map(|id| NotesFrom::Template(id.into()));
+            })
+            .unwrap();
+            let id = index_meeting(&mut conn, &dir).unwrap().id;
+            get_meeting(&conn, &id).unwrap().unwrap().summarize
+        };
+        assert_eq!(after_failing(Some("test-b")), "failed", "there are none");
+        write_notes(&dir, "Text.", "test-a");
+        assert_eq!(after_failing(Some("test-b")), "done");
+        assert_eq!(after_failing(Some("test-a")), "failed");
+        assert_eq!(after_failing(None), "failed", "which is not known");
     }
 
     #[test]

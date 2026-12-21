@@ -64,7 +64,7 @@ export function MeetingFrame({
           <div className="grid gap-8 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:grid-rows-[minmax(0,1fr)]">
             {player}
             <div className="flex min-w-0 flex-col">
-              <div className="mb-4 shrink-0">
+              <div className="mb-3 shrink-0">
                 <PillTabs
                   value={tab}
                   onChange={onTab}
@@ -74,8 +74,13 @@ export function MeetingFrame({
                   ]}
                 />
               </div>
-              <div data-scroll-column className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pb-6">
-                {children}
+              {/* A scroller cuts off what is outside of it, so the 4 px that the
+                  focus ring of a button at the edge takes are inside. */}
+              <div
+                data-scroll-column
+                className="lg:-mx-1 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:px-1 lg:pb-6"
+              >
+                <div className="pt-1">{children}</div>
               </div>
             </div>
           </div>

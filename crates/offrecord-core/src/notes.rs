@@ -1,4 +1,5 @@
-//! AI meeting notes (`summary.md`) from a transcript and a template.
+//! Writes AI meeting notes from a transcript and a template, or the user's own
+//! instructions. Where they are kept: [`crate::note_files`].
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -7,18 +8,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::Config;
-use crate::index::SUMMARY_MD;
 use crate::llm::{JsonRequest, LlmClient, LlmError};
-use crate::meeting::{FailedAttempt, Meeting, ProviderInfo, StageStatus};
+use crate::meeting::{FailedAttempt, Meeting, NotesFrom, ProviderInfo, StageStatus};
+use crate::note_files::{self, Written};
+use crate::pipeline;
 use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, llm_candidates};
-use crate::templates::{self, DEFAULT_TEMPLATE, Template};
+use crate::secrets;
+use crate::templates::{self, Template};
 use crate::time::Timestamp;
 use crate::transcript::{Transcript, format_timestamp, speaker_name};
 use crate::usage::{UsageKind, UsageRecord};
-use crate::{fsutil, secrets};
 
-/// Also stored as JSON next to `summary.md` for apps and agents.
+/// The notes in `summary.md` as JSON, for apps and agents.
 pub const NOTES_JSON: &str = "notes.json";
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +35,8 @@ pub enum NotesError {
     NoTranscript,
     #[error("unknown template `{0}`")]
     UnknownTemplate(String),
+    #[error("say what the notes should contain")]
+    NoInstructions,
     #[error("credential store: {0}")]
     Secrets(String),
     #[error("the model's notes did not have the expected shape: {0}")]
@@ -67,7 +71,7 @@ pub struct ActionItem {
     pub timestamp: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Notes {
     pub title: String,
     pub overview: String,
@@ -85,7 +89,9 @@ impl Notes {
     }
 }
 
-const SYSTEM: &str = "You write meeting notes for Offrecord, a meeting recorder.\n\
+/// Without a word about Offrecord: in an email to a client, a model took it for
+/// the product that the call was about.
+const SYSTEM: &str = "You write notes from the transcript of a meeting.\n\
 You receive a transcript in which every line is `[timestamp] Speaker: text`.\n\
 Rules:\n\
 - Use only information from the transcript. Never invent facts, names, numbers or decisions.\n\
@@ -178,27 +184,85 @@ fn language_name(code: &str) -> String {
     name.to_string()
 }
 
-fn instruction(template: &Template, language: Option<&str>) -> String {
-    let lang = match language {
-        Some(code) => format!("Write everything in {}.", language_name(code)),
-        None => "Write everything in the main language of the meeting.".into(),
+/// What to ask for. A template of the user's own and instructions for one
+/// meeting are asked for in the same words, so that instructions saved as a
+/// template go on giving the same.
+fn instruction(prompt: &Prompt, language: Option<&str>) -> String {
+    let language = match language {
+        Some(code) => language_name(code),
+        None => "the main language of the meeting".into(),
+    };
+    let (language, only) = if prompt.is_builtin {
+        (format!("Write everything in {language}."), "")
+    } else {
+        (
+            format!("Write everything in {language}, unless the instructions above name another."),
+            " The title names the meeting, whatever the instructions ask for. If they ask for one \
+             particular text, such as an email or a post, or say what to leave out, put just that \
+             in `notes_markdown` and leave the overview and the action items empty.",
+        )
     };
     format!(
-        "Template: {}\n\n{}\n\n{lang}\n\nReturn the title, a short overview, the notes in Markdown \
-         (`notes_markdown`, without repeating the title or overview) and every action item.",
-        template.name, template.prompt
+        "{}\n\n{}\n\n{language}\n\nReturn the title, a short overview, the notes in Markdown \
+         (`notes_markdown`, without repeating the title or overview) and every action item.{only}",
+        prompt.heading, prompt.text
     )
 }
 
-/// Renders `summary.md`.
+/// What notes are written from, looked up.
+struct Prompt {
+    heading: String,
+    text: String,
+    is_builtin: bool,
+    /// Of the template.
+    name: Option<String>,
+}
+
+impl Prompt {
+    fn of(from: &NotesFrom) -> Result<Self, NotesError> {
+        match from {
+            NotesFrom::Template(id) => templates::get(id)
+                .map(Self::from)
+                .ok_or_else(|| NotesError::UnknownTemplate(id.clone())),
+            NotesFrom::Instructions(text) if text.trim().is_empty() => {
+                Err(NotesError::NoInstructions)
+            }
+            NotesFrom::Instructions(text) => Ok(Self {
+                heading: "Instructions from the user:".into(),
+                text: text.trim().to_string(),
+                is_builtin: false,
+                name: None,
+            }),
+        }
+    }
+}
+
+impl From<Template> for Prompt {
+    fn from(t: Template) -> Self {
+        Self {
+            heading: format!("Template: {}", t.name),
+            text: t.prompt,
+            is_builtin: t.builtin,
+            name: Some(t.name),
+        }
+    }
+}
+
+/// The notes as people read them. Parts without text are left out: own
+/// instructions may ask for a single text.
 pub fn render_markdown(notes: &Notes) -> String {
-    let mut md = format!("# {}\n\n{}\n", notes.title.trim(), notes.overview.trim());
-    let body = notes.notes_markdown.trim();
-    if !body.is_empty() {
-        let _ = write!(md, "\n{body}\n");
+    let mut parts = Vec::new();
+    let title = notes.title.trim();
+    if !title.is_empty() {
+        parts.push(format!("# {title}\n"));
+    }
+    for text in [&notes.overview, &notes.notes_markdown] {
+        if !text.trim().is_empty() {
+            parts.push(format!("{}\n", text.trim()));
+        }
     }
     if !notes.action_items.is_empty() {
-        md.push_str("\n## Action items\n\n");
+        let mut md = String::from("## Action items\n\n");
         for a in &notes.action_items {
             let _ = write!(md, "- [ ] {}", a.task.trim());
             if !a.owner.trim().is_empty() {
@@ -213,61 +277,76 @@ pub fn render_markdown(notes: &Notes) -> String {
             }
             md.push('\n');
         }
+        parts.push(md);
     }
-    md
+    parts.join("\n")
 }
 
 fn has_key(provider: &str) -> bool {
     secrets::has_api_key(provider)
 }
 
-/// Writes notes for a transcribed meeting with the given (or default)
-/// template. Returns the outcome with every paid request (empty answers
-/// included, whether or not notes came out), for the caller's usage log;
-/// `meeting.json` gets them too.
+/// Writes notes for a transcribed meeting, one more version of their kind
+/// (`from`: `None` as [`note_files::usual`] says). Returns the outcome with
+/// every paid request (empty answers included, whether or not notes came out),
+/// for the caller's usage log; `meeting.json` gets them too.
 pub async fn summarize_meeting(
     dir: &Path,
     cfg: &Config,
-    template_id: Option<&str>,
+    from: Option<NotesFrom>,
 ) -> (Result<Notes, NotesError>, Vec<UsageRecord>) {
     let started = Meeting::update(dir, |m| {
-        m.stages.summarize.set(StageStatus::Running, None);
+        let from = from.unwrap_or_else(|| note_files::usual(dir, m, cfg));
+        let stages = &mut m.stages;
+        stages.set_notes(StageStatus::Running, None, Some(from.clone()));
+        from
     });
-    let meeting = match started {
-        Ok((m, ())) => m,
+    let (meeting, from) = match started {
+        Ok(started) => started,
         Err(e) => return (Err(e.into()), Vec::new()),
     };
     let mut usage = Vec::new();
-    let result = summarize(dir, cfg, template_id, meeting, &mut usage).await;
+    let result = summarize(dir, cfg, &from, meeting, &mut usage).await;
     (result, usage)
 }
 
 async fn summarize(
     dir: &Path,
     cfg: &Config,
-    template_id: Option<&str>,
+    from: &NotesFrom,
     meeting: Meeting,
     usage: &mut Vec<UsageRecord>,
 ) -> Result<Notes, NotesError> {
-    let result = run(dir, cfg, template_id, &meeting, usage).await;
+    let result = run(dir, cfg, from, &meeting, usage).await;
     let dir = Meeting::whereabouts(dir, &meeting.id)?;
-    Meeting::update_or(&dir, meeting, |m| {
-        m.usage.extend(usage.iter().cloned());
-        match &result {
-            Ok((notes, info)) => {
-                if !m.title_is_custom && !notes.title.trim().is_empty() {
-                    m.title = notes.title.trim().to_string();
-                }
-                m.summary = Some(info.clone());
-                m.stages.summarize.set(StageStatus::Done, None);
-            }
-            Err(e) => m
-                .stages
-                .summarize
-                .set(StageStatus::Failed, Some(e.to_string())),
+    let old_title = meeting.title.clone();
+    let (meeting, result) = Meeting::update_or(&dir, meeting, |m| {
+        let result = result.and_then(|(notes, written)| {
+            note_files::add(&dir, m, &notes, written, cfg)?;
+            Ok(notes)
+        });
+        if result.is_err() {
+            note_files::keep_going(&dir, m);
         }
+        // Under the name that the meeting has now: most notes don't give it one.
+        for record in usage.iter_mut() {
+            record.meeting_title = Some(m.title.clone());
+        }
+        m.usage.extend(usage.iter().cloned());
+        let (status, error) = match &result {
+            Ok(_) => (StageStatus::Done, None),
+            Err(e) => (StageStatus::Failed, Some(e.to_string())),
+        };
+        // From what: an older MCP server that saved the meeting meanwhile left it
+        // out.
+        m.stages.set_notes(status, error, Some(from.clone()));
+        result
     })?;
-    result.map(|(notes, _)| notes)
+    // The heading of transcript.md has the title.
+    if meeting.title != old_title {
+        let _ = pipeline::rerender_transcript(&dir);
+    }
+    result
 }
 
 /// The usage record of one notes request (or of two, for an empty answer
@@ -279,7 +358,6 @@ fn notes_usage(
     model: &str,
     asked: &str,
     meeting: &Meeting,
-    title: &str,
     tokens: &TokenUsage,
 ) -> UsageRecord {
     UsageRecord {
@@ -288,7 +366,7 @@ fn notes_usage(
         provider: provider.to_string(),
         model: model.to_string(),
         meeting_id: Some(meeting.id.clone()),
-        meeting_title: Some(title.to_string()),
+        meeting_title: Some(meeting.title.clone()),
         audio_ms: None,
         input_tokens: Some(tokens.input),
         output_tokens: Some(tokens.output),
@@ -303,21 +381,15 @@ fn notes_usage(
 async fn run(
     dir: &Path,
     cfg: &Config,
-    template_id: Option<&str>,
+    from: &NotesFrom,
     meeting: &Meeting,
     usage: &mut Vec<UsageRecord>,
-) -> Result<(Notes, ProviderInfo), NotesError> {
+) -> Result<(Notes, Written), NotesError> {
     let transcript = Transcript::load(dir).map_err(|_| NotesError::NoTranscript)?;
     if transcript.segments.is_empty() {
         return Err(NotesError::NoTranscript);
     }
-    let template_id = template_id.unwrap_or(if cfg.summary.template.is_empty() {
-        DEFAULT_TEMPLATE
-    } else {
-        &cfg.summary.template
-    });
-    let template = templates::get(template_id)
-        .ok_or_else(|| NotesError::UnknownTemplate(template_id.into()))?;
+    let prompt = Prompt::of(from)?;
 
     let candidates = llm_candidates(cfg, &has_key)?;
     let language = cfg.summary.language.as_deref();
@@ -325,7 +397,7 @@ async fn run(
         system: SYSTEM.to_string(),
         document: transcript_for_model(meeting, &transcript),
         images: Vec::new(),
-        instruction: instruction(&template, language),
+        instruction: instruction(&prompt, language),
         schema_name: "meeting_notes",
         schema: schema(),
         max_tokens: 16_000,
@@ -363,7 +435,6 @@ async fn run(
                 &resolved.model,
                 &resolved.model,
                 meeting,
-                &meeting.title,
                 &spent,
             ));
         }
@@ -401,7 +472,11 @@ async fn run(
     let (resolved, (notes, served_by, tokens)) =
         outcome.expect("loop returns on the last candidate");
 
-    let info = ProviderInfo {
+    let (template, instructions) = match from {
+        NotesFrom::Template(id) => (Some(id.clone()), None),
+        NotesFrom::Instructions(_) => (None, Some(prompt.text)),
+    };
+    let by = ProviderInfo {
         provider: resolved.provider.id.to_string(),
         model: if served_by.is_empty() {
             resolved.model.clone()
@@ -409,22 +484,22 @@ async fn run(
             served_by
         },
         at: Timestamp::now(),
-        template: Some(template.id),
+        template,
         failed,
     };
     usage.push(notes_usage(
-        &info.provider,
-        &info.model,
+        &by.provider,
+        &by.model,
         &resolved.model,
         meeting,
-        &notes.title,
         &tokens,
     ));
-    // After counting what they cost: the meeting may be gone.
-    let dir = Meeting::whereabouts(dir, &meeting.id)?;
-    fsutil::write_json_atomic(&dir.join(NOTES_JSON), &notes)?;
-    fsutil::write_atomic(&dir.join(SUMMARY_MD), render_markdown(&notes).as_bytes())?;
-    Ok((notes, info))
+    let written = Written {
+        by,
+        template_name: prompt.name,
+        instructions,
+    };
+    Ok((notes, written))
 }
 
 #[cfg(test)]
@@ -504,9 +579,59 @@ mod tests {
     }
 
     #[test]
+    fn leaves_out_what_there_is_no_text_for() {
+        let email = Notes {
+            title: "Budget review".into(),
+            notes_markdown: "Hi Anna,\n\nThank you.\n".into(),
+            ..Notes::default()
+        };
+        assert_eq!(
+            render_markdown(&email),
+            "# Budget review\n\nHi Anna,\n\nThank you.\n"
+        );
+        let untitled = Notes {
+            title: String::new(),
+            ..email
+        };
+        assert_eq!(render_markdown(&untitled), "Hi Anna,\n\nThank you.\n");
+    }
+
+    fn template(builtin: bool) -> Prompt {
+        Prompt::from(Template {
+            id: "t".into(),
+            name: "Follow-up".into(),
+            description: String::new(),
+            prompt: "Write an email in German.".into(),
+            builtin,
+            customized: false,
+        })
+    }
+
+    #[test]
     fn instruction_names_the_language() {
-        let t = templates::get(DEFAULT_TEMPLATE).unwrap();
+        let t = template(true);
         assert!(instruction(&t, Some("ru")).contains("Write everything in Russian."));
-        assert!(instruction(&t, None).contains("main language of the meeting"));
+        assert!(instruction(&t, None).contains("in the main language of the meeting."));
+        // The user's own words may name one.
+        let own = instruction(&template(false), Some("ru"));
+        assert!(own.contains("in Russian, unless the instructions above name another."));
+    }
+
+    #[test]
+    fn instructions_ask_for_the_same_once_they_are_a_template() {
+        let words = NotesFrom::Instructions(" Write an email in German.\n".into());
+        let once = instruction(&Prompt::of(&words).unwrap(), None);
+        let saved = instruction(&template(false), None);
+        let after_heading = |s: &str| s.split_once("\n\n").unwrap().1.to_string();
+        assert_eq!(after_heading(&once), after_heading(&saved));
+        assert!(once.contains("leave the overview and the action items empty"));
+        for said in [SYSTEM, &once, &saved] {
+            assert!(!said.contains("Offrecord"), "it would turn up in the text");
+        }
+        assert!(!instruction(&template(true), None).contains("leave the overview"));
+        let unknown = Prompt::of(&NotesFrom::Template("no-such-template".into()));
+        assert!(matches!(unknown, Err(NotesError::UnknownTemplate(_))));
+        let nothing = Prompt::of(&NotesFrom::Instructions(" \n".into()));
+        assert!(matches!(nothing, Err(NotesError::NoInstructions)));
     }
 }

@@ -141,6 +141,63 @@ pub struct Stages {
     pub speakers: Stage,
     #[serde(default)]
     pub summarize: Stage,
+    /// What `summarize` is about: a meeting can have notes of several kinds,
+    /// and one of them is written at a time. Tells which one failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summarize_from: Option<NotesFrom>,
+    /// The user's own instructions, from when notes are asked for until they are
+    /// written. They typed them for this meeting, so they stay when that fails,
+    /// also while other notes are written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwritten: Option<String>,
+}
+
+impl Stages {
+    /// Sets the stage of notes that are written `from` this (`None` while
+    /// nobody said from what).
+    pub fn set_notes(
+        &mut self,
+        status: StageStatus,
+        error: Option<String>,
+        from: Option<NotesFrom>,
+    ) {
+        self.summarize.set(status, error);
+        if let Some(NotesFrom::Instructions(words)) = &from {
+            let is_written = status == StageStatus::Done;
+            self.unwritten = (!is_written).then(|| words.trim().to_string());
+        }
+        self.summarize_from = from;
+    }
+
+    /// Whether notes are being written, or wait for it.
+    pub fn are_notes_coming(&self) -> bool {
+        matches!(
+            self.summarize.status,
+            StageStatus::Pending | StageStatus::Running
+        )
+    }
+}
+
+/// What notes are written from, which makes their kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotesFrom {
+    /// A template, by its id.
+    Template(String),
+    /// The user's own words, for this meeting only.
+    Instructions(String),
+}
+
+impl NotesFrom {
+    /// Notes by the user's own instructions are one kind, whatever the words:
+    /// changing them and trying again gives another version.
+    pub fn is_same_kind(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Template(a), Self::Template(b)) => a == b,
+            (Self::Instructions(_), Self::Instructions(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Primary media file of the meeting, relative to the meeting folder.
@@ -468,6 +525,8 @@ pub struct Meeting {
     pub import: Option<ImportInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcription: Option<ProviderInfo>,
+    /// Who wrote the main notes, `summary.md`. The other kinds and earlier
+    /// versions tell it themselves (see [`crate::note_files`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<ProviderInfo>,
     /// Who read the speakers' names from the video.

@@ -36,16 +36,23 @@ fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()
         .to_string_lossy();
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{file_name}.{}.{n}.tmp", std::process::id()));
-    {
+    let write = || {
         let mut f = File::create(&tmp)?;
         #[cfg(unix)]
         if keep_mode && let Ok(meta) = fs::metadata(path) {
             f.set_permissions(meta.permissions())?;
         }
         f.write_all(bytes)?;
+        // Slow on a Mac, and no unit test could tell.
+        #[cfg(not(test))]
         f.sync_all()?;
-    }
-    fs::rename(&tmp, path)
+        drop(f);
+        fs::rename(&tmp, path)
+    };
+    write().inspect_err(|_| {
+        // Nobody would look for it, and it has what the user may delete later.
+        let _ = fs::remove_file(&tmp);
+    })
 }
 
 /// Serializes `value` as pretty JSON and writes it atomically.
@@ -150,6 +157,18 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"two");
         let leftovers: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(leftovers.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder with something in it can't be replaced by a file.
+        let p = dir.path().join("x.json");
+        fs::create_dir_all(p.join("y")).unwrap();
+        assert!(write_atomic(&p, b"one").is_err());
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1);
+        assert!(p.join("y").is_dir());
     }
 
     #[cfg(unix)]

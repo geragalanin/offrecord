@@ -101,7 +101,8 @@ Record video and audio, or audio only. The recording stops by itself when the ca
 ### Writes them down
 
 - **A transcript that says who said what.** Offrecord reads the speakers' names from the call where it can, and you can correct any of them.
-- **AI notes:** a summary, decisions and action items. Click a time in the notes to hear that moment. Choose from four kinds of notes, or write a template of your own.
+- **AI notes:** a summary, decisions and action items. Click a time in the notes to hear that moment.
+- **As many kinds of notes as you need:** key takeaways, questions and answers, a template of your own, or just say what you want this time, such as a follow-up email. Not happy with the result? Try again: earlier versions stay until you delete them.
 - **Export** a transcript as Markdown, plain text or subtitles.
 
 ### Keeps them in order
@@ -214,7 +215,7 @@ When the call ends, it appears in the library, and the transcript and notes foll
 
 ## What it costs
 
-**Offrecord is free.** You pay only the AI service, directly, for what you use: an hour of a call costs about **$0.10 to $0.30** to transcribe, and notes with the speakers' names add roughly 5 to 25 cents. (Prices of December 2026.) Without a key, recording costs nothing at all.
+**Offrecord is free.** You pay only the AI service, directly, for what you use: an hour of a call costs about **$0.10 to $0.30** to transcribe, and notes with the speakers' names add roughly 5 to 25 cents. Another kind of notes, or another try, is a few cents more. (Prices of December 2026.) Without a key, recording costs nothing at all.
 
 The app keeps count for you and can pause at a monthly limit you set:
 

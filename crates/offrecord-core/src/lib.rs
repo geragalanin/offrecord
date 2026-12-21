@@ -18,6 +18,7 @@ pub mod mcp_tools;
 pub mod meeting;
 pub mod naming;
 pub mod native_host;
+pub mod note_files;
 pub mod notes;
 pub mod paths;
 pub mod pipeline;

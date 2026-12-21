@@ -12,6 +12,8 @@ import type {
   MeetingCard,
   MeetingDetail,
   NamesChoice,
+  NotesFrom,
+  NotesVersion,
   OtherAgent,
 } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
@@ -260,6 +262,7 @@ const info: AppInfo = {
       description: "Summary, key points, decisions and next steps for any meeting",
       prompt: "…",
       builtin: true,
+      customized: false,
     },
     {
       id: "key-takeaways",
@@ -267,6 +270,7 @@ const info: AppInfo = {
       description: "The few insights and decisions that matter most",
       prompt: "…",
       builtin: true,
+      customized: false,
     },
     {
       id: "action-items",
@@ -274,6 +278,7 @@ const info: AppInfo = {
       description: "Who does what by when, with context",
       prompt: "…",
       builtin: true,
+      customized: false,
     },
     {
       id: "questions-answers",
@@ -281,6 +286,7 @@ const info: AppInfo = {
       description: "Every question asked and how it was answered",
       prompt: "…",
       builtin: true,
+      customized: false,
     },
   ],
   extension_id: "dliknlimicbmmofejghbldneclgkofel",
@@ -311,6 +317,9 @@ const info: AppInfo = {
     },
   ],
 };
+
+/** What comes back when the user's version of one is deleted. */
+const builtins = structuredClone(info.templates);
 
 const lines: [string, number, string][] = [
   [
@@ -391,6 +400,53 @@ function namingStage(): MeetingDetail["meeting"]["stages"]["speakers"] {
   return { status: "done" };
 }
 
+const llm = { provider: "anthropic", model: "claude-opus-5-5" };
+const EMAIL =
+  "A short follow-up email to the whole team: what we agreed on and who does what by when. Friendly, no more than ten lines.";
+
+/**
+ * Notes of the sample meeting: general ones in two versions, key takeaways and
+ * an email by own instructions. The other templates have none yet.
+ */
+const notes: NotesVersion[] = [
+  {
+    ...llm,
+    model: "claude-haiku-5-5",
+    at: iso(1.8 * H),
+    template: "general-notes",
+    template_name: "General notes",
+    main: false,
+    markdown:
+      "# Product sync\n\nThe team talked about the release, onboarding and pricing.\n\n## Key points\n\n- The release is on Friday [00:09].\n- Onboarding comes after it [01:02].\n\n## Action items\n\n- [ ] Write the release notes — **Speaker 2** [01:11]\n",
+  },
+  {
+    ...llm,
+    at: iso(1.5 * H),
+    template: "key-takeaways",
+    template_name: "Key takeaways",
+    main: false,
+    markdown:
+      "# Weekly product sync\n\nThe release goes out on Friday, and onboarding is next.\n\n## Key takeaways\n\n- The release stays on Friday: QA signed off [00:09].\n- One blocker is left, the analytics events of the new signup flow [00:20].\n- The onboarding redesign starts next sprint and takes about two days [00:55].\n",
+  },
+  {
+    ...llm,
+    at: iso(1.4 * H),
+    instructions: EMAIL,
+    main: false,
+    markdown:
+      "# Weekly product sync\n\nHi all,\n\nthank you for the call today. In short:\n\n- We ship on **Friday**. QA has signed off.\n- Sergey merges the analytics events by Wednesday evening.\n- Anna shares the release notes on Thursday.\n- Onboarding starts right after the release.\n\nTalk to you next week,\n\nGeorgy\n",
+  },
+  {
+    ...llm,
+    at: iso(H),
+    template: "general-notes",
+    template_name: "General notes",
+    main: true,
+    markdown:
+      "# Weekly product sync\n\nThe team confirmed the Friday release and agreed to start the onboarding redesign next sprint.\n\n## Key points\n\n- QA signed off; the release stays on Friday [00:09].\n- Analytics events for the new signup flow are the only blocker [00:20].\n- Onboarding mockups are final; the checklist moves into the sidebar [00:44].\n\n## Decisions\n\n- Ship the release first, start onboarding next sprint [01:02].\n\n## Action items\n\n- [ ] Merge the signup analytics events — **Sergey Ivanov** (due Wednesday) [00:31]\n- [ ] Write and share the release notes — **Anna Petrova** (due Thursday) [01:11]\n",
+  },
+];
+
 const detail: MeetingDetail = {
   meeting: {
     id: "m1",
@@ -448,17 +504,15 @@ const detail: MeetingDetail = {
         cost_usd: 0.112,
       },
     ],
-    transcription: { provider: "xai", model: "grok-voice-transcribe-2.0", at: iso(H) },
+    transcription: {
+      provider: "xai",
+      model: "grok-voice-transcribe-2.0",
+      at: new URLSearchParams(location.search).get("notes") === "stale" ? iso(H / 2) : iso(1.9 * H),
+    },
     naming: {
       provider: "anthropic",
       model: "claude-opus-5-5",
-      at: new URLSearchParams(location.search).get("names") === "stale" ? iso(H / 2) : iso(H),
-    },
-    summary: {
-      provider: "anthropic",
-      model: "claude-opus-5-5",
-      at: iso(H),
-      template: "general-notes",
+      at: new URLSearchParams(location.search).get("names") === "stale" ? iso(H / 2) : iso(1.9 * H),
     },
   },
   dir: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync",
@@ -470,9 +524,9 @@ const detail: MeetingDetail = {
     model: "grok-voice-transcribe-2.0",
     segments,
   },
-  notes: null,
-  summary_markdown:
-    "# Weekly product sync\n\nThe team confirmed the Friday release and agreed to start the onboarding redesign next sprint.\n\n## Key points\n\n- QA signed off; the release stays on Friday [00:09].\n- Analytics events for the new signup flow are the only blocker [00:20].\n- Onboarding mockups are final; the checklist moves into the sidebar [00:44].\n\n## Decisions\n\n- Ship the release first, start onboarding next sprint [01:02].\n\n## Action items\n\n- [ ] Merge the signup analytics events — **Sergey Ivanov** (due Wednesday) [00:31]\n- [ ] Write and share the release notes — **Anna Petrova** (due Thursday) [01:11]\n",
+  notes,
+  usual_notes: { template: "general-notes" },
+  notes_again: { template: "general-notes" },
   work: null,
   estimated_cost_usd: 0.17,
   stt_provider: "OpenRouter",
@@ -484,7 +538,7 @@ const detail: MeetingDetail = {
  * read, and the first notes wait for them.
  */
 function justTranscribed(d: MeetingDetail): MeetingDetail {
-  const { naming: _, summary: __, merges: ___, ...meeting } = d.meeting;
+  const { naming: _, merges: __, ...meeting } = d.meeting;
   return {
     ...d,
     meeting: {
@@ -496,7 +550,7 @@ function justTranscribed(d: MeetingDetail): MeetingDetail {
         summarize: { status: "pending" },
       },
     },
-    summary_markdown: null,
+    notes: [],
     work: { kind: "reading_names", notes_follow: true },
   };
 }
@@ -694,6 +748,78 @@ const reviewed: MeetingDetail = (() => {
   }
   return d;
 })();
+
+/**
+ * Writes notes for the sample meeting as the backend does, in three seconds;
+ * with `?notes=failed` they fail. An answer to anything is the same text.
+ */
+function writeNotes(from: NotesFrom) {
+  const { stages } = detail.meeting;
+  stages.summarize = { status: "running" };
+  stages.summarize_from = from;
+  if ("instructions" in from) stages.unwritten = from.instructions;
+  detail.work = { kind: "writing_notes", from };
+  changed();
+  setTimeout(() => {
+    detail.work = null;
+    if (new URLSearchParams(location.search).get("notes") === "failed") {
+      const error =
+        "anthropic returned HTTP 400: You have reached your specified API usage limits.";
+      stages.summarize = { status: "failed", error, updated_at: new Date().toISOString() };
+    } else {
+      stages.summarize = { status: "done" };
+      if ("instructions" in from) stages.unwritten = undefined;
+      const template = info.templates.find((t) => "template" in from && t.id === from.template);
+      const main = notes.find((v) => v.main);
+      const replaces = !main || main.template === template?.id || !main.template;
+      if (main && replaces) main.main = false;
+      const title = template?.name ?? "Custom notes";
+      const number = notes.filter((v) => v.template === template?.id).length + 1;
+      notes.push({
+        ...llm,
+        ...from,
+        template_name: template?.name,
+        at: new Date().toISOString(),
+        main: replaces,
+        markdown: `# Weekly product sync\n\nWritten just now: ${title}, number ${number}.\n\n## Key points\n\n- The release stays on Friday [00:09].\n`,
+      });
+      setNext();
+    }
+    void invalidateAll();
+  }, 3_000);
+}
+
+/** What notes are written from by themselves, and again: `note_files.rs` in short. */
+function setNext() {
+  const main = notes.find((v) => v.main);
+  const has = (id: string | undefined) => info.templates.some((t) => t.id === id);
+  const template = main?.template;
+  const usual = template && has(template) ? template : info.config.summary.template;
+  detail.usual_notes = { template: usual };
+  const words = main?.instructions;
+  detail.notes_again = words == null ? detail.usual_notes : { instructions: words };
+}
+
+function deleteNotes(at: string) {
+  const i = notes.findIndex((v) => v.at === at);
+  const [gone] = i < 0 ? [] : notes.splice(i, 1);
+  const newest = [...notes].reverse();
+  const next =
+    newest.find((v) => v.template === gone?.template) ??
+    newest.find((v) => info.templates.some((t) => t.id === v.template)) ??
+    newest.find((v) => v.template) ??
+    newest[0];
+  if (gone?.main && next) next.main = true;
+  setNext();
+  changed();
+}
+
+function saveTemplate(name: string, prompt: string): string {
+  const id = `mine-${info.templates.length}`;
+  const own = { builtin: false, customized: false };
+  info.templates.push({ id, name, description: "", prompt, ...own });
+  return id;
+}
 
 /** What the app does with the choices made in a review, on the mock. */
 function applyReview(choice: NamesChoice) {
@@ -1137,7 +1263,9 @@ export function install() {
           const kind = params.get("work");
           return structuredClone({
             ...d,
-            work: kind ? ({ kind, notes_follow: false } as MeetingDetail["work"]) : d.work,
+            work: kind
+              ? ({ kind, notes_follow: false, from: null } as MeetingDetail["work"])
+              : d.work,
             meeting: { ...d.meeting, title: card.title, tags: card.tags },
           });
         }
@@ -1181,7 +1309,6 @@ export function install() {
             },
             merges: undefined,
             naming: undefined,
-            summary: undefined,
             tags: card.tags,
           },
           size:
@@ -1189,7 +1316,7 @@ export function install() {
           media_path:
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
           transcript: card.transcribe === "done" ? base.transcript : null,
-          summary_markdown: card.summarize === "done" ? detail.summary_markdown : null,
+          notes: card.summarize === "done" ? detail.notes.filter((v) => v.main) : [],
         };
       }
       case "separate_speakers": {
@@ -1246,6 +1373,54 @@ export function install() {
         if (end > Date.parse(added[card.id] ?? iso(0))) throw "It would end after it was added.";
         card.started_at = String(a.startedAt);
         dated.add(card.id);
+        changed();
+        return null;
+      }
+      case "summarize":
+        writeNotes(a.from as NotesFrom);
+        return null;
+      case "delete_notes":
+        deleteNotes(String(a.at));
+        return null;
+      case "save_template": {
+        const old = info.templates.find((t) => t.id === a.id);
+        if (!old) return saveTemplate(String(a.name), String(a.prompt));
+        const customized = old.builtin || old.customized;
+        Object.assign(old, { ...a, builtin: false, customized });
+        return old.id;
+      }
+      case "delete_template": {
+        const original = builtins.find((t) => t.id === a.id);
+        info.templates = info.templates.flatMap((t) => (t.id === a.id ? (original ?? []) : t));
+        const { summary } = info.config;
+        if (!original && summary.template === a.id) summary.template = "general-notes";
+        setNext();
+        return null;
+      }
+      case "notes_to_template": {
+        const template = info.templates.find((t) => t.id === a.template);
+        if (!template) throw "The template is gone.";
+        const moved = { template: template.id, template_name: template.name };
+        for (const v of notes) {
+          if (v.instructions !== a.instructions) continue;
+          Object.assign(v, { ...moved, instructions: undefined });
+        }
+        const { stages } = detail.meeting;
+        const from = stages.summarize_from;
+        if (stages.unwritten === a.instructions) stages.unwritten = undefined;
+        if (from && "instructions" in from && from.instructions === a.instructions)
+          stages.summarize_from = { template: template.id };
+        setNext();
+        changed();
+        return null;
+      }
+      case "discard_instructions": {
+        const { stages } = detail.meeting;
+        stages.unwritten = undefined;
+        if (stages.summarize_from && "instructions" in stages.summarize_from) {
+          stages.summarize = { status: notes.length ? "done" : "skipped" };
+          stages.summarize_from = undefined;
+        }
         changed();
         return null;
       }

@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 
 use offrecord_core::config::{Config, Theme};
 use offrecord_core::export::{self, Format};
-use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
-use offrecord_core::meeting::{ChosenBy, Meeting, StageStatus};
+use offrecord_core::index::{self, ListFilter};
+use offrecord_core::meeting::{ChosenBy, Meeting, NotesFrom, StageStatus};
 use offrecord_core::native_host::EXTENSION_ID;
-use offrecord_core::notes::{NOTES_JSON, Notes};
+use offrecord_core::note_files;
 use offrecord_core::pipeline;
 use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::storage::{MeetingSize, meeting_size};
-use offrecord_core::templates::{self, Template};
+use offrecord_core::templates::{self, DEFAULT_TEMPLATE, Template};
 use offrecord_core::time::{self, Timestamp};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{fsutil, naming, paths, relocate, secrets, speakers, stt, tags};
+use offrecord_core::{naming, paths, relocate, secrets, speakers, stt, tags};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -513,8 +513,12 @@ pub struct MeetingDetail {
     size: MeetingSize,
     media_path: Option<String>,
     transcript: Option<Transcript>,
-    notes: Option<Notes>,
-    summary_markdown: Option<String>,
+    /// Every version of every kind, the oldest first.
+    notes: Vec<note_files::Version>,
+    /// What notes come from by themselves, as after a new transcript.
+    usual_notes: NotesFrom,
+    /// What the main notes are written from again.
+    notes_again: NotesFrom,
     /// What the app does with it, waiting or running.
     work: Option<Work>,
     estimated_cost_usd: Option<f64>,
@@ -537,15 +541,17 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
     let config = state.config();
     let stt = providers::resolve_stt(&config, &has_key).ok();
     let transcript = Transcript::load(&dir).ok();
+    let notes = note_files::versions(&dir, &meeting);
     Ok(MeetingDetail {
         labels_speakers: transcript
             .as_ref()
             .and_then(|t| stt::capabilities(&t.provider, &t.model))
             .map(|c| c.diarization),
         transcript,
-        notes: fsutil::read_json(&dir.join(NOTES_JSON)).ok(),
-        summary_markdown: std::fs::read_to_string(dir.join(SUMMARY_MD)).ok(),
-        work: state.busy.lock().expect("lock").get(&id).copied(),
+        usual_notes: note_files::usual_of(&notes, &meeting, &config),
+        notes_again: note_files::again_of(&notes, &meeting, &config),
+        notes,
+        work: state.busy.lock().expect("lock").get(&id).cloned(),
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
             (Some(s), Some(d)) => {
                 pipeline::estimate_stt_cost(s.provider.id, &s.model, d, meeting.tracks.is_some())
@@ -708,8 +714,8 @@ pub fn name_speakers(app: AppHandle, id: String) -> CmdResult<()> {
 }
 
 /// Applies the changes the user kept in a meeting's review of names read
-/// from the video; with `rewrite_notes`, the notes are written again with
-/// the new names.
+/// from the video; with `rewrite_notes`, the main notes are written again
+/// with the new names.
 #[tauri::command]
 pub fn apply_names(
     app: AppHandle,
@@ -729,12 +735,12 @@ pub fn apply_names(
     let _ = std::fs::remove_dir_all(naming::review_frames_dir(&id));
     let _ = pipeline::rerender_transcript(&dir);
     state.reindex(&dir);
-    if rewrite_notes && named + merged > 0 && dir.join(SUMMARY_MD).is_file() {
-        let template = Meeting::load(&dir)
-            .ok()
-            .and_then(|m| m.summary.and_then(|s| s.template));
+    let m = Meeting::load(&dir).map_err(err)?;
+    let notes = note_files::versions(&dir, &m);
+    if rewrite_notes && named + merged > 0 && !notes.is_empty() {
+        let from = Some(note_files::again_of(&notes, &m, &state.config()));
         let id = id.clone();
-        jobs::enqueue(&state, Job::Summarize { id, dir, template });
+        jobs::enqueue(&state, Job::Summarize { id, dir, from });
     }
     changed(&app, Some(id));
     Ok(())
@@ -1005,23 +1011,72 @@ pub fn skip_transcription(app: AppHandle, id: String) -> CmdResult<()> {
     Ok(())
 }
 
+/// Writes notes from a template or the user's own instructions; earlier ones
+/// of the same kind stay as versions.
 #[tauri::command]
-pub fn summarize(app: AppHandle, id: String, template: Option<String>) -> CmdResult<()> {
+pub fn summarize(app: AppHandle, id: String, from: NotesFrom) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let dir = meeting_dir(&state, &id)?;
     if !dir.join("transcript.json").is_file() {
         return Err("Transcribe the meeting first.".into());
+    }
+    if matches!(&from, NotesFrom::Instructions(text) if text.trim().is_empty()) {
+        return Err("Say what the notes should contain.".into());
     }
     if !jobs::enqueue(
         &state,
         Job::Summarize {
             id: id.clone(),
             dir,
-            template,
+            from: Some(from),
         },
     ) {
         return Err("This meeting is already being processed.".into());
     }
+    changed(&app, Some(id));
+    Ok(())
+}
+
+/// Deletes one version of a meeting's notes for good: the one written `at`
+/// that time (RFC 3339).
+#[tauri::command]
+pub fn delete_notes(app: AppHandle, id: String, at: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let at = time::parse(&at).map_err(err)?;
+    let dir = meeting_dir(&state, &id)?;
+    let deleted = note_files::delete(&dir, at);
+    // After an error too: a part of it may be done.
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    // Gone already (in Finder, on another computer) is as good.
+    deleted.map(drop).map_err(err)
+}
+
+/// The notes of a meeting by these instructions become the first ones of a
+/// template that was made of them.
+#[tauri::command]
+pub fn notes_to_template(
+    app: AppHandle,
+    id: String,
+    instructions: String,
+    template: String,
+) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    let template = templates::get(&template).ok_or("The template is gone.")?;
+    let moved = note_files::move_to_template(&dir, &instructions, &template);
+    state.reindex(&dir);
+    changed(&app, Some(id));
+    moved.map(drop).map_err(err)
+}
+
+/// Forgets instructions of the user's own that gave no notes.
+#[tauri::command]
+pub fn discard_instructions(app: AppHandle, id: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let dir = meeting_dir(&state, &id)?;
+    note_files::discard_unwritten(&dir).map_err(err)?;
+    state.reindex(&dir);
     changed(&app, Some(id));
     Ok(())
 }
@@ -1070,46 +1125,36 @@ pub fn retry_failed_recordings(app: AppHandle) -> CmdResult<()> {
 
 // ---------- templates ----------
 
+fn write_template(id: &str, name: &str, description: &str, prompt: &str) -> CmdResult<Template> {
+    if name.trim().is_empty() || prompt.trim().is_empty() {
+        return Err("Name and instructions are required.".into());
+    }
+    templates::save(id, name, description, prompt).map_err(err)
+}
+
+/// Saves a template, a new one with an empty `id`. Returns its id.
 #[tauri::command]
 pub fn save_template(
     id: String,
     name: String,
     description: String,
     prompt: String,
-) -> CmdResult<()> {
-    if name.trim().is_empty() || prompt.trim().is_empty() {
-        return Err("Name and instructions are required.".into());
-    }
-    // Empty for a new template.
-    let id: String = if id.trim().is_empty() {
-        templates::new_id(&name, &templates::list())
-    } else {
-        id.trim()
-            .to_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect()
-    };
-    let body = format!(
-        "---\nid: {id}\nname: {}\ndescription: {}\n---\n{}\n",
-        name.trim().replace('\n', " "),
-        description.trim().replace('\n', " "),
-        prompt.trim()
-    );
-    let dir = paths::app_data_dir().join("templates");
-    fsutil::write_atomic(&dir.join(format!("{id}.md")), body.as_bytes()).map_err(err)
+) -> CmdResult<String> {
+    write_template(&id, &name, &description, &prompt).map(|t| t.id)
 }
 
 #[tauri::command]
-pub fn delete_template(id: String) -> CmdResult<()> {
-    let path = paths::app_data_dir()
-        .join("templates")
-        .join(format!("{id}.md"));
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(err(e)),
+pub fn delete_template(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    templates::delete(&id).map_err(err)?;
+    // Unless a built-in is back in its place.
+    if templates::get(&id).is_none() {
+        let mut config = state.config.write().expect("config lock");
+        if config.summary.template == id {
+            config.summary.template = DEFAULT_TEMPLATE.into();
+            config.save().map_err(err)?;
+        }
     }
+    Ok(())
 }
 
 // ---------- background ----------

@@ -109,6 +109,7 @@ function NotSaved({
 export function MeetingPage({
   id,
   at,
+  found,
   review,
   router,
   info,
@@ -116,6 +117,7 @@ export function MeetingPage({
 }: {
   id: string;
   at?: number;
+  found?: string;
   review?: number;
   router: Router;
   info: AppInfo;
@@ -166,6 +168,7 @@ export function MeetingPage({
     <MeetingView
       id={id}
       at={at}
+      found={found}
       review={review}
       router={router}
       info={info}

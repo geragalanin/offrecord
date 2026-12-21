@@ -55,7 +55,7 @@ I wanted recordings and notes of my calls, and the services that make them bothe
 
 **My calls would live on somebody else's servers.** I couldn't tell where exactly, and I could lose access to them.
 
-**I'd pay a subscription, month after month, for something fairly simple:** record a call and have an AI model write it down.
+**I'd pay a subscription for something fairly simple:** record a call and have an AI model write it down.
 
 So I made Offrecord for myself. It runs on my computer, saves ordinary video, audio and text files to my own folder, and talks to AI services directly with my own keys. There is no Offrecord server in between, so there is nothing to sign up for and nothing to lose access to. If you stop using Offrecord tomorrow, your recordings are still there and still open in any player.
 

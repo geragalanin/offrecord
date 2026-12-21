@@ -29,6 +29,13 @@ extension and Rust crates. Read these before changing behavior:
   why, getting-started for users, development for setup, scripts,
   environment variables and releases, mcp.md when MCP tools change, ROADMAP
   for what is left, PRIVACY when data or recording consent is affected.
+- The README is the landing page, for people who don't program: plain words,
+  short, no internals. Change it when a feature, a supported service or a step
+  of the install changes, and take its pictures again when a screen in them
+  does (`scripts/readme-screens.ts`, only made-up data). After publishing
+  every release, pre-releases too, point its download links at it with
+  `scripts/readme-release.sh` and open a pull request: a release isn't done
+  until the README offers it.
 
 ## Checks
 

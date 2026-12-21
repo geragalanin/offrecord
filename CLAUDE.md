@@ -125,6 +125,9 @@ People review too.
   titles or other app internals that change with updates. The window to film is
   followed from the start of the call the same way (`offrecord_capture::window`):
   never "the newest" or "the front one" at the moment of recording.
+- **Notes are never overwritten.** `summary.md` is the main notes; other kinds
+  and earlier versions are in `notes/`, and each tells about itself. Read and
+  write them only through `offrecord_core::note_files`.
 - **Agents connect through their own way in.** Settings → Agents opens an
   extension in Claude Desktop (`claude_extension.rs`), edits the config files
   of Codex (shared with the ChatGPT app) and Cursor and gives Claude Code a

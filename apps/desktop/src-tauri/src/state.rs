@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::index::{self, Connection};
+use offrecord_core::meeting::NotesFrom;
 use offrecord_core::{paths, providers};
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -16,7 +17,7 @@ use crate::unfinished::Unfinished;
 
 /// What the app does with a meeting, waiting or running, so that its page
 /// says that and doesn't have to guess.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Work {
     Transcribing,
@@ -24,7 +25,10 @@ pub enum Work {
     ReadingNames {
         notes_follow: bool,
     },
-    WritingNotes,
+    /// `from`: `None` for the usual kind, which is decided when it starts.
+    WritingNotes {
+        from: Option<NotesFrom>,
+    },
     /// The video is replaced by its audio.
     KeepingAudio,
 }

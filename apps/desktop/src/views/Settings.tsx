@@ -44,6 +44,7 @@ import {
 import { keys, useNamingBacklog } from "../lib/data";
 import { either, formatAgo, formatDateTime, LANGUAGES } from "../lib/format";
 import { isEnter } from "../lib/keys";
+import { aboutTemplate } from "../lib/notes";
 import type { Router, SettingsSection } from "../lib/route";
 import { RELEASES_URL, type UpdateStatus, updatesApi, useUpdateStatus } from "../lib/updates";
 import { CallsSettings } from "./CallsSettings";
@@ -755,7 +756,7 @@ function Templates({ info }: { info: AppInfo }) {
         </Button>
       </div>
       {info.templates.map((t) => (
-        <Field key={t.id} label={t.name} hint={t.description}>
+        <Field key={t.id} label={t.name} hint={aboutTemplate(t)}>
           {t.builtin ? <Badge>Built-in</Badge> : null}
           <Button size="sm" onClick={() => setEditing({ ...t, id: t.id })}>
             {t.builtin ? "Customize" : "Edit"}

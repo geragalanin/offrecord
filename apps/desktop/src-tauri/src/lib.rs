@@ -230,6 +230,8 @@ pub fn run() {
             commands::transcribe,
             commands::skip_transcription,
             commands::summarize,
+            commands::delete_notes,
+            commands::save_instructions,
             imports::import_files,
             commands::search,
             commands::export_transcript,

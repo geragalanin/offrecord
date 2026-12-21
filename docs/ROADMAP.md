@@ -16,6 +16,9 @@
 - AI notes with templates: Anthropic, OpenAI, xAI, Gemini, OpenRouter, Ollama,
   LM Studio. Auto picks the best provider for each step and falls back when
   one fails.
+- Several kinds of notes for one meeting: from every template and from the
+  user's own instructions, which can be saved as a template. Earlier versions
+  stay until they are deleted.
 - Rename, merge and separate speakers; export transcripts as Markdown, plain
   text, SRT or WebVTT.
 - Speakers named from the video: frames taken while one voice talks go to

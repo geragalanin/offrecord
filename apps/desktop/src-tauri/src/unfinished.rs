@@ -104,6 +104,8 @@ impl Unfinished {
 
 #[cfg(test)]
 mod tests {
+    use offrecord_core::meeting::NotesFrom;
+
     use super::*;
     use crate::jobs::NamingRun;
 
@@ -118,7 +120,7 @@ mod tests {
         let notes = Job::Summarize {
             id: "c".into(),
             dir: "/lib/c".into(),
-            template: Some("sales-call".into()),
+            from: Some(NotesFrom::Template("sales-call".into())),
         };
         let names = Job::NameSpeakers {
             id: "d".into(),

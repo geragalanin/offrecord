@@ -14,19 +14,18 @@ import {
   RefreshCw,
   ScanFace,
   Search,
-  Sparkles,
   Split,
   Trash2,
   Users,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
 import { MeetingDate } from "../components/MeetingDate";
 import { MeetingFrame, type MeetingTab } from "../components/MeetingFrame";
 import { MeetingTitle } from "../components/MeetingTitle";
+import { NotesPanel } from "../components/NotesPanel";
 import { PlayerColumn } from "../components/PlayerColumn";
+import { ProducedBy, providerName } from "../components/ProducedBy";
 import { MeetingTags } from "../components/Tags";
 import {
   Badge,
@@ -48,7 +47,6 @@ import {
   type KeptAudio,
   type MeetingDetail,
   type NamesReview,
-  type ProviderInfo,
   type Segment,
   type UsageRecord,
 } from "../lib/api";
@@ -63,12 +61,11 @@ import {
   formatTimestamp,
   initials,
   meetingCost,
-  parseTimestamp,
   sourceLabel,
   speakerColor,
 } from "../lib/format";
 import { isEnter } from "../lib/keys";
-import { notesStatus, writingNotes } from "../lib/notesStatus";
+import { notesKinds, type Picked } from "../lib/notes";
 import {
   asRead,
   changeFor,
@@ -90,25 +87,6 @@ import type { Router } from "../lib/route";
 import { tagCounts } from "../lib/tags";
 
 type Seek = (ms: number) => void;
-
-function providerName(info: AppInfo, id: string): string {
-  return info.providers.find((p) => p.id === id)?.name ?? id;
-}
-
-function ProducedBy({ info, p, what }: { info: AppInfo; p?: ProviderInfo; what: string }) {
-  if (!p) return null;
-  return (
-    <div className="text-[12px] text-fg-subtle">
-      {what} by {providerName(info, p.provider)} · {p.model}
-      {p.failed?.length ? (
-        <span title={p.failed.map((f) => `${f.provider}: ${f.error}`).join("\n")}>
-          {" "}
-          (after {p.failed.map((f) => providerName(info, f.provider)).join(", ")} failed)
-        </span>
-      ) : null}
-    </div>
-  );
-}
 
 // ---------- keep audio only ----------
 
@@ -648,7 +626,10 @@ function NamesReviewDialog({
     ...rows.flatMap((r) => r.segments.map((s) => s.end_ms)),
     1,
   );
-  const hasNotes = !!detail.summary_markdown;
+  const hasNotes = detail.notes.some((v) => v.main);
+  // Only the main notes are written again: each kind is a paid request.
+  const kinds = notesKinds(detail, info.templates).filter((k) => k.versions.length);
+  const main = kinds.length > 1 && kinds.find((k) => k.versions.some((v) => v.main));
   const setName = (id: string, name: string) =>
     setDecisions((d) => ({ ...d, names: { ...d.names, [id]: name } }));
   const pick = (id: string, value: string) =>
@@ -914,9 +895,10 @@ function NamesReviewDialog({
             className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg)]"
           />
           <span>
-            Write the notes again with the new names
+            Write {main ? `“${main.name}”` : "the notes"} again with the new names
             <span className="block text-[12px] text-fg-muted">
-              One more request to your AI notes provider, with the same template.
+              One more request to your AI notes provider.
+              {main ? " The other notes can be written again on the Notes tab." : ""}
             </span>
           </span>
         </label>
@@ -1086,148 +1068,6 @@ function MergeSpeaker({
       <p className="mt-3 text-[12px] text-fg-subtle">You can separate them again later.</p>
     </Dialog>
   );
-}
-
-// ---------- notes ----------
-
-function NotesPanel({
-  detail,
-  info,
-  onSeek,
-}: {
-  detail: MeetingDetail;
-  info: AppInfo;
-  onSeek: Seek;
-}) {
-  const { meeting } = detail;
-  const [template, setTemplate] = useState(
-    meeting.summary?.template ?? info.config.summary.template,
-  );
-  const [error, setError] = useState<string | null>(null);
-  const running = writingNotes(detail);
-  const hasTranscript = !!detail.transcript;
-  // The notes still use the automatic names ("Speaker 2").
-  const namesNewer =
-    !!detail.summary_markdown &&
-    !!meeting.naming &&
-    !!meeting.summary &&
-    Date.parse(meeting.naming.at) > Date.parse(meeting.summary.at) &&
-    (Object.values(meeting.speakers ?? {}).some((s) => s.named_by === "video") ||
-      (meeting.merges ?? []).some((m) => m.by === "video"));
-
-  const write = async () => {
-    setError(null);
-    try {
-      await api.summarize(meeting.id, template);
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-
-  const controls = (
-    <div className="flex items-center gap-2">
-      <Select
-        ariaLabel="Template"
-        value={template}
-        onChange={setTemplate}
-        options={info.templates.map((t) => ({ value: t.id, label: t.name, hint: t.description }))}
-        className="w-48"
-      />
-      <Button
-        variant={detail.summary_markdown ? "secondary" : "primary"}
-        onClick={() => void write()}
-        loading={running}
-        disabled={!hasTranscript || !!info.llm_error || !!detail.work}
-      >
-        {!running ? <Sparkles className="h-3.5 w-3.5" /> : null}
-        {detail.summary_markdown ? "Regenerate" : "Write notes"}
-      </Button>
-    </div>
-  );
-
-  // Make "[12:05]" timestamps in notes clickable. Links open in the browser:
-  // a plain one would take the app's own window to the website.
-  const components = useMemo(
-    () => ({
-      a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-        <a href={href} target="_blank" rel="noreferrer">
-          {children}
-        </a>
-      ),
-      // Never loaded: the notes are written from what others said, and the
-      // address of a picture could carry some of it to a website.
-      img: ({ alt }: { alt?: string }) => (alt ? <em>{alt}</em> : null),
-      p: ({ children }: { children?: React.ReactNode }) => <p>{linkTimes(children, onSeek)}</p>,
-      li: ({ children }: { children?: React.ReactNode }) => <li>{linkTimes(children, onSeek)}</li>,
-    }),
-    [onSeek],
-  );
-
-  return (
-    <div className="flex flex-col gap-4">
-      {controls}
-      {error ? <Notice tone="danger">{error}</Notice> : null}
-      {notesStatus(detail, info.llm_error).map(({ kind, text }) =>
-        kind === "error" ? (
-          <Notice key={text} tone="danger">
-            <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
-            {text}
-          </Notice>
-        ) : kind === "todo" ? (
-          <Notice key={text}>{text}</Notice>
-        ) : (
-          <div key={text} className="flex items-center gap-2 text-[13px] text-fg-muted">
-            {kind === "working" ? <Spinner /> : null}
-            {text}
-          </div>
-        ),
-      )}
-      {namesNewer && !running && !detail.work ? (
-        <Notice>
-          Speaker names were read from the video after these notes were written.{" "}
-          <button type="button" onClick={() => void write()} className="font-medium underline">
-            Write them again
-          </button>
-        </Notice>
-      ) : null}
-      {detail.summary_markdown ? (
-        <>
-          <article className="prose-notes selectable text-[14px]">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-              {detail.summary_markdown}
-            </ReactMarkdown>
-          </article>
-          <ProducedBy info={info} p={meeting.summary} what="Written" />
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-/** Replaces `[mm:ss]` in text children with buttons that seek. */
-function linkTimes(children: React.ReactNode, onSeek: Seek): React.ReactNode {
-  const walk = (node: React.ReactNode): React.ReactNode => {
-    if (typeof node !== "string") return node;
-    const parts = node.split(/(\[\d{1,2}:\d{2}(?::\d{2})?\])/g);
-    if (parts.length === 1) return node;
-    return parts.map((p, i) => {
-      const ms = /^\[\d/.test(p) ? parseTimestamp(p) : null;
-      return ms == null ? (
-        p
-      ) : (
-        <button
-          // biome-ignore lint/suspicious/noArrayIndexKey: split of one string
-          key={i}
-          type="button"
-          onClick={() => onSeek(ms)}
-          className="tabular rounded px-1 text-[12px] text-fg-muted ring-1 ring-border hover:text-fg"
-        >
-          {p.slice(1, -1)}
-        </button>
-      );
-    });
-  };
-  return Array.isArray(children) ? children.map(walk) : walk(children);
 }
 
 // ---------- transcript ----------
@@ -1645,6 +1485,7 @@ function CostBadge({ usage }: { usage?: UsageRecord[] }) {
 export function MeetingView({
   id,
   at,
+  found,
   review,
   router,
   info,
@@ -1653,6 +1494,8 @@ export function MeetingView({
 }: {
   id: string;
   at?: number;
+  /** Text that a search found in the notes (see `Route`). */
+  found?: string;
   /** Open the review of names read from the video (see `Route`). */
   review?: number;
   router: Router;
@@ -1661,6 +1504,8 @@ export function MeetingView({
   onTab: (tab: MeetingTab) => void;
 }) {
   const { data: detail, error } = useMeeting(id);
+  // Kept here: the choice holds while the user looks into the transcript.
+  const [pickedNotes, setPickedNotes] = useState<Picked | null>(null);
   const [reviewing, setReviewing] = useState(false);
   // Opened from the sidebar's Names to review: once per request.
   const reviewOpened = useRef<number | undefined>(undefined);
@@ -1919,7 +1764,14 @@ export function MeetingView({
         }
       >
         {tab === "notes" ? (
-          <NotesPanel detail={detail} info={info} onSeek={seek} />
+          <NotesPanel
+            detail={detail}
+            info={info}
+            picked={pickedNotes}
+            onPick={setPickedNotes}
+            found={found}
+            onSeek={seek}
+          />
         ) : (
           <TranscriptPanel
             detail={detail}

@@ -27,6 +27,7 @@ import {
 } from "../lib/api";
 import { useNow, useSearch } from "../lib/data";
 import { dateGroup, formatClock, formatDateTime } from "../lib/format";
+import { foundText } from "../lib/notes";
 import { useKeptScroll } from "../lib/place";
 import type { LibraryFilter, Router } from "../lib/route";
 import { hasTag, sameTag, tagCounts } from "../lib/tags";
@@ -253,7 +254,12 @@ function SearchResults({
           key={i}
           type="button"
           onClick={() =>
-            router.go({ view: "meeting", id: h.meeting_id, at: h.start_ms ?? undefined })
+            router.go({
+              view: "meeting",
+              id: h.meeting_id,
+              at: h.start_ms ?? undefined,
+              found: h.start_ms == null ? foundText(h.snippet) : undefined,
+            })
           }
           className="flex flex-col gap-1 px-4 py-3 text-left hover:bg-subtle"
         >

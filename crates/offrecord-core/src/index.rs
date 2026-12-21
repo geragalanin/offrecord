@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::fsutil::composed;
 use crate::meeting::{MEETING_FILE, Meeting, StageStatus};
+use crate::note_files::{self, NOTES_DIR};
 use crate::tags;
 use crate::transcript::{TRANSCRIPT_JSON, Transcript, speaker_name};
 
@@ -243,7 +244,11 @@ fn stage_str(s: StageStatus) -> &'static str {
 pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
     let meeting = Meeting::load(dir)?;
     let transcript = Transcript::load(dir).ok();
-    let summary = std::fs::read_to_string(dir.join(SUMMARY_MD)).ok();
+    // The newest notes of every kind: a word in an earlier version only would
+    // lead to notes that no longer have it.
+    let notes = note_files::current(dir, &meeting);
+    let texts: Vec<&str> = notes.iter().map(|v| v.markdown.as_str()).collect();
+    let summary = (!texts.is_empty()).then(|| texts.join("\n"));
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM meetings WHERE id = ?1", params![meeting.id])?;
     tx.execute(
@@ -277,7 +282,7 @@ pub fn index_meeting(conn: &mut Connection, dir: &Path) -> Result<Meeting> {
             } else {
                 stage_str(meeting.stages.speakers.status)
             },
-            stage_str(meeting.stages.summarize.status),
+            stage_str(note_files::status(&meeting, &notes)),
             transcript.is_some(),
             summary.is_some(),
             summary,
@@ -376,8 +381,9 @@ pub fn remove_meeting(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Files of a meeting folder that the index reads.
-const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD];
+/// What the index reads in a meeting folder. The time of a folder changes when
+/// a file in it comes or goes.
+const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD, NOTES_DIR];
 
 /// The library folder at one moment: every meeting folder with the
 /// modification times of the files the index reads. Comparing two snapshots
@@ -814,7 +820,8 @@ pub fn lines_around(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::meeting::{Source, Speaker};
+    use crate::meeting::{NotesFrom, ProviderInfo, Source, Speaker};
+    use crate::notes::Notes;
     use crate::time::Timestamp;
     use crate::transcript::{SCHEMA_VERSION as T_SCHEMA, Segment};
 
@@ -999,6 +1006,86 @@ mod tests {
             open_for_update(&path),
             Err(IndexError::Schema { .. })
         ));
+    }
+
+    fn write_notes(dir: &Path, text: &str, from: &str) {
+        let written = note_files::Written {
+            by: ProviderInfo {
+                provider: "x".into(),
+                model: "m".into(),
+                at: Timestamp::now(),
+                template: Some(from.into()),
+                failed: vec![],
+            },
+            template_name: None,
+            instructions: None,
+        };
+        let notes = Notes {
+            notes_markdown: text.into(),
+            ..Notes::default()
+        };
+        let (_, saved) = Meeting::update(dir, |m| {
+            m.stages.summarize.set(StageStatus::Done, None);
+            note_files::add(dir, m, &notes, written)
+        })
+        .unwrap();
+        saved.unwrap();
+    }
+
+    #[test]
+    fn searches_the_newest_notes_of_every_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let dir = make_meeting(&lib, "Call", &["hello"]);
+        write_notes(&dir, "The apples are red.", "test-a");
+        write_notes(&dir, "The pears are green.", "test-b");
+        write_notes(&dir, "The apples are yellow.", "test-a");
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        index_meeting(&mut conn, &dir).unwrap();
+        let found = |word: &str| {
+            let hits = search(&conn, word, 10).unwrap();
+            hits.first().map(|h| h.plain_snippet())
+        };
+        assert!(found("yellow").unwrap().contains("apples are «yellow»"));
+        assert!(found("green").unwrap().contains("pears are «green»"));
+        assert_eq!(found("red"), None, "an earlier version");
+    }
+
+    #[test]
+    fn notes_that_come_or_go_outside_the_app_are_a_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let dir = make_meeting(&lib, "Call", &["hello"]);
+        let without = LibrarySnapshot::take(&lib);
+        std::fs::create_dir(dir.join(NOTES_DIR)).unwrap();
+        let with = LibrarySnapshot::take(&lib);
+        assert_eq!(
+            diff_snapshots(&without, &with).changed,
+            std::slice::from_ref(&dir)
+        );
+        assert!(diff_snapshots(&with, &LibrarySnapshot::take(&lib)).is_empty());
+    }
+
+    #[test]
+    fn notes_that_failed_next_to_the_main_ones_are_no_trouble() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = make_meeting(&tmp.path().join("lib"), "Call", &["hello"]);
+        let mut conn = open(&tmp.path().join("index.db")).unwrap();
+        let mut after_failing = |from: Option<&str>| {
+            Meeting::update(&dir, |m| {
+                let error = Some("HTTP 402".into());
+                m.stages.summarize.set(StageStatus::Failed, error);
+                m.stages.summarize_from = from.map(|id| NotesFrom::Template(id.into()));
+            })
+            .unwrap();
+            let id = index_meeting(&mut conn, &dir).unwrap().id;
+            get_meeting(&conn, &id).unwrap().unwrap().summarize
+        };
+        assert_eq!(after_failing(Some("test-b")), "failed", "there are none");
+        write_notes(&dir, "Text.", "test-a");
+        assert_eq!(after_failing(Some("test-b")), "done");
+        assert_eq!(after_failing(Some("test-a")), "failed");
+        assert_eq!(after_failing(None), "failed", "which is not known");
     }
 
     #[test]

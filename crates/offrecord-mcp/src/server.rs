@@ -11,6 +11,7 @@ use jiff::fmt::temporal::DateTimePrinter;
 use offrecord_core::config::Config;
 use offrecord_core::index::{self, ListFilter, SUMMARY_MD};
 use offrecord_core::meeting::{Meeting, StageStatus};
+use offrecord_core::note_files;
 use offrecord_core::transcript::{TRANSCRIPT_MD, Transcript, format_timestamp};
 use offrecord_core::{mcp_clients, paths, tags};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -30,10 +31,11 @@ use crate::parts;
 
 const INSTRUCTIONS: &str = "Offrecord stores the user's recorded and imported meetings on their \
 computer. Find a meeting with `list_recordings` (by date) or `search_transcripts` (by words). For \
-what it was about or what was decided, read its AI notes with `get_recording` first. For a detail, \
-use `search_transcripts` with `meeting_id` and `context`. Read `get_transcript` when the exact \
-words or the whole conversation matter; a long one comes in parts, so read them all before you \
-speak about the whole meeting. The user groups meetings with tags (a client, a project, a kind of \
+what it was about or what was decided, read its AI notes with `get_recording` first; `other_notes` \
+there names more kinds of notes that the meeting has, such as action items. For a detail, use \
+`search_transcripts` with `meeting_id` and `context`. Read `get_transcript` when the exact words \
+or the whole conversation matter; a long one comes in parts, so read them all before you speak \
+about the whole meeting. The user groups meetings with tags (a client, a project, a kind of \
 call): `list_tags` lists them, and `tag` narrows `list_recordings` and `search_transcripts` to \
 one. `add_tags` and `remove_tags` change a meeting's tags, the only thing this server changes: \
 use them when the user asks you to tag meetings. Speaker names come from the meeting; 'Me' or \
@@ -111,6 +113,25 @@ pub struct IdParams {
     pub id: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordingParams {
+    /// Meeting id from `list_recordings` or `search_transcripts`.
+    pub id: String,
+    /// Which notes to read, by a name from `other_notes`. The meeting's main
+    /// notes by default.
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OtherNotes {
+    /// What this kind of notes is called, such as `Action items`.
+    pub name: String,
+    /// What the user asked for, in notes by their own instructions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SpeakerInfo {
     pub id: String,
@@ -139,8 +160,15 @@ pub struct RecordingDetails {
     /// `pending`, `running`, `done`, `failed` or `skipped`.
     pub transcript_status: String,
     pub notes_status: String,
-    /// AI notes in Markdown (`summary.md`), if written.
+    /// AI notes in Markdown, if written: the main ones (`summary.md`), or
+    /// those asked for with `notes`.
     pub notes_markdown: Option<String>,
+    /// What kind of notes these are, such as `General notes`.
+    pub notes_name: Option<String>,
+    /// Other kinds of notes the meeting has. To read one, give its `name` as
+    /// `notes`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_notes: Vec<OtherNotes>,
     /// Absolute path of the meeting folder.
     pub folder: String,
 }
@@ -261,7 +289,11 @@ pub struct RecordingFiles {
     pub meeting_track: Option<String>,
     pub transcript_markdown: Option<String>,
     pub transcript_json: Option<String>,
+    /// The main notes.
     pub notes_markdown: Option<String>,
+    /// Other kinds of notes, the newest version of each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_notes_markdown: Vec<String>,
     pub metadata_json: String,
 }
 
@@ -638,17 +670,42 @@ impl OffrecordServer {
         Ok(Json(RecordingList { recordings: out }))
     }
 
-    /// Details of one meeting: participants, speakers, processing status and AI notes.
+    /// Details of one meeting: participants, speakers, processing status and
+    /// AI notes. The notes are the main ones; `other_notes` names other kinds
+    /// the meeting has, which `notes` reads.
     #[tool(
         name = "get_recording",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn get_recording(
         &self,
-        Parameters(p): Parameters<IdParams>,
+        Parameters(p): Parameters<RecordingParams>,
     ) -> Result<Json<RecordingDetails>, String> {
         let dir = self.meeting_dir(&p.id)?;
         let m = Meeting::load(&dir).map_err(|e| e.to_string())?;
+        let current = note_files::current(&dir, &m);
+        let notes_status = stage(note_files::status(&m, &current));
+        let mut others: Vec<(String, note_files::Version)> = current
+            .into_iter()
+            .map(|v| (v.written.kind_name(), v))
+            .collect();
+        // The main ones come first.
+        let asked = p.notes.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        let is_asked = |name: &str| asked.is_none_or(|n| n.to_lowercase() == name.to_lowercase());
+        let i = others.iter().position(|(name, _)| is_asked(name));
+        let notes = i.map(|i| others.remove(i));
+        if let (Some(asked), None) = (asked, &notes) {
+            let names: Vec<String> = others.iter().map(|(n, _)| format!("`{n}`")).collect();
+            return Err(match names.is_empty() {
+                true => format!("`{}` has no notes yet.", m.title),
+                false => format!(
+                    "`{}` has no notes called `{asked}`, only {}.",
+                    m.title,
+                    names.join(", ")
+                ),
+            });
+        }
+        let (notes_name, notes_markdown) = notes.map(|(n, v)| (n, v.markdown)).unzip();
         Ok(Json(RecordingDetails {
             id: m.id.clone(),
             title: m.title.clone(),
@@ -670,8 +727,16 @@ impl OffrecordServer {
                 })
                 .collect(),
             transcript_status: stage(m.stages.transcribe.status),
-            notes_status: stage(m.stages.summarize.status),
-            notes_markdown: std::fs::read_to_string(dir.join(SUMMARY_MD)).ok(),
+            notes_status,
+            notes_markdown,
+            notes_name,
+            other_notes: others
+                .into_iter()
+                .map(|(name, v)| OtherNotes {
+                    name,
+                    instructions: v.written.instructions,
+                })
+                .collect(),
             folder: dir.display().to_string(),
         }))
     }
@@ -933,6 +998,13 @@ impl OffrecordServer {
             transcript_markdown: existing(TRANSCRIPT_MD),
             transcript_json: existing("transcript.json"),
             notes_markdown: existing(SUMMARY_MD),
+            other_notes_markdown: note_files::current(&dir, &m)
+                .iter()
+                .filter(|v| !v.main)
+                .map(|v| v.path(&dir))
+                .filter(|path| path.is_file())
+                .map(|path| path.display().to_string())
+                .collect(),
             metadata_json: dir.join("meeting.json").display().to_string(),
         }))
     }
@@ -1118,7 +1190,10 @@ mod tests {
         );
 
         let Json(details) = server
-            .get_recording(Parameters(IdParams { id: m.id.clone() }))
+            .get_recording(Parameters(RecordingParams {
+                id: m.id.clone(),
+                notes: None,
+            }))
             .await
             .unwrap();
         assert_eq!(details.started_at, "2025-03-04T15:30:00Z");
@@ -1126,7 +1201,10 @@ mod tests {
 
         // A recording has one date.
         let Json(details) = server
-            .get_recording(Parameters(IdParams { id: recorded }))
+            .get_recording(Parameters(RecordingParams {
+                id: recorded,
+                notes: None,
+            }))
             .await
             .unwrap();
         let json = serde_json::to_value(&details).unwrap();
@@ -1228,7 +1306,10 @@ mod tests {
         assert!(!text.contains("part"), "a range that fits says nothing");
 
         let Json(details) = server
-            .get_recording(Parameters(IdParams { id: id.clone() }))
+            .get_recording(Parameters(RecordingParams {
+                id: id.clone(),
+                notes: Some(" ".into()),
+            }))
             .await
             .unwrap();
         assert_eq!(details.transcript_status, "pending");
@@ -1243,14 +1324,95 @@ mod tests {
         assert!(files.media.is_none());
 
         let Err(err) = server
-            .get_recording(Parameters(IdParams {
+            .get_recording(Parameters(RecordingParams {
                 id: "missing".into(),
+                notes: None,
             }))
             .await
         else {
             panic!("expected an error");
         };
         assert!(err.contains("No recording"));
+    }
+
+    #[tokio::test]
+    async fn every_kind_of_notes_can_be_read() {
+        let (tmp, server, id) = fixture();
+        let year = tmp.path().join("lib/2026");
+        let dir = year.join("2026-12-01 10.00 Budget review");
+        let write = |text: &str, template: Option<&str>, instructions: Option<&str>| {
+            let written = note_files::Written {
+                by: offrecord_core::meeting::ProviderInfo {
+                    provider: "x".into(),
+                    model: "m".into(),
+                    at: Timestamp::now(),
+                    template: template.map(|t| format!("test-{t}")),
+                    failed: vec![],
+                },
+                template_name: template.map(String::from),
+                instructions: instructions.map(String::from),
+            };
+            let notes = offrecord_core::notes::Notes {
+                notes_markdown: text.into(),
+                ..Default::default()
+            };
+            let (_, saved) =
+                Meeting::update(&dir, |m| note_files::add(&dir, m, &notes, written)).unwrap();
+            saved.unwrap();
+        };
+        let read = async |notes: Option<&str>| {
+            let params = RecordingParams {
+                id: id.clone(),
+                notes: notes.map(String::from),
+            };
+            server.get_recording(Parameters(params)).await.map(|d| d.0)
+        };
+        let details = read(None).await.unwrap_or_else(|e| panic!("{e}"));
+        assert!(details.notes_name.is_some());
+        let json = serde_json::to_value(&details).unwrap();
+        assert!(json.get("other_notes").is_none(), "{json}");
+
+        write("Anna sends the numbers.", Some("To do"), None);
+        write("Anna sends all numbers.", Some("To do"), None);
+        write("Dear Anna…", None, Some("Write a letter."));
+        let details = read(Some("")).await.unwrap_or_else(|e| panic!("{e}"));
+        assert!(details.notes_markdown.unwrap().contains("Approved"));
+        let others: Vec<_> = details
+            .other_notes
+            .iter()
+            .map(|n| (n.name.as_str(), n.instructions.as_deref()))
+            .collect();
+        assert_eq!(
+            others,
+            [
+                (note_files::CUSTOM_NOTES, Some("Write a letter.")),
+                ("To do", None)
+            ]
+        );
+
+        let details = read(Some("to do")).await.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            details.notes_markdown.as_deref(),
+            Some("Anna sends all numbers.\n")
+        );
+        assert_eq!(details.other_notes.len(), 2, "the main ones are other now");
+        let Err(error) = read(Some("Risks")).await else {
+            panic!("expected an error");
+        };
+        assert!(error.contains("has no notes called `Risks`"), "{error}");
+        assert!(error.contains("`To do`"), "{error}");
+
+        let Json(files) = server
+            .get_recording_files(Parameters(IdParams { id: id.clone() }))
+            .await
+            .unwrap();
+        assert!(files.notes_markdown.unwrap().ends_with(SUMMARY_MD));
+        let newest: Vec<String> = files
+            .other_notes_markdown
+            .iter()
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .collect();
+        assert_eq!(newest, ["Dear Anna…\n", "Anna sends all numbers.\n"]);
     }
 
     /// Adds a three-hour meeting with a line every ten seconds.

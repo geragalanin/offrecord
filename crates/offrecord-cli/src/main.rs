@@ -8,7 +8,7 @@ use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::finalize::finalize_session;
 use offrecord_core::import::{ImportMode, import_file};
-use offrecord_core::meeting::Meeting;
+use offrecord_core::meeting::{Meeting, NotesFrom};
 use offrecord_core::staging::{SessionState, list_sessions};
 use offrecord_core::time::{self, Timestamp};
 use offrecord_core::{convert, index, native_host, paths, pipeline, providers, secrets};
@@ -74,14 +74,18 @@ enum Command {
         pending: bool,
     },
     /// Write AI notes for a meeting folder (or every transcribed meeting
-    /// without notes with --pending).
+    /// without notes with --pending). Earlier notes stay as versions.
     Summarize {
         dir: Option<PathBuf>,
         #[arg(long)]
         pending: bool,
-        /// Template id (see `templates`).
+        /// Template id (see `templates`); by default that of the meeting's
+        /// notes, or else the one in Settings.
         #[arg(long)]
         template: Option<String>,
+        /// What to write, in your own words, instead of a template.
+        #[arg(long, conflicts_with = "template")]
+        instructions: Option<String>,
     },
     /// Name a video meeting's speakers from frames of its video (sent to
     /// the notes provider), joining speakers the frames show as one person;
@@ -309,7 +313,11 @@ async fn main() -> Result<()> {
             dir,
             pending,
             template,
+            instructions,
         } => {
+            let from = template
+                .map(NotesFrom::Template)
+                .or(instructions.map(NotesFrom::Instructions));
             let dirs: Vec<PathBuf> = match (dir, pending) {
                 (Some(d), _) => vec![d],
                 (None, true) => index::scan_library(&library(&config)?)
@@ -327,8 +335,7 @@ async fn main() -> Result<()> {
             for d in dirs {
                 print!("{} … ", d.display());
                 let (result, records) =
-                    offrecord_core::notes::summarize_meeting(&d, &config, template.as_deref())
-                        .await;
+                    offrecord_core::notes::summarize_meeting(&d, &config, from.clone()).await;
                 offrecord_core::usage::append(&records)?;
                 match result {
                     Ok(n) => {

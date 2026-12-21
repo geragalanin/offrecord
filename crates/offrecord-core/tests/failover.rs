@@ -5,7 +5,8 @@ use std::process::Command;
 
 use offrecord_core::config::Config;
 use offrecord_core::ffmpeg::Ffmpeg;
-use offrecord_core::meeting::{Media, MediaKind, Meeting, Source, StageStatus};
+use offrecord_core::meeting::{Media, MediaKind, Meeting, NotesFrom, Source, StageStatus};
+use offrecord_core::note_files;
 use offrecord_core::notes::summarize_meeting;
 use offrecord_core::pipeline::{PipelineError, transcribe_meeting};
 use offrecord_core::secrets;
@@ -416,6 +417,90 @@ fn transcribed_meeting(dir: &Path) {
     }
     .save(dir)
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_meeting_keeps_notes_of_every_kind_and_their_versions() {
+    secrets::init_mock();
+    secrets::set_api_key("openai", "k").unwrap();
+    let openai = MockServer::start().await;
+    let notes = |title: &str| {
+        let content = json!({
+            "title": title, "overview": "", "notes_markdown": "Text.", "action_items": []
+        });
+        ResponseTemplate::new(200).set_body_json(json!({
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+            "choices": [{"finish_reason": "stop", "message": {"content": content.to_string()}}]
+        }))
+    };
+    // What is asked for decides what comes back.
+    for (asked, response) in [
+        ("Template: Action items", notes("To do")),
+        ("Write a poem about it.", notes("A poem")),
+        ("Template: Key takeaways", ResponseTemplate::new(402)),
+        ("Template: General notes", notes("Release planning")),
+    ] {
+        Mock::given(wiremock::matchers::body_string_contains(asked))
+            .respond_with(response)
+            .mount(&openai)
+            .await;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("m");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut m = Meeting::new("Call", Source::Recorded, Timestamp::now());
+    m.stages.transcribe.set(StageStatus::Done, None);
+    m.save(&dir).unwrap();
+    let line = json!({
+        "start_ms": 0, "end_ms": 1000, "speaker": "s1", "text": "We ship on Friday."
+    });
+    let transcript = json!({
+        "schema_version": 1, "language": "en", "provider": "x", "model": "m", "segments": [line]
+    });
+    std::fs::write(dir.join("transcript.json"), transcript.to_string()).unwrap();
+    let mut cfg = Config::default();
+    cfg.endpoints.insert("openai".into(), openai.uri());
+    cfg.summary.provider = Some("openai".into());
+    cfg.summary.fallback = false;
+    let template = |id: &str| Some(NotesFrom::Template(id.into()));
+    let words = Some(NotesFrom::Instructions("Write a poem about it.\n".into()));
+
+    // The one in Settings, two more kinds, and the first again.
+    for from in [None, template("action-items"), words, None] {
+        summarize_meeting(&dir, &cfg, from).await.0.unwrap();
+    }
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.title, "Release planning", "only the main notes name it");
+    let mut versions = note_files::versions(&dir, &m);
+    let kinds: Vec<(Option<&str>, bool)> = versions
+        .iter()
+        .map(|v| (v.written.by.template.as_deref(), v.main))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (Some("general-notes"), false),
+            (Some("action-items"), false),
+            (None, false),
+            (Some("general-notes"), true),
+        ]
+    );
+    let custom = versions.remove(2);
+    assert_eq!(
+        custom.written.instructions.as_deref(),
+        Some("Write a poem about it.")
+    );
+    assert_eq!(custom.markdown, "# A poem\n\nText.\n");
+    assert_eq!(m.usage.len(), 4, "each is paid for");
+
+    // One that fails says which it was, and leaves the others.
+    let (failed, _) = summarize_meeting(&dir, &cfg, template("key-takeaways")).await;
+    assert!(failed.unwrap_err().to_string().contains("402"));
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.stages.summarize.status, StageStatus::Failed);
+    assert_eq!(m.stages.summarize_from, template("key-takeaways"));
+    assert_eq!(note_files::versions(&dir, &m).len(), 4);
 }
 
 #[tokio::test]

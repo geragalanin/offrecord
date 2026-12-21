@@ -141,6 +141,32 @@ pub struct Stages {
     pub speakers: Stage,
     #[serde(default)]
     pub summarize: Stage,
+    /// What `summarize` is about: a meeting can have notes of several kinds,
+    /// and one of them is written at a time. Tells which one failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summarize_from: Option<NotesFrom>,
+}
+
+/// What notes are written from, which makes their kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotesFrom {
+    /// A template, by its id.
+    Template(String),
+    /// The user's own words, for this meeting only.
+    Instructions(String),
+}
+
+impl NotesFrom {
+    /// Notes by the user's own instructions are one kind, whatever the words:
+    /// changing them and trying again gives another version.
+    pub fn is_same_kind(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Template(a), Self::Template(b)) => a == b,
+            (Self::Instructions(_), Self::Instructions(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Primary media file of the meeting, relative to the meeting folder.
@@ -468,6 +494,8 @@ pub struct Meeting {
     pub import: Option<ImportInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcription: Option<ProviderInfo>,
+    /// Who wrote the main notes, `summary.md`. The other kinds and earlier
+    /// versions tell it themselves (see [`crate::note_files`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<ProviderInfo>,
     /// Who read the speakers' names from the video.

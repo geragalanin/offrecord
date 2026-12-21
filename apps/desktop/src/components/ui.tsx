@@ -1,8 +1,9 @@
 import clsx, { type ClassValue } from "clsx";
-import { Check, ChevronDown, Loader2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Loader2, X } from "lucide-react";
 import { Dialog as D, DropdownMenu as DM, Popover as P, Select as S, Switch as Sw } from "radix-ui";
 import {
   type ButtonHTMLAttributes,
+  Fragment,
   forwardRef,
   type InputHTMLAttributes,
   type ReactNode,
@@ -138,6 +139,10 @@ export interface Option {
   value: string;
   label: string;
   hint?: string;
+  /** How it stands, in a word or two at the end of the line. */
+  state?: string;
+  /** A line above sets it apart from the options before it. */
+  divided?: boolean;
   disabled?: boolean;
 }
 
@@ -180,24 +185,36 @@ export function Select({
           position="popper"
           sideOffset={4}
           onCloseAutoFocus={onCloseAutoFocus}
-          className="z-50 max-h-80 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-border bg-bg"
+          className="z-50 max-h-[min(26rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-border bg-bg"
         >
+          {/* The list has no scroll bar: these say that it goes on. */}
+          <S.ScrollUpButton className="flex h-5 shrink-0 items-center justify-center text-fg-subtle">
+            <ChevronUp className="h-3.5 w-3.5" />
+          </S.ScrollUpButton>
           <S.Viewport className="p-1">
             {options.map((o) => (
-              <S.Item
-                key={o.value || EMPTY}
-                value={o.value === "" ? EMPTY : o.value}
-                disabled={o.disabled}
-                className="relative flex cursor-default select-none flex-col rounded-md py-1.5 pr-7 pl-2.5 text-[13px] text-fg outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-subtle"
-              >
-                <S.ItemText>{o.label}</S.ItemText>
-                {o.hint ? <span className="text-[11px] text-fg-subtle">{o.hint}</span> : null}
-                <S.ItemIndicator className="absolute top-2 right-2">
-                  <Check className="h-3.5 w-3.5" />
-                </S.ItemIndicator>
-              </S.Item>
+              <Fragment key={o.value || EMPTY}>
+                {o.divided ? <S.Separator className="my-1 h-px bg-border" /> : null}
+                <S.Item
+                  value={o.value === "" ? EMPTY : o.value}
+                  disabled={o.disabled}
+                  className="relative flex cursor-default select-none flex-col rounded-md py-1.5 pr-7 pl-2.5 text-[13px] text-fg outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-subtle"
+                >
+                  <span className="flex items-baseline justify-between gap-6">
+                    <S.ItemText>{o.label}</S.ItemText>
+                    {o.state ? <span className="text-[11px] text-fg-muted">{o.state}</span> : null}
+                  </span>
+                  {o.hint ? <span className="text-[11px] text-fg-subtle">{o.hint}</span> : null}
+                  <S.ItemIndicator className="absolute top-2 right-2">
+                    <Check className="h-3.5 w-3.5" />
+                  </S.ItemIndicator>
+                </S.Item>
+              </Fragment>
             ))}
           </S.Viewport>
+          <S.ScrollDownButton className="flex h-5 shrink-0 items-center justify-center text-fg-subtle">
+            <ChevronDown className="h-3.5 w-3.5" />
+          </S.ScrollDownButton>
         </S.Content>
       </S.Portal>
     </S.Root>

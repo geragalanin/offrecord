@@ -14,7 +14,8 @@ Offrecord has no servers and no telemetry.
 - Frames of a video whose speaker names wait for your review, in the app data
   folder, until you apply the review or remove the video.
 - Deleted meetings, and videos removed by **Keep audio only**, go to the
-  system Trash, so they stay on your computer until you empty it.
+  system Trash, so they stay on your computer until you empty it. Notes you
+  delete are gone at once.
 
 ## What leaves your computer
 
@@ -31,10 +32,11 @@ fails** (Settings → Transcription and Settings → AI notes).
   xAI, OpenAI, or OpenRouter, which passes it to the model's own provider such
   as ElevenLabs).
 - **Notes:** the transcript, with the meeting's title, date and participant
-  names, is sent to the language model provider (for example Anthropic,
-  OpenAI, xAI, Gemini, or OpenRouter, which passes it to the model it picks)
-  or to a local model (Ollama, LM Studio). A local model keeps the notes on
-  your computer only while fallback is off or no cloud keys are saved.
+  names, and the template or your own instructions are sent to the language
+  model provider (for example Anthropic, OpenAI, xAI, Gemini, or OpenRouter,
+  which passes them to the model it picks) or to a local model (Ollama, LM
+  Studio). A local model keeps the notes on your computer only while fallback
+  is off or no cloud keys are saved.
 - **Speaker names from the video:** after a video meeting is transcribed,
   still frames of the video, taken while someone talks, go to the same
   provider as the notes (and in the same order when one fails), with the

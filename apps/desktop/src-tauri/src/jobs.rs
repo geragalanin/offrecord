@@ -9,8 +9,9 @@ use std::time::Duration;
 use offrecord_core::config::Config;
 use offrecord_core::finalize::finalize_session;
 use offrecord_core::index;
-use offrecord_core::meeting::{Meeting, Stage, StageStatus};
+use offrecord_core::meeting::{Meeting, NotesFrom, Stage, StageStatus};
 use offrecord_core::naming::{self, name_speakers};
+use offrecord_core::note_files;
 use offrecord_core::notes::summarize_meeting;
 use offrecord_core::pipeline::{PipelineError, transcribe_meeting};
 use offrecord_core::staging::{SessionState, StagedSession, list_sessions};
@@ -40,7 +41,10 @@ pub enum Job {
     Summarize {
         id: String,
         dir: PathBuf,
-        template: Option<String>,
+        /// `None`: as usual (`note_files::usual`). Saved as `template` or
+        /// `instructions`.
+        #[serde(flatten)]
+        from: Option<NotesFrom>,
     },
 }
 
@@ -84,7 +88,7 @@ fn mark_running(
     state: &AppState,
     id: &str,
     dir: &Path,
-    stage: fn(&mut Meeting) -> &mut Stage,
+    stage: impl FnOnce(&mut Meeting) -> &mut Stage,
 ) {
     if Meeting::update(dir, |m| stage(m).set(StageStatus::Running, None)).is_ok() {
         state.reindex(dir);
@@ -111,7 +115,7 @@ impl Job {
             Self::NameSpeakers { run, .. } => Some(Work::ReadingNames {
                 notes_follow: run.notes_follow(),
             }),
-            Self::Summarize { .. } => Some(Work::WritingNotes),
+            Self::Summarize { from, .. } => Some(Work::WritingNotes { from: from.clone() }),
         }
     }
 
@@ -267,7 +271,7 @@ async fn run(app: &AppHandle, job: Job) {
                             Job::Summarize {
                                 id: id.clone(),
                                 dir,
-                                template: None,
+                                from: None,
                             },
                         );
                     }
@@ -317,18 +321,24 @@ async fn run(app: &AppHandle, job: Job) {
                     Job::Summarize {
                         id: id.clone(),
                         dir,
-                        template: None,
+                        from: None,
                     },
                 );
             }
             notify(app, Some(id));
         }
-        Job::Summarize { id, dir, template } => {
+        Job::Summarize { id, dir, from } => {
             let dir = place(&id, dir);
-            mark_running(app, &state, &id, &dir, |m| &mut m.stages.summarize);
             let config = state.config();
+            // With what is written, so that the page says it from the start.
+            let mut from = from;
+            mark_running(app, &state, &id, &dir, |m| {
+                let from = from.get_or_insert_with(|| note_files::usual(&dir, m, &config));
+                m.stages.summarize_from = Some(from.clone());
+                &mut m.stages.summarize
+            });
             // Every paid request counts, also when no notes came out.
-            let (result, records) = summarize_meeting(&dir, &config, template.as_deref()).await;
+            let (result, records) = summarize_meeting(&dir, &config, from).await;
             if let Err(e) = usage::append(&records) {
                 tracing::warn!("usage log: {e}");
             }
@@ -645,8 +655,8 @@ pub fn resume_interrupted(state: &AppState) {
         } else if running(&m.stages.summarize)
             && may_go_on(&dir, |m| &mut m.stages.summarize) == Some(true)
         {
-            let template = None;
-            enqueue(state, Job::Summarize { id, dir, template });
+            let from = m.stages.summarize_from;
+            enqueue(state, Job::Summarize { id, dir, from });
         }
     }
 }
@@ -723,6 +733,26 @@ mod tests {
             serde_json::to_value(work).unwrap(),
             serde_json::json!({ "kind": "reading_names", "notes_follow": true })
         );
+    }
+
+    #[test]
+    fn the_queue_says_what_notes_are_written_from() {
+        let job = |from: Option<NotesFrom>| Job::Summarize {
+            id: "c".into(),
+            dir: "/lib/c".into(),
+            from,
+        };
+        let template = Some(NotesFrom::Template("sales-call".into()));
+        let words = Some(NotesFrom::Instructions("Write an email.".into()));
+        for from in [None, template.clone(), words] {
+            let saved = serde_json::to_string(&job(from.clone())).unwrap();
+            assert_eq!(serde_json::from_str::<Job>(&saved).unwrap(), job(from));
+        }
+        // As versions before own instructions saved it, and read it.
+        for (saved, from) in [(r#""sales-call""#, template), ("null", None)] {
+            let json = format!(r#"{{"summarize":{{"id":"c","dir":"/lib/c","template":{saved}}}}}"#);
+            assert_eq!(serde_json::from_str::<Job>(&json).unwrap(), job(from));
+        }
     }
 
     #[test]

@@ -12,11 +12,12 @@
 //! Built-in templates ship with the app; user templates live in
 //! `<app data>/templates/*.md` and override built-ins with the same id.
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::paths;
+use crate::{fsutil, paths};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Template {
@@ -68,9 +69,14 @@ pub fn parse(text: &str, builtin: bool) -> Option<Template> {
     })
 }
 
+/// The user's own templates.
+fn user_dir() -> PathBuf {
+    paths::app_data_dir().join("templates")
+}
+
 /// Built-in templates followed by user templates (user ones replace built-ins).
 pub fn list() -> Vec<Template> {
-    list_with_user_dir(&paths::app_data_dir().join("templates"))
+    list_with_user_dir(&user_dir())
 }
 
 pub fn list_with_user_dir(dir: &Path) -> Vec<Template> {
@@ -128,6 +134,46 @@ pub fn get(id: &str) -> Option<Template> {
     list().into_iter().find(|t| t.id == id)
 }
 
+/// Saves a template of the user's own and returns it as it will be read. With
+/// an empty `id` it is a new one; the id of a built-in replaces that.
+pub fn save(id: &str, name: &str, description: &str, prompt: &str) -> io::Result<Template> {
+    save_in(&user_dir(), id, name, description, prompt)
+}
+
+fn save_in(
+    dir: &Path,
+    id: &str,
+    name: &str,
+    description: &str,
+    prompt: &str,
+) -> io::Result<Template> {
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (name, description) = (one_line(name), one_line(description));
+    let id = if id.trim().is_empty() {
+        new_id(&name, &list_with_user_dir(dir))
+    } else {
+        id.trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    };
+    let text = format!(
+        "---\nid: {id}\nname: {name}\ndescription: {description}\n---\n{}\n",
+        prompt.trim()
+    );
+    fsutil::write_atomic(&dir.join(format!("{id}.md")), text.as_bytes())?;
+    parse(&text, false).ok_or_else(|| io::Error::other("the template can't be read back"))
+}
+
+/// Deletes a template of the user's own. A built-in it replaced is back then.
+pub fn delete(id: &str) -> io::Result<()> {
+    match std::fs::remove_file(user_dir().join(format!("{id}.md"))) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +193,29 @@ mod tests {
                 builtin: false,
             });
         }
+    }
+
+    #[test]
+    fn a_saved_template_is_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let prompt = "Write an email.\n\n---\n\nname: not the header\n";
+        let new = save_in(dir.path(), "", " Follow-up:\n email ", "", prompt).unwrap();
+        assert_eq!(new.id, "follow-up-email");
+        assert_eq!(new.name, "Follow-up: email");
+        assert_eq!(new.prompt, prompt.trim());
+        let all = list_with_user_dir(dir.path());
+        assert_eq!(all.last(), Some(&new));
+        // Another of the same name is another template, and the same id the same.
+        let second = save_in(dir.path(), "", "Follow-up: email", "", "Shorter.").unwrap();
+        assert_eq!(second.id, "follow-up-email-2");
+        save_in(dir.path(), &new.id, "Follow-up", "To a client", "Short.").unwrap();
+        let all = list_with_user_dir(dir.path());
+        assert_eq!(all.len(), BUILTIN.len() + 2);
+        let changed = all.iter().find(|t| t.id == new.id).unwrap();
+        assert_eq!(
+            (changed.name.as_str(), changed.prompt.as_str()),
+            ("Follow-up", "Short.")
+        );
     }
 
     #[test]

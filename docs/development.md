@@ -443,18 +443,17 @@ pinned by version and hash in the workflow).
    Publish it. A full release becomes the latest one, which
    installed apps pick up within a day; a version with a `-` is published as
    a pre-release, which they never get.
-5. Point the README at the new version, on a branch as any other change:
+5. After a full release, point the README at the new version, on a branch as
+   any other change (a pre-release is for testers and stays off the page):
 
    ```bash
    bash scripts/readme-release.sh
    ```
 
-   It takes the newest published release, checks that its files can be
+   It takes the latest full release, checks that its files can be
    downloaded and rewrites the download links and the version. They can't
-   follow releases by themselves: the file names have the version in them, and
-   GitHub's `releases/latest` skips pre-releases. Not before publishing: the
-   links would lead nowhere. With the first full release, also reword "an early
-   release" and the answer about updates; the script reminds of it.
+   follow releases by themselves: the file names have the version in them. Not
+   before publishing: the links would lead nowhere.
 
 A maintainer can build a platform's files on that platform too, with the
 same environment variables (on a Mac `APPLE_API_KEY_PATH` points at the

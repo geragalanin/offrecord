@@ -182,7 +182,9 @@ You do this once. You need the app, a free helper program called ffmpeg that han
 
    If it answers `command not found: brew`, install [Homebrew](https://brew.sh) first (one line to paste, on its front page). Then close Terminal, open it again and paste the line above once more.
 
-   This works right away on Macs with Apple silicon (M1 or newer) and macOS 15 or later. For Intel Macs and macOS 13 or 14, Homebrew has no ready-made ffmpeg and builds it on your Mac, which takes long and may fail. A version of Offrecord with ffmpeg inside is [planned](docs/ROADMAP.md).
+   This works right away on Macs with Apple silicon (M1 or newer) and macOS 15 or later. With macOS 13 or 14, Homebrew builds ffmpeg on your Mac, which takes long and may fail.
+
+   **On an Intel Mac** there is no easy way yet: Homebrew can't be installed there anymore. A version of Offrecord with ffmpeg inside is [planned](docs/ROADMAP.md) and will solve this. If you know your way around Terminal, put `ffmpeg` and `ffprobe` into `/usr/local/bin` yourself.
 
 #### Windows
 
@@ -207,7 +209,7 @@ For 64-bit Intel and AMD computers with Ubuntu 22.04 or later, or another distri
 
 ### 2. Open it and follow the setup
 
-If you opened Offrecord before installing ffmpeg, quit it and open it again.
+If you opened Offrecord before installing ffmpeg, choose **Quit Offrecord** from its icon in the menu bar (the tray on Windows and Linux) and open it again. Closing the window isn't enough.
 
 Offrecord asks where to keep your recordings and for an AI key, and on a Mac for the permissions that recording needs.
 
@@ -254,7 +256,7 @@ Offrecord/2026/2026-12-08 14.30 Weekly product sync/
 
 Your AI keys are kept in your system's keychain. Offrecord has no servers, no accounts and no telemetry: I don't see who uses it, let alone your calls.
 
-**What leaves it:** to write a call down, Offrecord sends its sound to an AI service, then the transcript for the notes and, for video calls, up to 60 still frames of the video to read the speakers' names. The frames show what the video shows: faces, and a shared screen if there was one. All of it goes only to services you added a key for (OpenRouter passes it on to the maker of the model); if one fails, Offrecord tries the next. Each service's own privacy policy applies. You can choose the services yourself, and turn off each of these steps and the switch to another service. An AI assistant you connect sends what it reads to its own service. The app also asks GitHub whether a new version is out, which you can turn off too.
+**What leaves it:** to write a call down, Offrecord sends its sound to an AI service, then the transcript for the notes and, for video calls, up to 60 still frames of the video to read the speakers' names. The frames show what the video shows: faces, and a shared screen if there was one. All of it goes only to services you added a key for (OpenRouter passes it on to the company that runs the model); if one fails, Offrecord tries the next. Each service's own privacy policy applies. You can choose the services yourself, and turn off each of these steps and the switch to another service. An AI assistant you connect sends what it reads to its own service. The app also asks GitHub whether a new version is out, which you can turn off too.
 
 → [Everything about privacy](docs/PRIVACY.md)
 

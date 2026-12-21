@@ -2,7 +2,7 @@
 # Points the README at a published release: the download links at the top and
 # under Install, and every other place that names the version.
 #
-# Usage: scripts/readme-release.sh [version]    (default: the newest release)
+# Usage: scripts/readme-release.sh [version]    (default: the latest full release)
 #
 # Run it right after publishing a release (docs/development.md, "Cutting a
 # release"). It changes README.md only when every file it links to can be
@@ -20,10 +20,10 @@ fail() {
 
 version="${1:-}"
 if [[ -z "$version" ]]; then
-  # Pre-releases count, drafts don't: GitHub lists those only to maintainers.
-  version="$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1" |
-    jq -r '.[0].tag_name // ""')"
-  [[ -n "$version" ]] || fail "GitHub lists no published release."
+  # Never a pre-release, which is for testers: name one to use it anyway.
+  version="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" |
+    jq -r '.tag_name // ""')" || fail "GitHub has no full release."
+  [[ -n "$version" ]] || fail "GitHub has no full release."
 fi
 version="${version#v}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "$version is not a version."
@@ -49,7 +49,4 @@ if cmp -s "$new" "$readme"; then
 else
   cat "$new" >"$readme"
   echo "README.md: $current -> $version"
-fi
-if [[ "$version" != *-* ]] && grep -q "an early release" "$readme"; then
-  echo "This is a full release: reword \"an early release\" and the answer about updates."
 fi

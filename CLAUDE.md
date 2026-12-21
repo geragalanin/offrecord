@@ -41,9 +41,10 @@ internals. Keep it true:
   system it works with, a step of the install, what it costs, what data goes
   where. Before opening a pull request, check the README against it. Something
   important gets a place on the page, not only a line in a list.
-- **After every release, pre-releases too, the download links change:** right
-  after publishing run `bash scripts/readme-release.sh` and open a pull request
-  with the result. A release isn't done until the README offers it.
+- **After every full release the download links change:** right after
+  publishing run `bash scripts/readme-release.sh` and open a pull request with
+  the result. A release isn't done until the README offers it. Pre-releases
+  are for testers and don't go on the page.
 - **When a screen in the pictures changes, take them again**
   (`scripts/readme-screens.ts`): only made-up data, nothing from a real library.
 

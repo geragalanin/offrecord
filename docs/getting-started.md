@@ -44,9 +44,9 @@ says so. Switches there turn off automatic checks or automatic installs. Your
 permissions, keys and settings stay as they are. A copy you build yourself
 doesn't update itself.
 
-Pre-releases (versions with a dash, such as 0.1.0-rc.4) don't update
-themselves: GitHub offers only full releases as the latest one, so install the
-next pre-release by hand. Automatic updates start with the first full release.
+Pre-releases (versions with a dash, such as 0.2.0-rc.1) are never offered as
+an update: to try one, install it by hand from the releases page. From there
+Offrecord updates itself to the next full release.
 
 - On Windows the installer shows its progress for a few seconds and starts
   the new version.

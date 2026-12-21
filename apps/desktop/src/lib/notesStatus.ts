@@ -8,7 +8,7 @@ export interface NotesStatus {
 }
 
 type Facts = Pick<MeetingDetail, "work" | "transcript" | "summary_markdown"> & {
-  meeting: { stages: Pick<MeetingDetail["meeting"]["stages"], "summarize"> };
+  meeting: { stages: Pick<MeetingDetail["meeting"]["stages"], "transcribe" | "summarize"> };
 };
 
 /** Whether notes are being written, or are next in the queue. */
@@ -22,7 +22,11 @@ export const writingNotes = ({ work, meeting }: Pick<Facts, "work" | "meeting">)
  * why.
  */
 export function notesStatus(detail: Facts, llmError: string | null): NotesStatus[] {
-  const { work, transcript, summary_markdown, meeting } = detail;
+  const { transcript, summary_markdown, meeting } = detail;
+  // The command line tool, or another computer with the same library, may be
+  // transcribing it.
+  const elsewhere = !transcript && meeting.stages.transcribe.status === "running";
+  const work = detail.work ?? (elsewhere ? { kind: "transcribing" as const } : null);
   if (writingNotes(detail)) return [{ kind: "working", text: "Writing notes…" }];
   const noProvider: NotesStatus[] =
     llmError && transcript ? [{ kind: "error", text: llmError }] : [];

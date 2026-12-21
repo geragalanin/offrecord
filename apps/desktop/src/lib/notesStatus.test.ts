@@ -15,13 +15,19 @@ const WORK: (MeetingWork | null)[] = [
 
 const facts = (
   work: MeetingWork | null,
-  over: { transcript?: Transcript | null; notes?: string; status?: StageStatus } = {},
+  over: {
+    transcript?: Transcript | null;
+    notes?: string;
+    status?: StageStatus;
+    transcribe?: StageStatus;
+  } = {},
 ) => ({
   work,
   transcript: over.transcript === undefined ? transcript : over.transcript,
   summary_markdown: over.notes ?? null,
   meeting: {
     stages: {
+      transcribe: { status: over.transcribe ?? "done" },
       summarize: {
         status: over.status ?? "pending",
         error: over.status === "failed" ? "HTTP 402" : undefined,
@@ -61,6 +67,11 @@ describe("notesStatus", () => {
     const todo = (work: MeetingWork | null) =>
       notesStatus(facts(work, { transcript: null }), null).some((s) => s.kind === "todo");
     expect(WORK.filter(todo)).toEqual([null]);
+    // By the command line tool, say: the app itself has no work with it.
+    const elsewhere = facts(null, { transcript: null, transcribe: "running" });
+    expect(notesStatus(elsewhere, null)).toEqual([
+      expect.objectContaining({ kind: "info", text: expect.stringContaining("being transcribed") }),
+    ]);
   });
 
   it("shows the error of earlier notes only when nothing is going on", () => {

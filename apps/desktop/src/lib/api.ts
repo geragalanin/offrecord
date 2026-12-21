@@ -63,6 +63,8 @@ export interface Template {
   description: string;
   prompt: string;
   builtin: boolean;
+  /** The user's version of a built-in one, which is back once it is deleted. */
+  customized: boolean;
 }
 
 export interface AppInfo {

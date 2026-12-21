@@ -272,8 +272,9 @@ notes → Default template** is the kind that new meetings get by themselves.
   transcript stays, and you can write notes again.
 
 Every time, notes are one more request to your AI notes provider. In the
-meeting's folder `summary.md` has the main notes, the newest of the kind that
-the meeting got first. Other kinds and earlier versions are in `notes/`.
+meeting's folder `summary.md` has the main notes: the newest of the kind that
+the meeting got first, or custom notes as long as there are no others. Other
+kinds and earlier versions are in `notes/`.
 
 ## 8. Sort recordings with tags
 

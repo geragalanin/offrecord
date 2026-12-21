@@ -262,6 +262,7 @@ const info: AppInfo = {
       description: "Summary, key points, decisions and next steps for any meeting",
       prompt: "…",
       builtin: true,
+      customized: false,
     },
     {
       id: "key-takeaways",
@@ -269,6 +270,7 @@ const info: AppInfo = {
       description: "The few insights and decisions that matter most",
       prompt: "…",
       builtin: true,
+      customized: false,
     },
     {
       id: "action-items",
@@ -276,6 +278,7 @@ const info: AppInfo = {
       description: "Who does what by when, with context",
       prompt: "…",
       builtin: true,
+      customized: false,
     },
     {
       id: "questions-answers",
@@ -283,6 +286,7 @@ const info: AppInfo = {
       description: "Every question asked and how it was answered",
       prompt: "…",
       builtin: true,
+      customized: false,
     },
   ],
   extension_id: "dliknlimicbmmofejghbldneclgkofel",
@@ -313,6 +317,9 @@ const info: AppInfo = {
     },
   ],
 };
+
+/** What comes back when the user's version of one is deleted. */
+const builtins = structuredClone(info.templates);
 
 const lines: [string, number, string][] = [
   [
@@ -755,7 +762,7 @@ function writeNotes(from: NotesFrom) {
     if (new URLSearchParams(location.search).get("notes") === "failed") {
       const error =
         "anthropic returned HTTP 400: You have reached your specified API usage limits.";
-      stages.summarize = { status: "failed", error };
+      stages.summarize = { status: "failed", error, updated_at: new Date().toISOString() };
     } else {
       stages.summarize = { status: "done" };
       const template = info.templates.find((t) => "template" in from && t.id === from.template);
@@ -783,6 +790,7 @@ function deleteNotes(at: string) {
   const newest = [...notes].reverse();
   const next =
     newest.find((v) => v.template === gone?.template) ??
+    newest.find((v) => info.templates.some((t) => t.id === v.template)) ??
     newest.find((v) => v.template) ??
     newest[0];
   if (gone?.main && next) next.main = true;
@@ -791,7 +799,8 @@ function deleteNotes(at: string) {
 
 function saveTemplate(name: string, prompt: string): string {
   const id = `mine-${info.templates.length}`;
-  info.templates.push({ id, name, description: "", prompt, builtin: false });
+  const own = { builtin: false, customized: false };
+  info.templates.push({ id, name, description: "", prompt, ...own });
   return id;
 }
 
@@ -1359,12 +1368,15 @@ export function install() {
       case "save_template": {
         const old = info.templates.find((t) => t.id === a.id);
         if (!old) return saveTemplate(String(a.name), String(a.prompt));
-        Object.assign(old, { ...a, builtin: false });
+        const customized = old.builtin || old.customized;
+        Object.assign(old, { ...a, builtin: false, customized });
         return old.id;
       }
-      case "delete_template":
-        info.templates = info.templates.filter((t) => t.id !== a.id);
+      case "delete_template": {
+        const original = builtins.find((t) => t.id === a.id);
+        info.templates = info.templates.flatMap((t) => (t.id === a.id ? (original ?? []) : t));
         return null;
+      }
       case "save_instructions": {
         const template = saveTemplate(String(a.name), String(a.instructions));
         for (const v of notes) {

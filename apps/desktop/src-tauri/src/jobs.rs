@@ -149,16 +149,40 @@ pub fn enqueue(state: &AppState, job: Job) -> bool {
         }
         state.unfinished.lock().expect("lock").add(&job);
     }
-    if let Job::Transcribe { dir, .. } = &job {
-        // It starts over, also after it was skipped.
-        let _ = Meeting::update(dir, |m| {
-            let stage = &mut m.stages.transcribe;
-            if stage.status != StageStatus::Running {
-                stage.set(StageStatus::Pending, None);
-            }
-        });
+    if let Some(dir) = job.dir() {
+        let _ = Meeting::update(dir, |m| start_over(&job, m));
     }
     state.jobs.send(job).is_ok()
+}
+
+/// Resets the stage of a job that is waiting from now on, also after it was
+/// done or skipped before. Not for names from the video, whose stage says
+/// whether they were ever read.
+fn start_over(job: &Job, m: &mut Meeting) {
+    let stages = &mut m.stages;
+    match job {
+        Job::Transcribe { .. } if stages.transcribe.status != StageStatus::Running => {
+            stages.transcribe.set(StageStatus::Pending, None);
+        }
+        Job::Summarize { from, .. } if stages.summarize.status != StageStatus::Running => {
+            stages.summarize.set(StageStatus::Pending, None);
+            stages.summarize_from = from.clone();
+        }
+        _ => {}
+    }
+}
+
+/// Whether a job of the last launch needs no more work although it is on the
+/// list: the app ended between the result and the list, or the user skipped it.
+/// While it waited its stage said something else ([`start_over`]). Otherwise
+/// notes would be written, and paid for, twice.
+fn is_over(job: &Job, m: &Meeting) -> bool {
+    let stage = match job {
+        Job::Transcribe { .. } => &m.stages.transcribe,
+        Job::Summarize { .. } => &m.stages.summarize,
+        Job::Finalize(_) | Job::NameSpeakers { .. } => return false,
+    };
+    matches!(stage.status, StageStatus::Done | StageStatus::Skipped)
 }
 
 /// The meeting's job is done, and it can get another.
@@ -596,13 +620,7 @@ pub fn resume_interrupted(state: &AppState) {
         if !is_indexed {
             state.reindex(&dir);
         }
-        // Waiting for a transcription resets the stage. If it says otherwise,
-        // the app ended between the result and the list, or the user skipped it.
-        let is_over = matches!(job, Job::Transcribe { .. })
-            && matches!(
-                meeting.stages.transcribe.status,
-                StageStatus::Done | StageStatus::Skipped
-            );
+        let is_over = is_over(&job, &meeting);
         let stage: fn(&mut Meeting) -> &mut Stage = match &job {
             Job::Transcribe { .. } => |m| &mut m.stages.transcribe,
             Job::NameSpeakers { .. } => |m| &mut m.stages.speakers,
@@ -753,6 +771,35 @@ mod tests {
             let json = format!(r#"{{"summarize":{{"id":"c","dir":"/lib/c","template":{saved}}}}}"#);
             assert_eq!(serde_json::from_str::<Job>(&json).unwrap(), job(from));
         }
+    }
+
+    #[test]
+    fn a_job_that_is_done_does_not_run_again() {
+        let (id, dir) = ("c".to_string(), PathBuf::from("/lib/c"));
+        let from = Some(NotesFrom::Template("sales-call".into()));
+        let notes = Job::Summarize {
+            id: id.clone(),
+            dir: dir.clone(),
+            from: from.clone(),
+        };
+        let mut m = Meeting::new("Call", Source::Recorded, Timestamp::now());
+        // Notes that were there before are not what the job waits to write.
+        m.stages.summarize = Stage::done();
+        start_over(&notes, &mut m);
+        assert_eq!(m.stages.summarize.status, StageStatus::Pending);
+        assert_eq!(m.stages.summarize_from, from);
+        for (status, over) in [
+            (StageStatus::Pending, false),
+            (StageStatus::Running, false),
+            // It may work the next time.
+            (StageStatus::Failed, false),
+            (StageStatus::Done, true),
+            (StageStatus::Skipped, true),
+        ] {
+            m.stages.summarize.set(status, None);
+            assert_eq!(is_over(&notes, &m), over, "{status:?}");
+        }
+        assert!(!is_over(&Job::Transcribe { id, dir }, &m));
     }
 
     #[test]

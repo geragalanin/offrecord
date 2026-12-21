@@ -468,8 +468,17 @@ async fn a_meeting_keeps_notes_of_every_kind_and_their_versions() {
 
     // The one in Settings, two more kinds, and the first again.
     for from in [None, template("action-items"), words, None] {
-        summarize_meeting(&dir, &cfg, from).await.0.unwrap();
+        let (notes, records) = summarize_meeting(&dir, &cfg, from).await;
+        notes.unwrap();
+        // Usage lists the meeting under its own title, not that of a poem.
+        let title = records[0].meeting_title.as_deref();
+        assert_eq!(title, Some("Release planning"));
     }
+    let transcript = std::fs::read_to_string(dir.join("transcript.md")).unwrap();
+    assert!(
+        transcript.starts_with("# Release planning\n"),
+        "{transcript}"
+    );
     let m = Meeting::load(&dir).unwrap();
     assert_eq!(m.title, "Release planning", "only the main notes name it");
     let mut versions = note_files::versions(&dir, &m);

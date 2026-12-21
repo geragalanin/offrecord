@@ -1036,11 +1036,12 @@ pub fn delete_notes(app: AppHandle, id: String, at: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let at = time::parse(&at).map_err(err)?;
     let dir = meeting_dir(&state, &id)?;
-    // Gone already (in Finder, on another computer) is as good.
-    note_files::delete(&dir, at).map_err(err)?;
+    let deleted = note_files::delete(&dir, at);
+    // After an error too: a part of it may be done.
     state.reindex(&dir);
     changed(&app, Some(id));
-    Ok(())
+    // Gone already (in Finder, on another computer) is as good.
+    deleted.map(drop).map_err(err)
 }
 
 /// Makes a template of the instructions that a meeting's notes were written

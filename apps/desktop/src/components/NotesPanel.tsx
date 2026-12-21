@@ -28,14 +28,16 @@ import {
   isWriting,
   type Kind,
   kindFrom,
+  NO_TEMPLATE,
   type NotesKind,
   notesView,
   outdated,
   type Picked,
   usualKind,
-  writtenFrom,
 } from "../lib/notes";
-import { isComing, notesStatus } from "../lib/notesStatus";
+import { isComing, notesStatus, whyNotNow } from "../lib/notesStatus";
+import { showStart } from "../lib/scroll";
+import { markTimes } from "../lib/times";
 import { ProducedBy } from "./ProducedBy";
 import { Button, Dialog, Input, Notice, Select, Spinner, Textarea } from "./ui";
 
@@ -47,9 +49,9 @@ const optionOf = (kind: Kind) => (kind === null ? "custom" : `template:${kind}`)
 
 /** What there is of a kind, at the end of its line in the list. */
 function stateOf({ kind, versions }: NotesKind, failed: NotesFrom | null): string | undefined {
+  if (failed && kindFrom(failed) === kind) return "Failed";
   if (versions.length > 1) return `${versions.length} versions`;
-  if (versions.length) return "Written";
-  return failed && kindFrom(failed) === kind ? "Failed" : undefined;
+  return versions.length ? "Written" : undefined;
 }
 
 /**
@@ -62,6 +64,7 @@ export function NotesPanel({
   picked,
   onPick,
   found,
+  since,
   onSeek,
 }: {
   detail: MeetingDetail;
@@ -70,25 +73,26 @@ export function NotesPanel({
   onPick: (picked: Picked) => void;
   /** Text that a search found in the notes. */
   found?: string;
+  /** When the page was opened. */
+  since: number;
   onSeek: Seek;
 }) {
   const { meeting } = detail;
-  const { kinds, shown, version, index } = notesView(detail, info, picked, found);
+  const client = useQueryClient();
+  const { kinds, shown, version, index, attempt } = notesView(detail, info, picked, found);
   const [error, setError] = useState<string | null>(null);
+  /** Between a click and the page knowing about it: a second one would ask twice. */
+  const [sending, setSending] = useState(false);
   /** Own instructions being typed; `null` while nobody does. */
   const [asking, setAsking] = useState<string | null>(null);
   const opensDialog = useRef(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Deleting | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
-  const failed = failedFrom(detail);
-  const run = writtenFrom(detail) ?? failed;
   /** The words on the screen: of this version, or of notes that aren't there yet. */
-  const words =
-    shown.kind !== null
-      ? undefined
-      : (version?.instructions ?? (run && "instructions" in run ? run.instructions : undefined));
-  /** What to write this kind from; nothing for a template that was deleted. */
+  const words = shown.kind === null ? (version ? version.instructions : attempt) : undefined;
+  /** What to write this kind from; nothing without its template. */
   const from: NotesFrom | null =
     words != null
       ? { instructions: words }
@@ -100,12 +104,24 @@ export function NotesPanel({
     kinds.find((k) => k.kind === kind)?.name ?? (kind === null ? CUSTOM_NOTES : kind);
   const usual = usualKind(detail, info);
   const status = { kind: shown.kind, written: !!version, usual, nameOf };
-  const said = notesStatus(detail, info.llm_error, status);
   const writing = isWriting(detail);
   const coming = isComing(detail, status);
-  const canWrite = !!detail.transcript && !info.llm_error && !detail.work && !writing;
-  const isNewest = index === shown.versions.length - 1;
+  const blocked = whyNotNow(detail, info.llm_error);
+  const canWrite = !blocked && !sending;
+  const isNewest = index === shown.versions.length - 1 && attempt === undefined;
   const old = version && isNewest && canWrite ? outdated(version, meeting) : null;
+  const failed = failedFrom(detail);
+  const isFailed = !!failed && kindFrom(failed) === shown.kind;
+  const failedAt = Date.parse(meeting.stages.summarize.updated_at ?? "");
+  /** Others that failed while the page was open: nothing on the screen tells. */
+  const missed = failed && !isFailed && failedAt > since ? kindFrom(failed) : undefined;
+
+  // Notes that come from elsewhere (the command line tool, another computer)
+  // don't take the place of the ones the user is reading.
+  const isReading = !picked && !!version;
+  useEffect(() => {
+    if (isReading) onPick({ kind: shown.kind });
+  }, [isReading, shown.kind, onPick]);
 
   const pick = (next: Picked) => {
     setError(null);
@@ -113,17 +129,24 @@ export function NotesPanel({
   };
   const write = async (from: NotesFrom) => {
     setError(null);
-    await api.summarize(meeting.id, from);
-    onPick({ kind: kindFrom(from) });
+    setSending(true);
+    try {
+      await api.summarize(meeting.id, from);
+      // The page knows what is being written before it goes there.
+      await client.invalidateQueries({ queryKey: keys.meeting(meeting.id) });
+      onPick({ kind: kindFrom(from) });
+    } finally {
+      setSending(false);
+    }
   };
   const writeAgain = () => {
     if (from) void write(from).catch((e) => setError(errorText(e)));
   };
 
-  // Make "[12:05]" timestamps in notes clickable. Links open in the browser:
-  // a plain one would take the app's own window to the website.
   const components = useMemo(
     () => ({
+      // Links open in the browser: a plain one would take the app's own window
+      // to the website.
       a: ({ href, children }: { href?: string; children?: ReactNode }) => (
         <a href={href} target="_blank" rel="noreferrer">
           {children}
@@ -132,24 +155,32 @@ export function NotesPanel({
       // Never loaded: the notes are written from what others said, and the
       // address of a picture could carry some of it to a website.
       img: ({ alt }: { alt?: string }) => (alt ? <em>{alt}</em> : null),
-      p: ({ children }: { children?: ReactNode }) => <p>{linkTimes(children, onSeek)}</p>,
-      li: ({ children }: { children?: ReactNode }) => <li>{linkTimes(children, onSeek)}</li>,
+      // `[12:05]` in the notes plays that moment.
+      time: ({ children }: { children?: ReactNode }) => {
+        const ms = parseTimestamp(String(children));
+        if (ms === null) return <>{children}</>;
+        return (
+          <button
+            type="button"
+            onClick={() => onSeek(ms)}
+            className="tabular rounded px-1 text-[12px] font-normal text-fg-muted ring-1 ring-border hover:text-fg"
+          >
+            {children}
+          </button>
+        );
+      },
     }),
     [onSeek],
   );
 
   return (
-    <div className="flex flex-col gap-4">
+    <div ref={panelRef} className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <Select
           ariaLabel="Kind of notes"
           value={optionOf(shown.kind)}
           onChange={(value) => {
-            if (value === NEW) {
-              opensDialog.current = true;
-              setAsking("");
-              return;
-            }
+            opensDialog.current = value === NEW;
             const kind = kinds.find((k) => optionOf(k.kind) === value);
             if (kind) pick({ kind: kind.kind });
           }}
@@ -167,9 +198,10 @@ export function NotesPanel({
               divided: true,
             },
           ]}
-          onCloseAutoFocus={(e) => {
-            // The list would take the focus from the field of the dialog.
-            if (opensDialog.current) e.preventDefault();
+          onCloseAutoFocus={() => {
+            // Only now: the list gives the focus back to its button, and would
+            // take it from the dialog.
+            if (opensDialog.current) setAsking("");
             opensDialog.current = false;
           }}
           className="w-48"
@@ -185,16 +217,28 @@ export function NotesPanel({
             Regenerate
           </Button>
         ) : null}
-        {version && shown.versions.length > 1 ? (
-          <Versions
-            versions={shown.versions}
-            index={index}
-            onPick={(v) => pick({ kind: shown.kind, at: v.at })}
-          />
-        ) : null}
+        {version && !from ? <span className="text-[12px] text-fg-muted">{NO_TEMPLATE}</span> : null}
+        <Versions
+          versions={shown.versions}
+          index={index}
+          hasAttempt={attempt !== undefined}
+          onPick={(at) => pick({ kind: shown.kind, at })}
+        />
       </div>
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {said.map(({ kind, text }) =>
+      {missed !== undefined ? (
+        <Notice tone="danger">
+          “{nameOf(missed)}” couldn't be written.{" "}
+          <button
+            type="button"
+            onClick={() => pick({ kind: missed })}
+            className="font-medium underline"
+          >
+            Show why
+          </button>
+        </Notice>
+      ) : null}
+      {notesStatus(detail, info.llm_error, status).map(({ kind, text }) =>
         kind === "error" ? (
           <Notice key={text} tone="danger">
             <AlertCircle className="mr-1.5 inline h-3.5 w-3.5" />
@@ -232,7 +276,11 @@ export function NotesPanel({
       {version ? (
         <>
           <article className="prose-notes selectable text-[14px]">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              rehypePlugins={[markTimes]}
+              components={components}
+            >
               {version.markdown}
             </ReactMarkdown>
           </article>
@@ -242,7 +290,7 @@ export function NotesPanel({
               type="button"
               onClick={() => setDeleting(toDelete(shown, version, index))}
               title={shown.versions.length > 1 ? "Delete this version" : "Delete these notes"}
-              className="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-subtle hover:bg-subtle hover:text-fg"
+              className="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-fg-muted hover:bg-subtle hover:text-fg"
             >
               <Trash2 className="h-3 w-3" />
               Delete
@@ -252,15 +300,17 @@ export function NotesPanel({
       ) : detail.transcript && !coming && from ? (
         <NotWritten
           about={shown.template && shown.about}
-          label={failed && kindFrom(failed) === shown.kind ? "Try again" : "Write notes"}
+          label={isFailed ? "Try again" : "Write notes"}
           disabled={!canWrite}
           onWrite={writeAgain}
         />
       ) : null}
 
       <CustomNotesDialog
+        meetingId={meeting.id}
         text={asking}
-        blocked={canWrite ? null : (said[0]?.text ?? "Wait until processing finishes.")}
+        written={detail.notes}
+        blocked={blocked}
         onClose={() => setAsking(null)}
         onWrite={write}
       />
@@ -274,31 +324,45 @@ export function NotesPanel({
         meetingId={meeting.id}
         notes={deleting}
         onClose={() => setDeleting(null)}
-        onDeleted={() => pick({ kind: shown.kind })}
+        onDeleted={() => {
+          pick({ kind: shown.kind });
+          // The button is at the end of the notes. There, what comes up in
+          // their place would look as if nothing had happened.
+          showStart(panelRef.current);
+        }}
       />
     </div>
   );
 }
 
-/** Goes through the versions of one kind, the newest last. */
+/**
+ * Goes through the versions of one kind, the newest last. After them come own
+ * instructions that have no notes yet, if there are any. Nothing for a single one.
+ */
 function Versions({
   versions,
   index,
+  hasAttempt,
   onPick,
 }: {
   versions: NotesVersion[];
   index: number;
-  onPick: (version: NotesVersion) => void;
+  hasAttempt: boolean;
+  /** When the version was written; nothing for the one that isn't yet. */
+  onPick: (at: string | undefined) => void;
 }) {
+  const count = versions.length + (hasAttempt ? 1 : 0);
+  // A kind without notes, or with one version of them.
+  if (count < 2 || index < 0) return null;
   const step = (to: number, label: string, icon: ReactNode) => {
-    const version = versions[to];
+    const at = versions[to]?.at;
     return (
       <button
         type="button"
         aria-label={label}
-        title={version ? `${label}, ${formatDateTime(version.at)}` : undefined}
-        disabled={!version}
-        onClick={() => version && onPick(version)}
+        title={at ? `${label}, ${formatDateTime(at)}` : label}
+        disabled={to < 0 || to >= count}
+        onClick={() => onPick(at)}
         className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-subtle hover:text-fg disabled:pointer-events-none disabled:opacity-40"
       >
         {icon}
@@ -309,7 +373,7 @@ function Versions({
     <div className="ml-auto flex items-center text-[12px] text-fg-muted">
       {step(index - 1, "Earlier version", <ChevronLeft className="h-3.5 w-3.5" />)}
       <span className="tabular" aria-live="polite">
-        Version {index + 1} of {versions.length}
+        {index < versions.length ? `Version ${index + 1} of ${versions.length}` : "Not written yet"}
       </span>
       {step(index + 1, "Later version", <ChevronRight className="h-3.5 w-3.5" />)}
     </div>
@@ -374,17 +438,33 @@ function NotWritten({
 }
 
 /**
+ * What was typed into the dialog and has no notes yet, per meeting: `text` in
+ * place of `base`, the words it started with. It stays when the dialog is closed
+ * by accident, for a look at the transcript, and when writing fails.
+ */
+const drafts = new Map<string, { base: string; text: string }>();
+
+/** For a field that opens with text in it: typing goes on after that. */
+const caretAtEnd = (field: HTMLTextAreaElement | null) =>
+  field?.setSelectionRange(field.value.length, field.value.length);
+
+/**
  * Asks for notes in the user's own words: for this meeting only, or as a new
  * template. `text` is what to change, empty for new ones, `null` while it is
  * closed.
  */
 function CustomNotesDialog({
+  meetingId,
   text,
+  written,
   blocked,
   onClose,
   onWrite,
 }: {
+  meetingId: string;
   text: string | null;
+  /** The notes there are: their instructions are no drafts any more. */
+  written: NotesVersion[];
   /** Why nothing can be written now. */
   blocked: string | null;
   onClose: () => void;
@@ -394,37 +474,44 @@ function CustomNotesDialog({
   const [words, setWords] = useState("");
   const [keep, setKeep] = useState(false);
   const [name, setName] = useState("");
+  /** The template it was saved as, when writing failed after that. */
+  const [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** New ones that were typed and not sent: a click next to the dialog closes it. */
-  const draft = useRef("");
-  useEffect(() => {
-    if (text === null) return;
-    setWords(text || draft.current);
-    setKeep(false);
-    setName("");
-    setError(null);
-  }, [text]);
+  const [wasText, setWasText] = useState<string | null>(null);
+  if (text !== wasText) {
+    setWasText(text);
+    if (text !== null) {
+      const draft = drafts.get(meetingId);
+      const isDone = written.some((v) => v.instructions === draft?.text.trim());
+      setWords(draft && draft.base === text && !isDone ? draft.text : text);
+      setKeep(false);
+      setName("");
+      setSaved("");
+      setError(null);
+    }
+  }
 
+  const instructions = words.trim();
+  const isReady = !blocked && !!instructions && (!keep || !!name.trim());
   const submit = async () => {
-    const instructions = words.trim();
-    if (busy || blocked || !instructions || (keep && !name.trim())) return;
+    if (busy || !isReady) return;
     setBusy(true);
     setError(null);
     try {
       if (keep) {
         const template = await api.saveTemplate({
-          id: "",
+          id: saved,
           name,
           description: "",
           prompt: instructions,
         });
-        // It is saved, also when writing fails: not once more at the next try.
-        setKeep(false);
+        // Another try changes it, and doesn't make a second one.
+        setSaved(template);
+        drafts.delete(meetingId);
         await client.invalidateQueries({ queryKey: keys.app });
         await onWrite({ template });
       } else await onWrite({ instructions });
-      draft.current = "";
       onClose();
     } catch (e) {
       setError(errorText(e));
@@ -444,13 +531,19 @@ function CustomNotesDialog({
       width="max-w-xl"
       footer={
         <>
-          <Button onClick={onClose} disabled={busy}>
+          <Button
+            onClick={() => {
+              drafts.delete(meetingId);
+              onClose();
+            }}
+            disabled={busy}
+          >
             Cancel
           </Button>
           <Button
             variant="primary"
             loading={busy}
-            disabled={!!blocked || !words.trim() || (keep && !name.trim())}
+            disabled={!isReady}
             onClick={() => void submit()}
           >
             Write notes
@@ -459,12 +552,13 @@ function CustomNotesDialog({
       }
     >
       <Textarea
+        ref={caretAtEnd}
         autoFocus
         rows={6}
         value={words}
         onChange={(e) => {
           setWords(e.target.value);
-          if (!text) draft.current = e.target.value;
+          drafts.set(meetingId, { base: text ?? "", text: e.target.value });
         }}
         aria-label="What to write"
         placeholder="A short follow-up email to the client: what we agreed on, who does what, and when we talk next."
@@ -496,7 +590,7 @@ function CustomNotesDialog({
           className="mt-3"
         />
       ) : null}
-      {blocked ? <Notice className="mt-3">{blocked}</Notice> : null}
+      {blocked && !busy ? <Notice className="mt-3">{blocked}</Notice> : null}
       {error ? (
         <Notice tone="danger" className="mt-3">
           {error}
@@ -605,7 +699,9 @@ function toDelete(k: NotesKind, { at }: NotesVersion, index: number): Deleting {
     ? {
         at,
         title: `Delete version ${index + 1} of “${k.name}”?`,
-        text: `Written on ${formatDateTime(at)}. It will be deleted for good; the other versions stay.`,
+        text: `Written on ${formatDateTime(at)}. It will be deleted for good; the other ${
+          k.versions.length > 2 ? "versions stay" : "version stays"
+        }.`,
       }
     : {
         at,
@@ -669,30 +765,4 @@ function DeleteNotesDialog({
       {error ? <Notice tone="danger">{error}</Notice> : null}
     </Dialog>
   );
-}
-
-/** Replaces `[mm:ss]` in text children with buttons that seek. */
-function linkTimes(children: ReactNode, onSeek: Seek): ReactNode {
-  const walk = (node: ReactNode): ReactNode => {
-    if (typeof node !== "string") return node;
-    const parts = node.split(/(\[\d{1,2}:\d{2}(?::\d{2})?\])/g);
-    if (parts.length === 1) return node;
-    return parts.map((p, i) => {
-      const ms = /^\[\d/.test(p) ? parseTimestamp(p) : null;
-      return ms == null ? (
-        p
-      ) : (
-        <button
-          // biome-ignore lint/suspicious/noArrayIndexKey: split of one string
-          key={i}
-          type="button"
-          onClick={() => onSeek(ms)}
-          className="tabular rounded px-1 text-[12px] text-fg-muted ring-1 ring-border hover:text-fg"
-        >
-          {p.slice(1, -1)}
-        </button>
-      );
-    });
-  };
-  return Array.isArray(children) ? children.map(walk) : walk(children);
 }

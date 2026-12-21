@@ -177,7 +177,9 @@ Rules:
   being on the list is left alone for six hours. A stage that was
   running each time the app ended without quitting, three times in a row, fails
   instead: it may be what makes the app crash, and each try pays for its
-  requests again.
+  requests again. A job that waits resets the stage it is about, so one that
+  is done when the app starts was finished just before it ended, and isn't
+  done, and paid for, twice.
 - Importing copies (or moves) the file as it is, with two exceptions. If
   either fails, the file is imported as it was; only a full disk fails the
   import. Files are imported one after another (`imports.rs` in the app);
@@ -251,11 +253,11 @@ Rules:
     has other things in it.
 - The app rebuilds the index at launch (a damaged one is deleted and starts
   over) and then checks the library folder every 5 seconds (`spawn_library_watcher` in `jobs.rs`). Meeting folders
-  that appeared, changed (`meeting.json`, `transcript.json`, `summary.md` or
-  the folder `notes/` has another modification time, also an older one: a sync
-  tool may bring the transcript after `meeting.json`), were renamed or were deleted outside the app
-  (the CLI, Finder, a synced folder) are re-indexed or dropped, and the UI
-  gets `library-changed`. Polling instead of file system events: it works
+  that appeared, changed (`meeting.json`, `transcript.json`, `summary.md`, the
+  folder `notes/` or a file in it has another modification time, also an older
+  one: a sync tool may bring the transcript after `meeting.json`), were renamed
+  or were deleted outside the app (the CLI, Finder, a synced folder) are
+  re-indexed or dropped, and the UI gets `library-changed`. Polling instead of file system events: it works
   the same on every platform and on network or synced folders, and a stat
   per file every few seconds costs little.
 
@@ -1373,10 +1375,14 @@ provider that did the work and the failed attempts are recorded in
 ## Notes
 
 Templates are Markdown files with front matter; templates in
-`<app data>/templates` replace built-ins with the same id. Two clients cover
-all providers: Anthropic Messages and OpenAI-compatible Chat Completions
-(OpenAI, xAI, Gemini, OpenRouter, Ollama, LM Studio). An empty answer is asked
-for once more.
+`<app data>/templates` replace built-ins with the same id. The id of a new one
+ends in random characters, so none ever comes back: notes know by the id what
+they were written from, and those of a deleted template would become the new
+one's.
+
+Two clients cover all providers: Anthropic Messages and OpenAI-compatible Chat
+Completions (OpenAI, xAI, Gemini, OpenRouter, Ollama, LM Studio). An empty
+answer is asked for once more.
 
 ### Kinds and versions
 
@@ -1389,6 +1395,9 @@ writing them again never replaces what was there (`offrecord_core::note_files`).
   somebody asks for its action items as well. Everything else is in `notes/`,
   two files per version, named by when and what:
   `2026-12-22 15.12.40 Key takeaways.md` and `.json`.
+- **Some give up that place** to the next notes from a template: those of a
+  template that was deleted, which nothing can write again after a new
+  transcript, and those by the user's own instructions (see below).
 - **Only the main notes name the meeting** (unless the user did). With several
   kinds the title would change with each.
 - **A version tells about itself.** Its JSON says who wrote it, when and from
@@ -1399,15 +1408,21 @@ writing them again never replaces what was there (`offrecord_core::note_files`).
   Finder. A `notes.json` from before versions has no `written`; `meeting.json`
   (`summary`) tells then.
 - **Told apart by time.** When a version was written is its id, which stays the
-  same when it moves. New main notes are saved after a copy of the old ones is
-  in `notes/`, so a crash in between leaves a version in both places and never
-  nowhere; it counts once. What the user changed in `summary.md` by hand goes
-  along.
+  same when it moves.
+- **A change that stops half-way loses nothing.** New notes are complete in
+  `notes/` before anything else happens, since they are paid for. Then the old
+  main notes are copied there, and only then the new ones take `summary.md`
+  (`settle`). So after a crash, on a full disk, or while another program holds
+  `summary.md` open on Windows, a version is in both places at worst. It counts
+  once, and the next change goes on from there. What the user changed in
+  `summary.md` by hand goes along, in the encoding their editor chose, and when
+  the file can't be read just now, nothing is written over it.
 - **Deleting is for good**, not into the Trash: the files' names there would
   mean nothing, and the transcript can give notes again. After the main notes
-  the next take their place: an earlier version of the same kind, else the
-  newest of another. After the last ones the stage becomes `skipped`, so
-  nothing writes notes again by itself, except after a new transcript.
+  the next take their place: an earlier version of the same kind, or else the
+  newest from a template, if possible one that still exists, or else custom
+  notes. After the last ones the stage becomes `skipped`, so nothing writes
+  notes again by itself, except after a new transcript.
 - **Automatic notes** are of the main notes' template, also after the meeting
   is transcribed again, or else of the one in Settings (`note_files::usual`;
   the general notes if that template was deleted).
@@ -1431,6 +1446,11 @@ of that template (`note_files::move_to_template`).
   keep side by side are what templates are for.
 - They can be anything, such as an email. So they are the main notes only while
   there are no others, and then give up the place.
+- The words don't get lost on the way. While notes are written from them, or
+  when that failed, they stand after the versions as **Not written yet**, with
+  **Try again**. What was typed into the dialog is still there when it was
+  closed by accident, or for a look at the transcript, until **Cancel** or until
+  the app quits.
 - The words are asked for like a template of the user's own, down to the same
   sentences around them (`notes::instruction`): saved as a template they go on
   giving the same. Unlike the built-in ones, both may name a language of their
@@ -1442,16 +1462,21 @@ of that template (`note_files::move_to_template`).
 
 The list of kinds (`NotesPanel.tsx`, with its logic in `lib/notes.ts`) says
 what there is of each. A kind without notes says so and offers to write it;
-looking at a kind never writes it. The tab opens with the notes written last,
-and keeps what the user picked while they look into the transcript. One kind is
-written at a time, and others can be read meanwhile.
+looking at a kind never writes it. The tab opens with the notes that a search
+found, or else with what happened last: notes that are being written, that
+failed (unless they would hide others behind an error), or that were written
+last. From then on it stays with what the user reads or picks, also while they
+look into the transcript and when other notes arrive, such as from another
+computer. One kind is written at a time, and others can be read meanwhile. When
+those fail while the page is open, a line says so and leads to the reason.
 
 Several versions are rare, so nothing about them shows before the second one.
 Then **‹ Version 2 of 2 ›** stands in one line with **Regenerate**, which makes
 them. Below the notes it would move with their length, and comparing two
-versions would mean scrolling each time. **Delete** is there, next to who wrote
-the notes and when. When the newest version is older than the transcript, or
-than names read from the video, a line above the notes says so.
+versions would mean scrolling each time. **Delete** is rarer still and stands at
+the end of the notes, next to who wrote them and when. When the newest version
+is older than the transcript, or than names read from the video, a line above
+the notes says so.
 
 ## Usage and costs
 

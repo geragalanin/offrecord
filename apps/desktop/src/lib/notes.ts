@@ -3,10 +3,10 @@ import type { AppInfo, MeetingDetail, NotesFrom, NotesVersion, Template } from "
 /** A kind of notes: a template's id, or `null` for the user's own instructions. */
 export type Kind = string | null;
 
-/** What the user chose to look at: a kind, and an earlier version of it. */
+/** What the user chose to look at: a kind, and one version of it. */
 export interface Picked {
   kind: Kind;
-  /** When that version was written; without it, the newest. */
+  /** When that version was written. Without it, the newest there is. */
   at?: string;
 }
 
@@ -20,7 +20,8 @@ export interface NotesKind {
   name: string;
   /** What these notes are, in a line. */
   about: string;
-  /** Not there for own instructions, and for a template deleted since. */
+  /** Not there for own instructions, and for a template that was deleted or
+   * belongs to another computer with the same library. */
   template?: Template;
   /** The oldest first. */
   versions: NotesVersion[];
@@ -66,6 +67,9 @@ export function firstWords(text: string, max = 64): string {
   return `${space > max / 2 ? cut.slice(0, space) : cut.trimEnd()}…`;
 }
 
+/** Why notes of a kind can't be written again. */
+export const NO_TEMPLATE = "Its template isn't on this computer";
+
 /** What a template is for: one made of own instructions has no description. */
 export const aboutTemplate = (t: Template) => t.description || firstWords(t.prompt);
 
@@ -85,15 +89,26 @@ export function notesKinds(detail: Facts, templates: Template[]): NotesKind[] {
   };
   for (const v of [...detail.notes].reverse()) {
     const kind = kindOf(v);
-    if (kind !== null) add(kind, v.template_name ?? kind, "Its template was deleted");
+    if (kind !== null) add(kind, v.template_name ?? kind, NO_TEMPLATE);
   }
   // Also before the first ones are there: they are being written, or failed.
   const asked = writtenFrom(detail) ?? failedFrom(detail);
   const words =
-    of(null).at(-1)?.instructions ??
-    (asked && "instructions" in asked ? asked.instructions : undefined);
+    asked && "instructions" in asked ? asked.instructions : of(null).at(-1)?.instructions;
   if (words != null) add(null, CUSTOM_NOTES, firstWords(words));
   return kinds;
+}
+
+/** The kind of the main notes (`note_files::current` has them first). */
+function mainKind(notes: NotesVersion[], templates: Template[]): Kind | undefined {
+  const newest = [...notes].reverse();
+  const main =
+    notes.find((v) => v.main) ??
+    // Without `summary.md`, as `note_files::lead` picks the next.
+    newest.find((v) => templates.some((t) => t.id === kindOf(v))) ??
+    newest.find((v) => kindOf(v) !== null) ??
+    newest[0];
+  return main && kindOf(main);
 }
 
 /**
@@ -101,12 +116,15 @@ export function notesKinds(detail: Facts, templates: Template[]): NotesKind[] {
  * notes, or the one in Settings (`note_files::usual` decides the same).
  */
 export function usualKind(detail: Pick<Facts, "notes">, info: Settings): string {
-  const main = detail.notes.find((v) => v.main);
-  const wanted = [main && kindOf(main), info.config.summary.template];
+  const wanted = [mainKind(detail.notes, info.templates), info.config.summary.template];
   return (
     wanted.find((id): id is string => info.templates.some((t) => t.id === id)) ?? DEFAULT_TEMPLATE
   );
 }
+
+/** The kind that writing the main notes again gives (`note_files::again`). */
+export const againKind = (detail: Pick<Facts, "notes">, info: Settings): Kind =>
+  mainKind(detail.notes, info.templates) === null ? null : usualKind(detail, info);
 
 /**
  * What a search found in the notes, from the piece of them it shows: the line
@@ -132,15 +150,21 @@ function kindWith(found: string | undefined, kinds: NotesKind[]): Kind | undefin
 export interface NotesView {
   kinds: NotesKind[];
   shown: NotesKind;
-  /** Not there while this kind isn't written. */
+  /** Not there while these notes aren't written. */
   version?: NotesVersion;
   /** Which one it is among the versions of its kind, from 0. */
   index: number;
+  /**
+   * Own instructions that have no notes yet, because they are being written or
+   * failed. They come after the versions, as the one that isn't there.
+   */
+  attempt?: string;
 }
 
 /**
  * What the Notes tab shows. Until the user picks something: the notes that a
- * search found, or else the ones written last.
+ * search found, or else what happened last. That is a run, or one that failed
+ * (unless other notes would be hidden behind it), or the notes written last.
  */
 export function notesView(
   detail: Facts,
@@ -149,13 +173,16 @@ export function notesView(
   found?: string,
 ): NotesView {
   const kinds = notesKinds(detail, info.templates);
+  const versionsOf = (kind: Kind) => kinds.find((k) => k.kind === kind)?.versions ?? [];
+  const running = writtenFrom(detail);
+  const failed = failedFrom(detail);
   const last = detail.notes.at(-1);
-  const run = writtenFrom(detail) ?? failedFrom(detail);
   const wanted: (Kind | undefined)[] = [
     picked?.kind,
     kindWith(found, kinds),
+    running ? kindFrom(running) : undefined,
+    failed && (!last || versionsOf(kindFrom(failed)).length) ? kindFrom(failed) : undefined,
     last && kindOf(last),
-    run ? kindFrom(run) : undefined,
     usualKind(detail, info),
   ];
   const shown = wanted
@@ -165,10 +192,16 @@ export function notesView(
   // Without any template there is nothing to write from.
   if (!shown)
     return { kinds, shown: { kind: "", name: "Notes", about: "", versions: [] }, index: -1 };
+
   const { versions } = shown;
+  const run = running ?? failed;
+  const words = run && "instructions" in run ? run.instructions.trim() : undefined;
+  const isNew = shown.kind === null && words !== versions.at(-1)?.instructions;
+  const attempt = isNew ? words : undefined;
   const at = shown.kind === picked?.kind ? versions.findIndex((v) => v.at === picked.at) : -1;
-  const index = at < 0 ? versions.length - 1 : at;
-  return { kinds, shown, version: versions[index], index };
+  const newest = attempt === undefined ? versions.length - 1 : versions.length;
+  const index = at < 0 ? newest : at;
+  return { kinds, shown, version: versions[index], index, attempt };
 }
 
 /**

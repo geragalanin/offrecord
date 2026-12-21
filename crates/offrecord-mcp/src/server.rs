@@ -315,6 +315,22 @@ fn stage(s: StageStatus) -> String {
         .unwrap_or_default()
 }
 
+/// Notes of every kind, each with a name to ask for it by. Two templates can be
+/// called the same: the second of them has its id added.
+fn named(notes: Vec<note_files::Version>) -> Vec<(String, note_files::Version)> {
+    let mut out: Vec<(String, note_files::Version)> = Vec::new();
+    for v in notes {
+        let mut name = v.written.kind_name();
+        let is_taken = |(taken, _): &(String, _)| taken.to_lowercase() == name.to_lowercase();
+        if out.iter().any(is_taken) {
+            let id = v.written.by.template.as_deref();
+            name = format!("{name} ({})", id.unwrap_or("own instructions"));
+        }
+        out.push((name, v));
+    }
+    out
+}
+
 fn source(m: &Meeting) -> String {
     serde_json::to_value(m.source)
         .ok()
@@ -575,7 +591,7 @@ impl OffrecordServer {
             platform: m.platform.clone(),
             tags: m.tags.clone(),
             has_transcript: dir.join("transcript.json").is_file(),
-            has_notes: dir.join(SUMMARY_MD).is_file(),
+            has_notes: note_files::exist(dir),
         }
     }
 }
@@ -685,11 +701,8 @@ impl OffrecordServer {
         let m = Meeting::load(&dir).map_err(|e| e.to_string())?;
         let current = note_files::current(&dir, &m);
         let notes_status = stage(note_files::status(&m, &current));
-        let mut others: Vec<(String, note_files::Version)> = current
-            .into_iter()
-            .map(|v| (v.written.kind_name(), v))
-            .collect();
         // The main ones come first.
+        let mut others = named(current);
         let asked = p.notes.as_deref().map(str::trim).filter(|n| !n.is_empty());
         let is_asked = |name: &str| asked.is_none_or(|n| n.to_lowercase() == name.to_lowercase());
         let i = others.iter().position(|(name, _)| is_asked(name));
@@ -1340,16 +1353,18 @@ mod tests {
         let (tmp, server, id) = fixture();
         let year = tmp.path().join("lib/2026");
         let dir = year.join("2026-12-01 10.00 Budget review");
-        let write = |text: &str, template: Option<&str>, instructions: Option<&str>| {
+        /// A template's id and name.
+        type Of<'a> = Option<(&'a str, &'a str)>;
+        let write = |text: &str, template: Of<'_>, instructions: Option<&str>| {
             let written = note_files::Written {
                 by: offrecord_core::meeting::ProviderInfo {
                     provider: "x".into(),
                     model: "m".into(),
                     at: Timestamp::now(),
-                    template: template.map(|t| format!("test-{t}")),
+                    template: template.map(|(id, _)| id.into()),
                     failed: vec![],
                 },
-                template_name: template.map(String::from),
+                template_name: template.map(|(_, name)| name.into()),
                 instructions: instructions.map(String::from),
             };
             let notes = offrecord_core::notes::Notes {
@@ -1372,8 +1387,9 @@ mod tests {
         let json = serde_json::to_value(&details).unwrap();
         assert!(json.get("other_notes").is_none(), "{json}");
 
-        write("Anna sends the numbers.", Some("To do"), None);
-        write("Anna sends all numbers.", Some("To do"), None);
+        let todo = Some(("test-1", "To do"));
+        write("Anna sends the numbers.", todo, None);
+        write("Anna sends all numbers.", todo, None);
         write("Dear Anna…", None, Some("Write a letter."));
         let details = read(Some("")).await.unwrap_or_else(|e| panic!("{e}"));
         assert!(details.notes_markdown.unwrap().contains("Approved"));
@@ -1396,11 +1412,24 @@ mod tests {
             Some("Anna sends all numbers.\n")
         );
         assert_eq!(details.other_notes.len(), 2, "the main ones are other now");
+        // Another template with the same name can be read too.
+        write("Nothing to do.", Some(("test-2", "To Do")), None);
+        let details = read(None).await.unwrap_or_else(|e| panic!("{e}"));
+        let names: Vec<_> = details.other_notes.iter().map(|n| &n.name).collect();
+        assert_eq!(names, ["To Do", note_files::CUSTOM_NOTES, "To do (test-1)"]);
+        for (name, text) in [
+            ("to do", "Nothing to do.\n"),
+            ("To do (test-1)", "Anna sends all numbers.\n"),
+        ] {
+            let details = read(Some(name)).await.unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(details.notes_markdown.as_deref(), Some(text));
+        }
+
         let Err(error) = read(Some("Risks")).await else {
             panic!("expected an error");
         };
         assert!(error.contains("has no notes called `Risks`"), "{error}");
-        assert!(error.contains("`To do`"), "{error}");
+        assert!(error.contains("`To do (test-1)`"), "{error}");
 
         let Json(files) = server
             .get_recording_files(Parameters(IdParams { id: id.clone() }))
@@ -1412,7 +1441,21 @@ mod tests {
             .iter()
             .map(|path| std::fs::read_to_string(path).unwrap())
             .collect();
-        assert_eq!(newest, ["Dear Anna…\n", "Anna sends all numbers.\n"]);
+        assert_eq!(
+            newest,
+            [
+                "Nothing to do.\n",
+                "Dear Anna…\n",
+                "Anna sends all numbers.\n"
+            ]
+        );
+
+        // `summary.md` may be missing (deleted in Finder): there are still notes.
+        std::fs::remove_file(dir.join(SUMMARY_MD)).unwrap();
+        let details = read(None).await.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(details.notes_markdown.as_deref(), Some("Nothing to do.\n"));
+        let m = Meeting::load(&dir).unwrap();
+        assert!(OffrecordServer::summary_of(&m, &dir).has_notes);
     }
 
     /// Adds a three-hour meeting with a line every ten seconds.

@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { MeetingWork, NotesFrom, NotesVersion, Stage, Template } from "./api";
-import { firstWords, foundText, notesKinds, notesView, outdated, usualKind } from "./notes";
+import {
+  againKind,
+  firstWords,
+  foundText,
+  kindOf,
+  NO_TEMPLATE,
+  notesKinds,
+  notesView,
+  outdated,
+  type Picked,
+  usualKind,
+} from "./notes";
 
 const at = (hour: number) => `2026-12-22T${String(hour).padStart(2, "0")}:00:00.123456789Z`;
 const by = { provider: "anthropic", model: "m" };
@@ -35,6 +46,7 @@ const template = (id: string, name: string, over: Partial<Template> = {}): Templ
   description: `About ${name}`,
   prompt: "…",
   builtin: true,
+  customized: false,
   ...over,
 });
 const info = {
@@ -72,8 +84,7 @@ describe("the kinds of a meeting", () => {
       ["Custom notes", 1],
     ]);
     expect(kinds.map((k) => !!k.template)).toEqual([true, true, true, false, false]);
-    expect(kinds[2]?.about).toBe("Say who won.");
-    expect(kinds[4]?.about).toBe("An email");
+    expect(kinds.slice(2).map((k) => k.about)).toEqual(["Say who won.", NO_TEMPLATE, "An email"]);
   });
 
   it("have custom notes from when they are asked for", () => {
@@ -96,13 +107,28 @@ describe("the kinds of a meeting", () => {
     expect(usual([sales(0, { main: true })])).toBe("key-takeaways");
     const settings = { ...info, config: { summary: { template: "sales" } } };
     expect(usual([], settings)).toBe("general-notes");
+    // `summary.md` was deleted in Finder: the newest kind is the main one then.
+    expect(usual([sales(0), general(1), sales(2), custom(3, "An email")])).toBe("general-notes");
+  });
+
+  it("know what the main notes are written from again", () => {
+    const again = (...notes: NotesVersion[]) => againKind({ notes }, info);
+    expect(again(general(0, { main: true }), custom(1, "An email"))).toBe("general-notes");
+    expect(again({ ...custom(0, "An email"), main: true })).toBeNull();
+    // Its template is gone: others take the place.
+    expect(again(sales(0, { main: true }))).toBe("key-takeaways");
+    expect(again()).toBe("key-takeaways");
+  });
+
+  it("take a file that tells nothing about itself for general notes", () => {
+    expect(kindOf({ ...by, at: at(0), markdown: "# Hi", main: true })).toBe("general-notes");
   });
 });
 
 describe("the notes on the screen", () => {
   const notes = [general(1), sales(2), general(3), custom(4, "An email about pricing")];
-  const view = (...[d, picked, found]: [ReturnType<typeof detail>, unknown?, string?]) => {
-    const v = notesView(d, info, (picked ?? null) as Parameters<typeof notesView>[2], found);
+  const view = (d: ReturnType<typeof detail>, picked: Picked | null = null, found?: string) => {
+    const v = notesView(d, info, picked, found);
     return [v.shown.name, v.version?.at ?? null, v.index];
   };
 
@@ -129,10 +155,41 @@ describe("the notes on the screen", () => {
     expect(view(detail(left), { kind: "sales" })).toEqual(["General notes", at(3), 1]);
   });
 
-  it("are the usual kind in a meeting without notes, or the one that is on its way", () => {
+  it("are the usual kind in a meeting without notes", () => {
     expect(view(detail([]))).toEqual(["Key takeaways", null, -1]);
+  });
+
+  it("are the ones that are being written", () => {
     const running = { summarize: { status: "running" as const }, from: { template: "mine" } };
     expect(view(detail([], running))).toEqual(["My own", null, -1]);
+    expect(view(detail(notes, running))).toEqual(["My own", null, -1]);
+    const work = { kind: "writing_notes" as const, from: { template: "sales" } };
+    expect(view(detail(notes, { work }))).toEqual(["Sales call", at(2), 0]);
+  });
+
+  it("are the ones that failed, unless they would hide others", () => {
+    const failed = (from: NotesFrom) => ({ summarize: { status: "failed" as const }, from });
+    expect(view(detail([], failed({ template: "mine" })))[0]).toBe("My own");
+    expect(view(detail(notes, failed({ template: "mine" })))[0]).toBe("Custom notes");
+    expect(view(detail(notes, failed({ template: "sales" })))).toEqual(["Sales call", at(2), 0]);
+  });
+
+  it("leave a place for own instructions that have no notes yet", () => {
+    const from = { instructions: " A post " };
+    const tried = (over: Parameters<typeof detail>[1], picked: Picked | null = null) => {
+      const v = notesView(detail(notes, over), info, picked);
+      return [v.shown.name, v.version?.at ?? null, v.index, v.attempt];
+    };
+    const failed = { summarize: { status: "failed" as const }, from };
+    expect(tried(failed)).toEqual(["Custom notes", null, 1, "A post"]);
+    expect(tried({ summarize: { status: "running" }, from })).toEqual(tried(failed));
+    // The notes there are stay in reach.
+    expect(tried(failed, { kind: null, at: at(4) })).toEqual(["Custom notes", at(4), 0, "A post"]);
+    // The same words again: a new version of the same.
+    const again = { ...failed, from: { instructions: "An email about pricing" } };
+    expect(tried(again)).toEqual(["Custom notes", at(4), 0, undefined]);
+    // Other kinds have nothing to do with it.
+    expect(tried(failed, { kind: "sales" })).toEqual(["Sales call", at(2), 0, undefined]);
   });
 
   it("are the ones that a search found", () => {

@@ -26,6 +26,8 @@ pub struct Template {
     pub description: String,
     pub prompt: String,
     pub builtin: bool,
+    /// The user's version of a built-in one, which is back once it is deleted.
+    pub customized: bool,
 }
 
 const BUILTIN: &[&str] = &[
@@ -36,6 +38,8 @@ const BUILTIN: &[&str] = &[
 ];
 
 pub const DEFAULT_TEMPLATE: &str = "general-notes";
+/// Maximum characters of a template's name in its id.
+const MAX_ID_CHARS: usize = 40;
 
 /// Parses a template file; `None` if the front matter is missing an id.
 pub fn parse(text: &str, builtin: bool) -> Option<Template> {
@@ -66,6 +70,7 @@ pub fn parse(text: &str, builtin: bool) -> Option<Template> {
         description,
         prompt: body.to_string(),
         builtin,
+        customized: false,
     })
 }
 
@@ -97,7 +102,8 @@ pub fn list_with_user_dir(dir: &Path) -> Vec<Template> {
                 continue;
             };
             if let Some(existing) = out.iter_mut().find(|e| e.id == t.id) {
-                *existing = t;
+                let customized = existing.builtin || existing.customized;
+                *existing = Template { customized, ..t };
             } else {
                 out.push(t);
             }
@@ -106,28 +112,24 @@ pub fn list_with_user_dir(dir: &Path) -> Vec<Template> {
     out
 }
 
-/// An id for a new template with this name that none of `templates` has, so it
-/// replaces none of them. Ids are file names in plain letters, and a name in
-/// another script may leave nothing of itself.
-pub fn new_id(name: &str, templates: &[Template]) -> String {
+/// An id for a new template. Ids are file names in plain letters, and a name in
+/// another script may leave nothing of itself. The random end keeps an id from
+/// ever coming back: notes know by it what they were written from, and those of
+/// a deleted template would become the new one's.
+fn new_id(name: &str) -> String {
     let words: Vec<String> = name
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_ascii_lowercase)
         .collect();
-    let base = if words.is_empty() {
-        "template".to_string()
-    } else {
-        words.join("-")
-    };
-    let taken = |id: &str| templates.iter().any(|t| t.id == id);
-    let mut id = base.clone();
-    let mut n = 2;
-    while taken(&id) {
-        id = format!("{base}-{n}");
-        n += 1;
+    let mut base = words.join("-");
+    base.truncate(MAX_ID_CHARS);
+    if base.is_empty() {
+        base.push_str("template");
     }
-    id
+    let random = crate::meeting::new_id();
+    let end = &random[random.len() - 6..];
+    format!("{}-{end}", base.trim_end_matches('-'))
 }
 
 pub fn get(id: &str) -> Option<Template> {
@@ -150,7 +152,7 @@ fn save_in(
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let (name, description) = (one_line(name), one_line(description));
     let id = if id.trim().is_empty() {
-        new_id(&name, &list_with_user_dir(dir))
+        new_id(&name)
     } else {
         id.trim()
             .to_lowercase()
@@ -179,20 +181,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_templates_replace_none() {
-        let mut all = list_with_user_dir(Path::new("/nonexistent"));
-        assert_eq!(new_id("Sales: first call!", &all), "sales-first-call");
-        assert_eq!(new_id("General notes", &all), "general-notes-2");
-        for (name, id) in [("Интервью", "template"), ("Планёрка", "template-2")] {
-            assert_eq!(new_id(name, &all), id);
-            all.push(Template {
-                id: id.into(),
-                name: name.into(),
-                description: String::new(),
-                prompt: String::new(),
-                builtin: false,
-            });
+    fn an_id_is_never_given_twice() {
+        for (name, base) in [
+            ("Sales: first call!", "sales-first-call-"),
+            ("General notes", "general-notes-"),
+            ("Интервью", "template-"),
+            ("…", "template-"),
+        ] {
+            let ids = [new_id(name), new_id(name)];
+            assert_ne!(ids[0], ids[1]);
+            for id in ids {
+                assert_eq!(id.strip_prefix(base).map(str::len), Some(6), "{id}");
+            }
         }
+        let long = new_id(&"word ".repeat(100));
+        assert!(long.len() < 50 && !long.contains("--"), "{long}");
     }
 
     #[test]
@@ -200,14 +203,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let prompt = "Write an email.\n\n---\n\nname: not the header\n";
         let new = save_in(dir.path(), "", " Follow-up:\n email ", "", prompt).unwrap();
-        assert_eq!(new.id, "follow-up-email");
+        assert!(new.id.starts_with("follow-up-email-"));
         assert_eq!(new.name, "Follow-up: email");
         assert_eq!(new.prompt, prompt.trim());
         let all = list_with_user_dir(dir.path());
         assert_eq!(all.last(), Some(&new));
         // Another of the same name is another template, and the same id the same.
-        let second = save_in(dir.path(), "", "Follow-up: email", "", "Shorter.").unwrap();
-        assert_eq!(second.id, "follow-up-email-2");
+        save_in(dir.path(), "", "Follow-up: email", "", "Shorter.").unwrap();
         save_in(dir.path(), &new.id, "Follow-up", "To a client", "Short.").unwrap();
         let all = list_with_user_dir(dir.path());
         assert_eq!(all.len(), BUILTIN.len() + 2);
@@ -245,10 +247,9 @@ mod tests {
         assert_eq!(all.len(), 5);
         let general = all.iter().find(|t| t.id == "general-notes").unwrap();
         assert_eq!(general.prompt, "Custom.");
-        assert!(!general.builtin);
-        assert!(
-            all.iter()
-                .any(|t| t.id == "sales" && t.description == "BANT")
-        );
+        assert!(!general.builtin && general.customized);
+        let sales = all.iter().find(|t| t.id == "sales").unwrap();
+        assert_eq!(sales.description, "BANT");
+        assert!(!sales.builtin && !sales.customized);
     }
 }

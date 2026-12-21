@@ -727,6 +727,7 @@ function Notes({ info, patch }: { info: AppInfo; patch: (p: ConfigPatch) => void
 function Templates({ info }: { info: AppInfo }) {
   const refresh = useRefresh();
   const [editing, setEditing] = useState<Partial<Template> | null>(null);
+  const [deleting, setDeleting] = useState<Template | null>(null);
   const [error, setError] = useState<string | null>(null);
   const saveTemplate = async () => {
     if (!editing) return;
@@ -748,7 +749,7 @@ function Templates({ info }: { info: AppInfo }) {
   return (
     <Section
       title="Templates"
-      description="Instructions for the AI notes. Custom templates can replace built-in ones by using the same id."
+      description="What the AI notes should contain. Change a built-in template or write your own."
     >
       <div className="mb-4">
         <Button onClick={() => setEditing({ name: "", description: "", prompt: "" })}>
@@ -757,7 +758,7 @@ function Templates({ info }: { info: AppInfo }) {
       </div>
       {info.templates.map((t) => (
         <Field key={t.id} label={t.name} hint={aboutTemplate(t)}>
-          {t.builtin ? <Badge>Built-in</Badge> : null}
+          {t.builtin ? <Badge>Built-in</Badge> : t.customized ? <Badge>Customized</Badge> : null}
           <Button size="sm" onClick={() => setEditing({ ...t, id: t.id })}>
             {t.builtin ? "Customize" : "Edit"}
           </Button>
@@ -766,10 +767,7 @@ function Templates({ info }: { info: AppInfo }) {
               size="sm"
               variant="ghost"
               aria-label={`Delete ${t.name}`}
-              onClick={async () => {
-                await api.deleteTemplate(t.id);
-                await refresh();
-              }}
+              onClick={() => setDeleting(t)}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -810,7 +808,70 @@ function Templates({ info }: { info: AppInfo }) {
           {error ? <Notice tone="danger">{error}</Notice> : null}
         </div>
       </Dialog>
+      <DeleteTemplateDialog template={deleting} onClose={() => setDeleting(null)} />
     </Section>
+  );
+}
+
+function DeleteTemplateDialog({
+  template,
+  onClose,
+}: {
+  /** `null` while it is closed. */
+  template: Template | null;
+  onClose: () => void;
+}) {
+  const refresh = useRefresh();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (template) setError(null);
+  }, [template]);
+
+  const run = async () => {
+    if (!template) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteTemplate(template.id);
+      await refresh();
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={template !== null}
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+      title={
+        template?.customized
+          ? `Delete your version of “${template.name}”?`
+          : `Delete the template “${template?.name}”?`
+      }
+      description={`${
+        template?.customized
+          ? "The built-in template comes back in its place."
+          : "Its instructions will be deleted for good."
+      } Notes that are already written stay in their meetings.`}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="danger" loading={busy} onClick={() => void run()}>
+            Delete
+          </Button>
+        </>
+      }
+    >
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+    </Dialog>
   );
 }
 

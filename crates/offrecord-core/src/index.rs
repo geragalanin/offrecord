@@ -381,8 +381,7 @@ pub fn remove_meeting(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// What the index reads in a meeting folder. The time of a folder changes when
-/// a file in it comes or goes.
+/// What the index reads in a meeting folder.
 const INDEXED_FILES: &[&str] = &[MEETING_FILE, TRANSCRIPT_JSON, SUMMARY_MD, NOTES_DIR];
 
 /// The library folder at one moment: every meeting folder with the
@@ -399,15 +398,28 @@ impl LibrarySnapshot {
             scan_library(library)
                 .into_iter()
                 .map(|dir| {
-                    let times = std::array::from_fn(|i| {
-                        let file = std::fs::metadata(dir.join(INDEXED_FILES[i]));
-                        file.and_then(|m| m.modified()).ok()
-                    });
+                    let times = std::array::from_fn(|i| modified(&dir.join(INDEXED_FILES[i])));
                     (dir, times)
                 })
                 .collect(),
         )
     }
+}
+
+/// When a file changed last, or a folder: its own time changes when a file in it
+/// comes or goes, and not when one is edited.
+fn modified(path: &Path) -> Option<SystemTime> {
+    let meta = std::fs::metadata(path).ok()?;
+    let files = meta
+        .is_dir()
+        .then(|| std::fs::read_dir(path).ok())
+        .flatten();
+    let times = files
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|file| file.metadata().ok()?.modified().ok());
+    meta.modified().ok().into_iter().chain(times).max()
 }
 
 /// Meeting folders that appeared or changed, and folders that are gone.
@@ -1057,13 +1069,29 @@ mod tests {
         let lib = tmp.path().join("lib");
         let dir = make_meeting(&lib, "Call", &["hello"]);
         let without = LibrarySnapshot::take(&lib);
-        std::fs::create_dir(dir.join(NOTES_DIR)).unwrap();
-        let with = LibrarySnapshot::take(&lib);
-        assert_eq!(
-            diff_snapshots(&without, &with).changed,
-            std::slice::from_ref(&dir)
-        );
-        assert!(diff_snapshots(&with, &LibrarySnapshot::take(&lib)).is_empty());
+        let folder = dir.join(NOTES_DIR);
+        std::fs::create_dir(&folder).unwrap();
+        let changed = |before: &LibrarySnapshot| {
+            let now = LibrarySnapshot::take(&lib);
+            (diff_snapshots(before, &now).changed, now)
+        };
+        let (dirs, empty) = changed(&without);
+        assert_eq!(dirs, std::slice::from_ref(&dir));
+        let file = folder.join("Key takeaways.md");
+        std::fs::write(&file, "One").unwrap();
+        // Coarse file clocks could leave the time unchanged.
+        let edited = |seconds: u64| {
+            let at = SystemTime::now() + Duration::from_secs(seconds);
+            let file = std::fs::File::options().write(true).open(&file).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        edited(5);
+        let (dirs, with) = changed(&empty);
+        assert_eq!(dirs, std::slice::from_ref(&dir));
+        assert!(changed(&with).0.is_empty());
+        // In place, as many editors save: the folder doesn't notice.
+        edited(10);
+        assert_eq!(changed(&with).0, std::slice::from_ref(&dir));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MeetingWork, NotesFrom, StageStatus, Transcript } from "./api";
 import { isWriting } from "./notes";
-import { isComing, notesStatus, type Shown } from "./notesStatus";
+import { isComing, notesStatus, type Shown, whyNotNow } from "./notesStatus";
 
 const transcript = { segments: [] } as unknown as Transcript;
 const takeaways: NotesFrom = { template: "key-takeaways" };
@@ -124,6 +124,33 @@ describe("notesStatus", () => {
     expect(texts(failed)).toEqual([]);
     // A meeting from before kinds doesn't say which.
     expect(texts(facts(null, { status: "failed" }))).toEqual(["HTTP 402"]);
+  });
+});
+
+describe("whyNotNow", () => {
+  const why = (...[work, over, llmError]: [...Parameters<typeof facts>, (string | null)?]) =>
+    whyNotNow(facts(work, over), llmError ?? null);
+
+  it("has a reason exactly when nothing can be written", () => {
+    for (const work of WORK)
+      for (const has of [transcript, null])
+        for (const status of ["pending", "running", "done", "failed"] as const)
+          for (const llmError of [null, "No provider"]) {
+            const f = facts(work, { transcript: has, status });
+            const off = !has || !!llmError || !!work || isWriting(f);
+            const state = JSON.stringify({ work, has: !!has, status, llmError });
+            expect(!!whyNotNow(f, llmError), state).toBe(off);
+          }
+  });
+
+  it("speaks of the notes that the user is asking for, not of the others", () => {
+    expect(why({ kind: "writing_notes", from: takeaways })).toMatch(/^Other notes are being/);
+    // Those that come by themselves are none of them.
+    expect(why({ kind: "reading_names", notes_follow: true })).toMatch(/^The speakers' names are/);
+    expect(why(null, { transcript: null })).toMatch(/Transcribe the meeting first\.$/);
+    expect(why(null, {}, "No provider")).toBe("No provider");
+    // That others failed is no reason.
+    expect(why(null, { status: "failed", from: takeaways })).toBeNull();
   });
 });
 

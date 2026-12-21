@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::llm::{JsonRequest, LlmClient, LlmError};
 use crate::meeting::{FailedAttempt, Meeting, NotesFrom, ProviderInfo, StageStatus};
 use crate::note_files::{self, Written};
+use crate::pipeline;
 use crate::pricing::{self, TokenUsage};
 use crate::providers::{ResolveError, llm_candidates};
 use crate::secrets;
@@ -34,6 +35,8 @@ pub enum NotesError {
     NoTranscript,
     #[error("unknown template `{0}`")]
     UnknownTemplate(String),
+    #[error("say what the notes should contain")]
+    NoInstructions,
     #[error("credential store: {0}")]
     Secrets(String),
     #[error("the model's notes did not have the expected shape: {0}")]
@@ -221,6 +224,9 @@ impl Prompt {
             NotesFrom::Template(id) => templates::get(id)
                 .map(Self::from)
                 .ok_or_else(|| NotesError::UnknownTemplate(id.clone())),
+            NotesFrom::Instructions(text) if text.trim().is_empty() => {
+                Err(NotesError::NoInstructions)
+            }
             NotesFrom::Instructions(text) => Ok(Self {
                 heading: "Instructions from the user:".into(),
                 text: text.trim().to_string(),
@@ -313,19 +319,30 @@ async fn summarize(
 ) -> Result<Notes, NotesError> {
     let result = run(dir, cfg, from, &meeting, usage).await;
     let dir = Meeting::whereabouts(dir, &meeting.id)?;
-    let (_, result) = Meeting::update_or(&dir, meeting, |m| {
-        m.usage.extend(usage.iter().cloned());
+    let old_title = meeting.title.clone();
+    let (meeting, result) = Meeting::update_or(&dir, meeting, |m| {
         let result = result.and_then(|(notes, written)| {
             note_files::add(&dir, m, &notes, written)?;
             Ok(notes)
         });
+        // Under the name that the meeting has now: most notes don't give it one.
+        for record in usage.iter_mut() {
+            record.meeting_title = Some(m.title.clone());
+        }
+        m.usage.extend(usage.iter().cloned());
         let (status, error) = match &result {
             Ok(_) => (StageStatus::Done, None),
             Err(e) => (StageStatus::Failed, Some(e.to_string())),
         };
         m.stages.summarize.set(status, error);
+        // Again: an older MCP server that saved the meeting meanwhile left it out.
+        m.stages.summarize_from = Some(from.clone());
         result
     })?;
+    // The heading of transcript.md has the title.
+    if meeting.title != old_title {
+        let _ = pipeline::rerender_transcript(&dir);
+    }
     result
 }
 
@@ -338,7 +355,6 @@ fn notes_usage(
     model: &str,
     asked: &str,
     meeting: &Meeting,
-    title: &str,
     tokens: &TokenUsage,
 ) -> UsageRecord {
     UsageRecord {
@@ -347,7 +363,7 @@ fn notes_usage(
         provider: provider.to_string(),
         model: model.to_string(),
         meeting_id: Some(meeting.id.clone()),
-        meeting_title: Some(title.to_string()),
+        meeting_title: Some(meeting.title.clone()),
         audio_ms: None,
         input_tokens: Some(tokens.input),
         output_tokens: Some(tokens.output),
@@ -416,7 +432,6 @@ async fn run(
                 &resolved.model,
                 &resolved.model,
                 meeting,
-                &meeting.title,
                 &spent,
             ));
         }
@@ -474,7 +489,6 @@ async fn run(
         &by.model,
         &resolved.model,
         meeting,
-        &notes.title,
         &tokens,
     ));
     let written = Written {
@@ -586,6 +600,7 @@ mod tests {
             description: String::new(),
             prompt: "Write an email in German.".into(),
             builtin,
+            customized: false,
         })
     }
 
@@ -613,5 +628,7 @@ mod tests {
         assert!(!instruction(&template(true), None).contains("leave the overview"));
         let unknown = Prompt::of(&NotesFrom::Template("no-such-template".into()));
         assert!(matches!(unknown, Err(NotesError::UnknownTemplate(_))));
+        let nothing = Prompt::of(&NotesFrom::Instructions(" \n".into()));
+        assert!(matches!(nothing, Err(NotesError::NoInstructions)));
     }
 }

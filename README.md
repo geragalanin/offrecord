@@ -215,7 +215,7 @@ When the call ends, it appears in the library, and the transcript and notes foll
 
 ## What it costs
 
-**Offrecord is free.** You pay only the AI service, directly, for what you use: an hour of a call costs about **$0.10 to $0.30** to transcribe, and notes with the speakers' names add roughly 5 to 25 cents. (Prices of December 2026.) Without a key, recording costs nothing at all.
+**Offrecord is free.** You pay only the AI service, directly, for what you use: an hour of a call costs about **$0.10 to $0.30** to transcribe, and notes with the speakers' names add roughly 5 to 25 cents. Another kind of notes, or another try, is a few cents more. (Prices of December 2026.) Without a key, recording costs nothing at all.
 
 The app keeps count for you and can pause at a monthly limit you set:
 

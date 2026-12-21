@@ -71,6 +71,20 @@ export function notesStatus(detail: Facts, llmError: string | null, shown: Shown
   return [...noProvider, { kind: "error", text: error }];
 }
 
+/**
+ * Why notes that the user is about to ask for can't be written now. What is
+ * being written, or comes next, is not theirs.
+ */
+export function whyNotNow(detail: Facts, llmError: string | null): string | null {
+  if (isWriting(detail)) return "Other notes are being written. You can write these after that.";
+  const { work } = detail;
+  const asked = work?.kind === "reading_names" ? { ...work, notes_follow: false } : work;
+  const other: Shown = { kind: "", written: false, usual: "", nameOf: () => "" };
+  const [first] = notesStatus({ ...detail, work: asked }, llmError, other);
+  const isInTheWay = !!work || !!llmError || !detail.transcript;
+  return isInTheWay ? (first?.text ?? null) : null;
+}
+
 function waitsFor(
   work: NonNullable<MeetingDetail["work"]>,
   transcribed: boolean,

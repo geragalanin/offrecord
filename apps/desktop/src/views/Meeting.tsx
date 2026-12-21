@@ -65,7 +65,7 @@ import {
   speakerColor,
 } from "../lib/format";
 import { isEnter } from "../lib/keys";
-import { notesKinds, type Picked } from "../lib/notes";
+import { againKind, notesKinds, type Picked } from "../lib/notes";
 import {
   asRead,
   changeFor,
@@ -84,6 +84,7 @@ import {
   upToDate,
 } from "../lib/review";
 import type { Router } from "../lib/route";
+import { scrollBox } from "../lib/scroll";
 import { tagCounts } from "../lib/tags";
 
 type Seek = (ms: number) => void;
@@ -627,9 +628,13 @@ function NamesReviewDialog({
     1,
   );
   const hasNotes = detail.notes.some((v) => v.main);
-  // Only the main notes are written again: each kind is a paid request.
-  const kinds = notesKinds(detail, info.templates).filter((k) => k.versions.length);
-  const main = kinds.length > 1 && kinds.find((k) => k.versions.some((v) => v.main));
+  // Only the main notes are written again: each kind is a paid request. Their
+  // template may be gone, and then others take their place.
+  const kinds = notesKinds(detail, info.templates);
+  const next = kinds.find((k) => k.kind === againKind(detail, info));
+  const isAgain = !!next?.versions.some((v) => v.main);
+  const hasOthers = kinds.filter((k) => k.versions.length).length > 1;
+  const which = isAgain && !hasOthers ? "the notes" : `“${next?.name}”`;
   const setName = (id: string, name: string) =>
     setDecisions((d) => ({ ...d, names: { ...d.names, [id]: name } }));
   const pick = (id: string, value: string) =>
@@ -895,10 +900,10 @@ function NamesReviewDialog({
             className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg)]"
           />
           <span>
-            Write {main ? `“${main.name}”` : "the notes"} again with the new names
+            Write {which} {isAgain ? "again " : ""}with the new names
             <span className="block text-[12px] text-fg-muted">
               One more request to your AI notes provider.
-              {main ? " The other notes can be written again on the Notes tab." : ""}
+              {hasOthers ? " Other notes can be written again on the Notes tab." : ""}
             </span>
           </span>
         </label>
@@ -1080,15 +1085,6 @@ interface Block {
 /** Marks the column that scrolls the transcript on its own in a wide window. */
 const SCROLL_COLUMN = "data-scroll-column";
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
-
-/** The transcript's scrolling ancestor: its own column, or the page in a narrow window. */
-function scrollBox(el: HTMLElement | null): HTMLElement | null {
-  for (let p = el?.parentElement ?? null; p; p = p.parentElement) {
-    const overflow = getComputedStyle(p).overflowY;
-    if (overflow === "auto" || overflow === "scroll") return p;
-  }
-  return null;
-}
 
 /** Keys in a text field move the caret, not the transcript. */
 function isEditing(target: EventTarget | null): boolean {
@@ -1504,8 +1500,9 @@ export function MeetingView({
   onTab: (tab: MeetingTab) => void;
 }) {
   const { data: detail, error } = useMeeting(id);
-  // Kept here: the choice holds while the user looks into the transcript.
+  // Kept here: both hold while the user looks into the transcript.
   const [pickedNotes, setPickedNotes] = useState<Picked | null>(null);
+  const [openedAt] = useState(() => Date.now());
   const [reviewing, setReviewing] = useState(false);
   // Opened from the sidebar's Names to review: once per request.
   const reviewOpened = useRef<number | undefined>(undefined);
@@ -1770,6 +1767,7 @@ export function MeetingView({
             picked={pickedNotes}
             onPick={setPickedNotes}
             found={found}
+            since={openedAt}
             onSeek={seek}
           />
         ) : (

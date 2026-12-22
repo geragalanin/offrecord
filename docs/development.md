@@ -490,10 +490,10 @@ pinned by version and hash in the workflow).
    git push origin main v0.2.0
    ```
 
-3. The Release workflow takes about half an hour (the first notarization of
-   a new Developer ID can take longer). It fails before building if a secret
-   is missing or the tag doesn't match the version. If one platform fails,
-   nothing is released: fix it and re-run the failed jobs.
+3. The Release workflow takes one to two hours, most of it for macOS (the
+   first notarization of a new Developer ID can take longer). It fails before
+   building if a secret is missing or the tag doesn't match the version. If one
+   platform fails, nothing is released: fix it and re-run the failed jobs.
 4. Open the draft release and try the downloads: the `.dmg` should open
    without a Gatekeeper warning, the Windows installer without SmartScreen's
    warning once it is signed. On the Mac, check that agents still connect:

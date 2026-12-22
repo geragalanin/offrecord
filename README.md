@@ -51,10 +51,6 @@
 
 ## Why I made it
 
-<p align="center">
-  <img src="docs/assets/servers.webp" width="100%" alt="No servers of ours: a long corridor of server racks.">
-</p>
-
 I wanted recordings and notes of my calls, and the services that make them bothered me in two ways.
 
 **My calls would live on somebody else's servers.** I couldn't tell where exactly, and I could lose access to them.
@@ -62,6 +58,10 @@ I wanted recordings and notes of my calls, and the services that make them bothe
 **I didn't want to pay a subscription for something fairly simple:** recording a call and having AI turn it into a transcript and notes.
 
 So I made Offrecord for myself. It runs on my computer, saves ordinary video, audio and text files to my own folder, and talks to AI services directly with my own keys. There is no Offrecord server in between, so there is nothing to sign up for and nothing to lose access to. If you stop using Offrecord tomorrow, your recordings are still there and still open in any player.
+
+<p align="center">
+  <img src="docs/assets/servers.webp" width="100%" alt="No servers of ours: a long corridor of server racks.">
+</p>
 
 It's free, and all of its code is here for anyone to read.
 
@@ -72,10 +72,10 @@ It's free, and all of its code is here for anyone to read.
 ### Records your calls, without a bot
 
 <p align="center">
-  <img src="docs/assets/bots.webp" width="100%" alt="A call with 4 people and 12 bots: notetakers, assistants and recorders fill the screen.">
+  <img src="docs/assets/bots.webp" width="100%" alt="What Offrecord avoids: a call with 4 people and 12 bots, where notetakers, assistants and recorders fill the screen.">
 </p>
 
-With Offrecord nobody extra joins the meeting. It's an app for your computer, and it comes with an extension for Chrome:
+Many services send a bot to your call. With Offrecord, nobody extra joins the meeting. It's an app for your computer, and it comes with an extension for Chrome:
 
 <table>
   <tr>

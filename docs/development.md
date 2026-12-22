@@ -481,19 +481,28 @@ pinned by version and hash in the workflow).
 1. Set the version in `Cargo.toml` (`[workspace.package] version`): `0.2.0`,
    or `0.2.0-rc.1` for a pre-release. It is the app's only version number;
    the bundled Chrome extension takes it too.
-2. Commit, tag `v<version>` and push both:
+2. Bring the new version to `main` in a pull request, as any other change:
 
    ```bash
+   git switch -c release-0.2.0
    cargo update --workspace
    git commit -am "Release 0.2.0"
-   git tag v0.2.0
-   git push origin main v0.2.0
+   git push -u origin release-0.2.0
    ```
 
-3. The Release workflow takes about half an hour (the first notarization of
-   a new Developer ID can take longer). It fails before building if a secret
-   is missing or the tag doesn't match the version. If one platform fails,
-   nothing is released: fix it and re-run the failed jobs.
+   Once it is merged, tag the merge commit `v<version>` and push only the tag,
+   which starts the release:
+
+   ```bash
+   git switch main && git pull
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+3. The Release workflow takes one to two hours, most of it for macOS (the
+   first notarization of a new Developer ID can take longer). It fails before
+   building if a secret is missing or the tag doesn't match the version. If one
+   platform fails, nothing is released: fix it and re-run the failed jobs.
 4. Open the draft release and try the downloads: the `.dmg` should open
    without a Gatekeeper warning, the Windows installer without SmartScreen's
    warning once it is signed. On the Mac, check that agents still connect:

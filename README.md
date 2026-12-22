@@ -51,6 +51,10 @@
 
 ## Why I made it
 
+<p align="center">
+  <img src="docs/assets/servers.webp" width="100%" alt="No servers of ours: a long corridor of server racks.">
+</p>
+
 I wanted recordings and notes of my calls, and the services that make them bothered me in two ways.
 
 **My calls would live on somebody else's servers.** I couldn't tell where exactly, and I could lose access to them.
@@ -67,7 +71,11 @@ It's free, and all of its code is here for anyone to read.
 
 ### Records your calls, without a bot
 
-Nobody extra joins the meeting. Offrecord is an app for your computer, and it comes with an extension for Chrome:
+<p align="center">
+  <img src="docs/assets/bots.webp" width="100%" alt="A call with 4 people and 12 bots: notetakers, assistants and recorders fill the screen.">
+</p>
+
+With Offrecord nobody extra joins the meeting. It's an app for your computer, and it comes with an extension for Chrome:
 
 <table>
   <tr>
@@ -227,6 +235,10 @@ The app keeps count for you and can pause at a monthly limit you set:
 </p>
 
 ## Your data
+
+<p align="center">
+  <img src="docs/assets/desk.webp" width="100%" alt="Kept on your own computer: a laptop on a desk at night shows the folder of a call with video.mp4, transcript.md and summary.md.">
+</p>
 
 **On your computer:** recordings, transcripts, notes and tags, as ordinary files that open without Offrecord. Each call is a folder:
 

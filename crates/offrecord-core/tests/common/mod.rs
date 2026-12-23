@@ -1,4 +1,6 @@
 //! What the tests with a real ffmpeg share.
+// Each test file is a program of its own and doesn't need all of it.
+#![allow(dead_code)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -31,6 +33,22 @@ pub fn refusing(ff: &Ffmpeg, dir: &Path, refused: &str) -> Ffmpeg {
              for a; do shift; [ \"$a\" = \"$last\" ] && a={kept}; set -- \"$@\" \"$a\"; done\n\
              fi\nexec '{}' \"$@\"",
             ff.ffprobe.display()
+        ),
+    );
+    out
+}
+
+/// ffmpeg that stops after half a second of a file with `cut` in its path and
+/// reports success, as it does when it can't read on.
+pub fn stopping(ff: &Ffmpeg, dir: &Path, cut: &str) -> Ffmpeg {
+    let mut out = ff.clone();
+    out.ffmpeg = script(
+        &dir.join("ffmpeg.sh"),
+        &format!(
+            "for last; do :; done\ncase \"$last\" in *'{cut}'*)\n  \
+             for a; do shift; [ \"$a\" = \"$last\" ] && set -- \"$@\" -t 0.5; set -- \"$@\" \"$a\"; done;;\n\
+             esac\nexec '{}' \"$@\"",
+            ff.ffmpeg.display()
         ),
     );
     out

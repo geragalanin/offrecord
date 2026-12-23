@@ -150,15 +150,20 @@ Rules:
     second try, which might report success.
   - A file that is closed without an `fsync` (by `fs::copy`, by ffmpeg) is
     uploaded then, and closing it reports success even if the server refused
-    it. The file is empty, and only its size says so: for a minute or two
-    macOS goes on reading the whole file from its own copy, so ffprobe finds
-    nothing wrong. That is why the size is checked before what a file was made
+    it. A new file is empty then, and only its size says so: for a minute or
+    two macOS goes on reading the whole file from its own copy, so ffprobe
+    finds nothing wrong. A file that was there before stays as it was, so it is
+    deleted before it is written again. That is why the size is checked before what a file was made
     from is deleted or replaced: a staged recording, a file imported with
     `--move`, a video of which only the audio is kept, a library that moved
     (`fsutil::check_saved`, `copy_whole`).
   - ffmpeg takes a file it can't read on for the end of the recording and
     reports success, so the joined parts and the finished recording also have
     to be as long as what they were made from.
+  - Joining goes by the order of the tracks, and Chrome's MP4 has the one first
+    whose data came first, which differs from segment to segment. So every
+    segment is first written with the picture before the sound; otherwise the
+    sound was lost from the second segment on.
 - Every change to an existing `meeting.json` goes through `Meeting::update`,
   which loads the file, applies the change and saves it while the other
   writers of that meeting wait. Otherwise an agent adding a tag while the user

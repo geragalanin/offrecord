@@ -101,8 +101,7 @@ fn repair_audio_timestamps(ff: &Ffmpeg, file: &Path) -> Result<(), ImportError> 
         // It replaces what may be the only copy.
         .and_then(|()| {
             fsutil::check_saved(&tmp)?;
-            let want_ms = ff.probe(file)?.duration_ms.unwrap_or(0);
-            if is_cut_short(ff.probe(&tmp)?.duration_ms, want_ms) {
+            if is_cut_short(ff.sound_ms(&tmp), ff.sound_ms(file).unwrap_or(0)) {
                 return Err(io::Error::other("the repaired file is too short").into());
             }
             Ok(())
@@ -252,7 +251,8 @@ pub fn import_file(
                     "4".into(),
                     work.join("thumbnail.jpg").display().to_string(),
                 ])
-                .is_ok();
+                .is_ok()
+                && fsutil::check_not_empty(&work.join("thumbnail.jpg")).is_ok();
             if ok {
                 meeting.thumbnail = Some("thumbnail.jpg".into());
             }

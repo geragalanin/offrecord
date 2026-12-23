@@ -209,8 +209,13 @@ fn build(
             "+genpts".as_ref(),
             "-i".as_ref(),
             seg.as_os_str(),
+            // Always in this order. Chrome's MP4 has the track first whose
+            // data came first, which differs from segment to segment, and
+            // joining goes by the order: the sound would end up as picture.
             "-map".as_ref(),
-            "0".as_ref(),
+            "0:v:0?".as_ref(),
+            "-map".as_ref(),
+            "0:a:0?".as_ref(),
             "-c".as_ref(),
             "copy".as_ref(),
             part.as_os_str(),
@@ -342,7 +347,8 @@ fn build(
     // The staged recording is deleted once this one is saved.
     fsutil::check_saved(&media_path)?;
     let final_probe = ff.probe(&media_path)?;
-    // Without the picture the sound alone may well be shorter.
+    // Without the picture the sound alone may well be shorter, and so may the
+    // sound of a damaged file, whose end can't be decoded.
     if (want_video || probe.video.is_none())
         && is_cut_short(final_probe.duration_ms, probe.duration_ms.unwrap_or(0))
     {
@@ -409,7 +415,8 @@ fn build(
                 "4".into(),
                 thumb.display().to_string(),
             ])
-            .is_ok();
+            .is_ok()
+            && fsutil::check_not_empty(&thumb).is_ok();
         ok.then(|| "thumbnail.jpg".to_string())
     } else {
         None

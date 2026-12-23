@@ -128,6 +128,8 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
     let name = audio_name(dir, &video_file);
     let part = dir.join(format!(".{name}.part"));
 
+    // Left by a run that was cut off; see `fsutil::check_not_empty`.
+    let _ = fs::remove_file(&part);
     let mut args: Vec<OsString> = vec![
         "-i".into(),
         video.clone().into_os_string(),
@@ -163,7 +165,7 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
                 Err(AudioOnlyError::TooShort { got_ms, want_ms })
             }
             // The user may delete the video for good right after this.
-            _ => Ok(fsutil::flush(&part).and_then(|()| fsutil::check_not_empty(&part))?),
+            _ => Ok(fsutil::check_saved(&part)?),
         }
     });
     if let Err(e) = checked {

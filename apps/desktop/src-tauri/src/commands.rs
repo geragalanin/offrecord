@@ -1192,7 +1192,7 @@ pub fn export_transcript(
     let transcript = Transcript::load(&dir).map_err(|_| "This meeting has no transcript yet.")?;
     let text = export::render(format, &meeting, &transcript);
     // Not `fs::write`: on a network disk it doesn't tell when saving failed.
-    fsutil::write_atomic(Path::new(&path), text.as_bytes()).map_err(err)
+    fsutil::write_chosen(Path::new(&path), text.as_bytes()).map_err(err)
 }
 
 #[tauri::command]

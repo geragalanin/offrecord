@@ -83,6 +83,8 @@ fn write(
         audio: false,
     };
     loop {
+        // The first try's file; see `fsutil::check_not_empty`.
+        let _ = fs::remove_file(out);
         keep = match convert(ff, src, probe, keep, out) {
             // A full disk must not end in a smaller and worse video.
             Err(ConvertError::Ffmpeg(e)) if e.disk_full() => return Err(e.into()),

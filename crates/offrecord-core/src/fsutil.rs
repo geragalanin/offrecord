@@ -55,11 +55,26 @@ fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()
     })
 }
 
-/// Waits until a new file is on the disk, for what is deleted once it is
-/// there. A full or failing disk may say so only now.
-pub(crate) fn flush(path: &Path) -> io::Result<()> {
-    // Windows flushes only what is open for writing.
-    sync_all(&File::options().write(true).open(path)?)
+/// Writes a file where the user chose to have it, and tells when that failed.
+/// Not [`write_atomic`]: the choice gives access to this file alone, not to a
+/// temp file beside it, and a file that is there keeps what the system knows
+/// about it.
+pub fn write_chosen(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    sync_if_possible(&file, path)
+}
+
+/// [`sync_all`] for a disk that may not be able to: that alone is no reason to
+/// refuse the file. A disk that tried and failed is.
+fn sync_if_possible(file: &File, path: &Path) -> io::Result<()> {
+    match sync_all(file) {
+        Err(e) if is_unsupported(&e) => {
+            tracing::warn!(file = %path.display(), "not flushed: {e}");
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// [`File::sync_all`] that also works on disks where macOS can't do it.
@@ -112,25 +127,17 @@ fn is_unsupported(e: &io::Error) -> bool {
     )
 }
 
-/// [`flush`] for a disk that may not be able to: that alone is no reason to
-/// refuse the file. A disk that tried and failed is.
+/// Waits until a new file is on the disk, for what is deleted once it is
+/// there. A full or failing disk may say so only now.
 pub(crate) fn settle(path: &Path) -> io::Result<()> {
-    let name = path.display();
     // Windows flushes only what is open for writing, and a copy of a
     // write-protected file can't be opened for that.
-    let file = match File::options().write(true).open(path) {
-        Ok(file) => file,
+    match File::options().write(true).open(path) {
+        Ok(file) => sync_if_possible(&file, path),
         Err(e) => {
-            tracing::warn!(file = %name, "not flushed: {e}");
-            return Ok(());
-        }
-    };
-    match sync_all(&file) {
-        Err(e) if is_unsupported(&e) => {
-            tracing::warn!(file = %name, "not flushed: {e}");
+            tracing::warn!(file = %path.display(), "not flushed: {e}");
             Ok(())
         }
-        other => other,
     }
 }
 
@@ -153,10 +160,11 @@ pub(crate) fn check_saved(path: &Path) -> io::Result<()> {
 }
 
 /// Whether a file that ffmpeg made arrived. WebDAV uploads a file when it is
-/// closed, and closing it reports success even if the server refused it. The
+/// closed, and closing it reports success even if the server refused it. A new
 /// file is empty then, and only its size says so: for a minute or two macOS
 /// still reads the whole file from its own copy, so ffprobe finds nothing
-/// wrong with it.
+/// wrong with it. A file that was there before stays as it was, and nothing
+/// tells: delete it before writing it again.
 pub(crate) fn check_not_empty(path: &Path) -> io::Result<()> {
     if fs::metadata(path)?.len() == 0 {
         return Err(not_whole(path));
@@ -321,6 +329,16 @@ mod tests {
         assert_eq!(e.to_string(), "b could not be written in full");
         // Nothing was lost on the way: there was nothing.
         copy_whole(&to, &from).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_file_is_written_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("Call.md");
+        write_chosen(&p, b"a longer text").unwrap();
+        write_chosen(&p, b"text").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"text");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

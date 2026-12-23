@@ -410,6 +410,14 @@ impl Ffmpeg {
         Ok(info)
     }
 
+    /// How long the sound of a file goes on, by its packets. What the header
+    /// says can be wrong (a download that stopped) or be the picture's length.
+    pub(crate) fn sound_ms(&self, file: &Path) -> Option<u64> {
+        let info = self.probe(file).ok()?;
+        info.audio.as_ref()?;
+        Some(self.measure(file, &info)?.saturating_sub(info.start_ms))
+    }
+
     /// When the last packet of the sound (or the picture) ends. Reads the
     /// whole file but decodes nothing: well under a second for an hour of MP3.
     fn measure(&self, file: &Path, info: &ProbeInfo) -> Option<u64> {

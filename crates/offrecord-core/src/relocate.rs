@@ -213,6 +213,9 @@ fn copy_file(source: &Path, dest: &Path) -> io::Result<u64> {
     if let Some(dir) = dest.parent() {
         fs::create_dir_all(dir)?;
     }
+    // An earlier copy, when the file changed since; see
+    // `fsutil::check_not_empty`.
+    let _ = fs::remove_file(dest);
     let bytes = fs::copy(source, dest)?;
     fsutil::settle(dest)?;
     Ok(bytes)

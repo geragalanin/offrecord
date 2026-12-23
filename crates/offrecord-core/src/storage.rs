@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::ffmpeg::{Ffmpeg, FfmpegError};
+use crate::ffmpeg::{Ffmpeg, FfmpegError, is_cut_short};
 use crate::fsutil;
 use crate::index;
 use crate::meeting::{MEETING_FILE, Media, MediaKind, Meeting, VideoRemoved};
@@ -128,6 +128,8 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
     let name = audio_name(dir, &video_file);
     let part = dir.join(format!(".{name}.part"));
 
+    // Left by a run that was cut off; see `fsutil::check_not_empty`.
+    let _ = fs::remove_file(&part);
     let mut args: Vec<OsString> = vec![
         "-i".into(),
         video.clone().into_os_string(),
@@ -159,11 +161,11 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
     let checked = ff.run(&args).map_err(AudioOnlyError::from).and_then(|()| {
         let got_ms = ff.probe(&part)?.duration_ms.unwrap_or(0);
         match want_ms {
-            Some(want_ms) if got_ms + (want_ms / 100).max(1000) < want_ms => {
+            Some(want_ms) if is_cut_short(Some(got_ms), want_ms) => {
                 Err(AudioOnlyError::TooShort { got_ms, want_ms })
             }
             // The user may delete the video for good right after this.
-            _ => Ok(fsutil::flush(&part)?),
+            _ => Ok(fsutil::check_saved(&part)?),
         }
     });
     if let Err(e) = checked {

@@ -9,7 +9,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ffmpeg::{Ffmpeg, FfmpegError, encoder_options};
+use crate::ffmpeg::{Ffmpeg, FfmpegError, encoder_options, is_cut_short};
+use crate::fsutil;
 use crate::library::{incoming_dir, meeting_folder_path};
 use crate::meeting::{Media, MediaKind, Meeting, RecordingInfo, Source, Stage, Tracks};
 use crate::protocol::RecordingMode;
@@ -171,6 +172,11 @@ pub fn finalize_session(
     result
 }
 
+/// The next try starts over from the staged recording.
+fn cut_short(what: &str) -> FinalizeError {
+    std::io::Error::other(format!("{what} came out too short")).into()
+}
+
 fn build(
     ff: &Ffmpeg,
     session: &StagedSession,
@@ -203,12 +209,19 @@ fn build(
             "+genpts".as_ref(),
             "-i".as_ref(),
             seg.as_os_str(),
+            // Always in this order. Chrome's MP4 has the track first whose
+            // data came first, which differs from segment to segment, and
+            // joining goes by the order: the sound would end up as picture.
             "-map".as_ref(),
-            "0".as_ref(),
+            "0:v:0?".as_ref(),
+            "-map".as_ref(),
+            "0:a:0?".as_ref(),
             "-c".as_ref(),
             "copy".as_ref(),
             part.as_os_str(),
         ])?;
+        // Joining stops at a part that is empty and reports success.
+        fsutil::check_not_empty(&part)?;
         parts.push(part);
     }
     let joined = if parts.len() == 1 {
@@ -237,6 +250,14 @@ fn build(
             "copy".as_ref(),
             joined.as_os_str(),
         ])?;
+        fsutil::check_not_empty(&joined)?;
+        let mut want_ms = 0;
+        for part in &parts {
+            want_ms += ff.probe(part)?.duration_ms.unwrap_or(0);
+        }
+        if is_cut_short(ff.probe(&joined)?.duration_ms, want_ms) {
+            return Err(cut_short("the joined recording"));
+        }
         joined
     };
     let probe = ff.probe(&joined)?;
@@ -323,7 +344,16 @@ fn build(
         ("audio.m4a", MediaKind::Audio)
     };
     let media_path = work.join(media_file);
+    // The staged recording is deleted once this one is saved.
+    fsutil::check_saved(&media_path)?;
     let final_probe = ff.probe(&media_path)?;
+    // Without the picture the sound alone may well be shorter, and so may the
+    // sound of a damaged file, whose end can't be decoded.
+    if (want_video || probe.video.is_none())
+        && is_cut_short(final_probe.duration_ms, probe.duration_ms.unwrap_or(0))
+    {
+        return Err(cut_short(media_file));
+    }
 
     // 3. Separate tracks: left = microphone, right = meeting tab.
     let tracks = if stereo {
@@ -350,6 +380,7 @@ fn build(
                 bitrate.into(),
                 work.join(&rel).display().to_string(),
             ])?;
+            fsutil::check_saved(&work.join(&rel))?;
             Ok(rel)
         };
         let remote = split("c1", "remote")?;
@@ -384,7 +415,8 @@ fn build(
                 "4".into(),
                 thumb.display().to_string(),
             ])
-            .is_ok();
+            .is_ok()
+            && fsutil::check_not_empty(&thumb).is_ok();
         ok.then(|| "thumbnail.jpg".to_string())
     } else {
         None
@@ -394,7 +426,7 @@ fn build(
     for name in [TIMELINE_FILE, HINTS_FILE] {
         let src = session.dir.join(name);
         if src.exists() {
-            fs::copy(&src, work.join(name))?;
+            fsutil::copy_whole(&src, &work.join(name))?;
         }
     }
     fs::remove_dir_all(&tmp)?;

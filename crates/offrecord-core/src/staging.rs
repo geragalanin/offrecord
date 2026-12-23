@@ -334,7 +334,7 @@ impl SessionWriter {
         let path = self.dir.join(file);
         let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
         f.write_all(bytes)?;
-        f.sync_data()?;
+        fsutil::sync_data(&f)?;
         *self.progress.files.entry(file.to_string()).or_insert(0) += bytes.len() as u64;
         Ok(())
     }

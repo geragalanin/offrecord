@@ -12,6 +12,9 @@ use offrecord_core::meeting::{MediaKind, Meeting, Source, StageStatus};
 use offrecord_core::protocol::{ClientMessage, RecordingMode, StartInfo};
 use offrecord_core::staging::{AlreadySaved, SessionState, SessionWriter, StagedSession};
 
+#[cfg(unix)]
+mod common;
+
 const ID: &str = "01jf3k9w2x7c4v5b6n8m0q1r2s";
 
 /// Writes a synthetic "recording": test video, left channel = tone (the user's
@@ -276,6 +279,93 @@ fn a_microphone_connected_during_the_call_is_kept() {
         mix < -60.0,
         "a channel without a microphone stays out: {mix} dB"
     );
+}
+
+/// Chrome's MP4 has the track first whose data came first.
+#[test]
+fn the_sound_goes_on_when_the_next_segment_has_its_tracks_the_other_way_round() {
+    let Some(ff) = Ffmpeg::locate()
+        .ok()
+        .filter(|ff| ff.for_test_files().has_encoder("libx264"))
+    else {
+        eprintln!("ffmpeg or its test encoder not found; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let (one, other) = (tmp.path().join("a.mp4"), tmp.path().join("b.mp4"));
+    make_segment(&ff, &one, true);
+    let (from, to) = (one.display().to_string(), other.display().to_string());
+    let flags = "frag_keyframe+empty_moov+default_base_moof";
+    let args = ["-i", &from, "-map", "0:a", "-map", "0:v", "-c", "copy"];
+    ff.for_test_files()
+        .run([&args[..], &["-movflags", flags, &to]].concat())
+        .unwrap();
+    let mime = "video/mp4;codecs=avc1,mp4a.40.2";
+    record(&staging, &[&one, &other], mime, Mic::FromTheStart);
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    let dir = finalize_session(&ff, &session, &tmp.path().join("library")).unwrap();
+    let m = Meeting::load(&dir).unwrap();
+    for file in [m.media.unwrap().file, m.tracks.unwrap().mic] {
+        // Only the second segment: the tone is there too.
+        let late = tmp.path().join("late.wav");
+        let input = dir.join(&file).display().to_string();
+        let late_file = late.display().to_string();
+        ff.for_test_files()
+            .run([
+                "-y", "-ss", "2.5", "-i", &input, "-vn", "-t", "1", &late_file,
+            ])
+            .unwrap();
+        let db = mean_volume_db(&ff, &late);
+        assert!(db > -30.0, "{file}: {db} dB");
+    }
+}
+
+/// The staged recording is the only one left when the library's disk didn't
+/// take a file.
+#[cfg(unix)]
+#[test]
+fn a_file_the_disk_refused_keeps_the_staged_recording() {
+    let Some(ff) = Ffmpeg::locate()
+        .ok()
+        .filter(|ff| ff.for_test_files().has_encoder("libvpx-vp9"))
+    else {
+        eprintln!("ffmpeg or its test encoder not found; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let library = tmp.path().join("library");
+    let seg = tmp.path().join("a.webm");
+    make_segment(&ff, &seg, false);
+    let mime = "video/webm;codecs=vp9,opus";
+    record(&staging, &[&seg, &seg], mime, Mic::FromTheStart);
+    for refused in ["part-001.", "joined.", "video.", "mic."] {
+        let on_webdav = common::refusing(&ff, tmp.path(), refused);
+        let session = StagedSession::read(&staging.join(ID)).unwrap();
+        let e = finalize_session(&on_webdav, &session, &library).unwrap_err();
+        assert!(e.to_string().starts_with(refused), "{refused}: {e}");
+        let session = StagedSession::read(&staging.join(ID)).unwrap();
+        assert!(session.has_media(), "{refused}");
+    }
+    for (cut, what) in [("joined.", "the joined recording"), ("video.", "video.mp4")] {
+        let stopping = common::stopping(&ff, tmp.path(), cut);
+        let session = StagedSession::read(&staging.join(ID)).unwrap();
+        let e = finalize_session(&stopping, &session, &library).unwrap_err();
+        let e = e.to_string();
+        assert!(
+            e.starts_with(what) && e.ends_with("too short"),
+            "{cut}: {e}"
+        );
+        let session = StagedSession::read(&staging.join(ID)).unwrap();
+        assert!(session.has_media(), "{cut}");
+    }
+    // Nothing is in the way of the next try.
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    let dir = finalize_session(&ff, &session, &library).unwrap();
+    assert!(!staging.join(ID).exists());
+    let ms = Meeting::load(&dir).unwrap().duration_ms.unwrap();
+    assert!((3800..4400).contains(&ms), "both parts: {ms} ms");
 }
 
 #[test]

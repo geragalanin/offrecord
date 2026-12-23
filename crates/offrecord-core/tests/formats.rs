@@ -14,6 +14,9 @@ use offrecord_core::ffmpeg::Ffmpeg;
 use offrecord_core::import::{ImportMode, MEDIA_EXTENSIONS, import_file};
 use offrecord_core::meeting::{MediaKind, Meeting};
 
+#[cfg(unix)]
+mod common;
+
 const H264: [&str; 4] = ["-c:v", "libx264", "-pix_fmt", "yuv420p"];
 
 /// Three seconds of a tone, with a picture unless the arguments drop it.
@@ -136,4 +139,24 @@ fn videos_that_are_converted() {
     }
     goes_through("a.avi", &["-c:v", "mpeg4", "-c:a", "libmp3lame"]);
     goes_through("camera.avi", &["-c:v", "mjpeg", "-c:a", "pcm_s16le"]);
+}
+
+/// The converted file never reached the library's disk: the original is used.
+#[cfg(unix)]
+#[test]
+fn a_conversion_the_disk_refused_is_not_used() {
+    let Ok(ff) = Ffmpeg::locate() else {
+        eprintln!("ffmpeg not found; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("call.mkv");
+    if !make(&ff, &src, &["-vn", "-c:a", "aac"]) {
+        return;
+    }
+    let on_webdav = common::refusing(&ff, tmp.path(), "call.m4a");
+    let lib = tmp.path().join("lib");
+    let dir = import_file(&on_webdav, &lib, &src, ImportMode::Move, None).unwrap();
+    assert_eq!(Meeting::load(&dir).unwrap().media.unwrap().file, "call.mkv");
+    assert!(!dir.join("call.m4a").exists());
 }

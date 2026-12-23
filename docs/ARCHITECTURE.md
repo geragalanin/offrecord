@@ -138,7 +138,32 @@ Rules:
   `meeting.json` is created when the recording is finalized and from then on is
   written only by the app (or the CLI), and by the MCP server for tags, always
   via write-to-temp + rename (a temp file per write, so two threads saving one
-  file never share one).
+  file never share one). The temp file is synced to the disk before the
+  rename (`fsutil::sync_all`), because the rename may otherwise get there
+  first and leave a cut-off file in place of a good one.
+  - On a Mac the standard library syncs with `F_FULLFSYNC`, which also empties
+    the drive's own cache. A network disk may not know that request (WebDAV
+    answers `ENOTTY`, SMB is known to answer `ENOTSUP`), and nothing could be
+    saved there. Then a plain `fsync` is made instead, as SQLite and Go do.
+    The refusal isn't just ignored: WebDAV uploads the file at the `fsync`, and
+    that reports a failed upload, once. Other errors fail the write without a
+    second try, which might report success.
+  - A file that is closed without an `fsync` (by `fs::copy`, by ffmpeg) is
+    uploaded then, and closing it reports success even if the server refused
+    it. A new file is empty then, and only its size says so: for a minute or
+    two macOS goes on reading the whole file from its own copy, so ffprobe
+    finds nothing wrong. A file that was there before stays as it was, so it is
+    deleted before it is written again. That is why the size is checked before what a file was made
+    from is deleted or replaced: a staged recording, a file imported with
+    `--move`, a video of which only the audio is kept, a library that moved
+    (`fsutil::check_saved`, `copy_whole`).
+  - ffmpeg takes a file it can't read on for the end of the recording and
+    reports success, so the joined parts and the finished recording also have
+    to be as long as what they were made from.
+  - Joining goes by the order of the tracks, and Chrome's MP4 has the one first
+    whose data came first, which differs from segment to segment. So every
+    segment is first written with the picture before the sound; otherwise the
+    sound was lost from the second segment on.
 - Every change to an existing `meeting.json` goes through `Meeting::update`,
   which loads the file, applies the change and saves it while the other
   writers of that meeting wait. Otherwise an agent adding a tag while the user
@@ -169,6 +194,9 @@ Rules:
     a moment ago can look held for a few milliseconds. A lock also doesn't reach another
     computer through a synced folder; there the sync tool decides which copy
     wins.
+  - On a WebDAV disk macOS gives the same lock to two processes at once, so
+    there too an edit can be lost, without a line in the log, when an agent
+    adds a tag in the moment the app saves the same meeting.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
   The jobs that wait or run are in `queue.json` in the app's own folder
   (`unfinished.rs`), and the next launch goes on with them, such as with the

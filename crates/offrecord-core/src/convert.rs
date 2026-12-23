@@ -11,6 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo, VideoStream, encoder_options};
+use crate::fsutil;
 
 /// File extensions the import converts. WebM is not here: it plays, although
 /// WebKit loads it whole.
@@ -82,9 +83,13 @@ fn write(
         audio: false,
     };
     loop {
+        // The first try's file; see `fsutil::check_not_empty`.
+        let _ = fs::remove_file(out);
         keep = match convert(ff, src, probe, keep, out) {
             // A full disk must not end in a smaller and worse video.
             Err(ConvertError::Ffmpeg(e)) if e.disk_full() => return Err(e.into()),
+            // The disk failed; encoding would only write there again.
+            Err(e @ ConvertError::Io(_)) => return Err(e),
             Err(e) if keep != nothing => {
                 tracing::info!(file = %src.display(), "copying did not work: {e}");
                 match e {
@@ -269,6 +274,7 @@ fn check(
     keep: Keep,
     out: &Path,
 ) -> Result<ProbeInfo, ConvertError> {
+    fsutil::check_saved(out)?;
     let got = ff.probe(out)?;
     let Some(audio) = &got.audio else {
         return Err(ConvertError::Missing("sound"));

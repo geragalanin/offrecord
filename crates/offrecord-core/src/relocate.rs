@@ -213,11 +213,11 @@ fn copy_file(source: &Path, dest: &Path) -> io::Result<u64> {
     if let Some(dir) = dest.parent() {
         fs::create_dir_all(dir)?;
     }
+    // An earlier copy, when the file changed since; see
+    // `fsutil::check_not_empty`.
+    let _ = fs::remove_file(dest);
     let bytes = fs::copy(source, dest)?;
-    // Some network drives can't do this; the copy is complete all the same.
-    if let Err(e) = fsutil::flush(dest) {
-        tracing::warn!(file = %dest.display(), "copied, but not flushed: {e}");
-    }
+    fsutil::settle(dest)?;
     Ok(bytes)
 }
 
@@ -342,7 +342,7 @@ fn place_all(
     // The new names have to be on the disk before the originals go. Windows
     // can't do this with folders, and some network drives can't either.
     for group in groups {
-        let _ = File::open(group).and_then(|dir| dir.sync_all());
+        let _ = File::open(group).and_then(|dir| fsutil::sync_all(&dir));
     }
     Ok(())
 }

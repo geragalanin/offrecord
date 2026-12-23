@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::convert::{self, ConvertError};
-use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo};
+use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo, is_cut_short};
 use crate::fsutil;
 use crate::library::{INCOMING_DIR, incoming_dir, meeting_folder_path};
 use crate::meeting::{ImportInfo, Media, MediaKind, Meeting, Source, Stage};
@@ -60,7 +60,7 @@ fn move_or_copy(src: &Path, dst: &Path, mode: ImportMode) -> io::Result<()> {
     if mode == ImportMode::Move && fs::rename(src, dst).is_ok() {
         return Ok(());
     }
-    fs::copy(src, dst)?;
+    fsutil::copy_whole(src, dst)?;
     if mode == ImportMode::Move {
         fs::remove_file(src)?;
     }
@@ -98,6 +98,14 @@ fn repair_audio_timestamps(ff: &Ffmpeg, file: &Path) -> Result<(), ImportError> 
             tmp.display().to_string(),
         ])
         .map_err(ImportError::from)
+        // It replaces what may be the only copy.
+        .and_then(|()| {
+            fsutil::check_saved(&tmp)?;
+            if is_cut_short(ff.sound_ms(&tmp), ff.sound_ms(file).unwrap_or(0)) {
+                return Err(io::Error::other("the repaired file is too short").into());
+            }
+            Ok(())
+        })
         .and_then(|()| Ok(fs::rename(&tmp, file)?));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -126,7 +134,7 @@ fn bring_in(
     // Converted from a copy: when a disk is pulled out, ffmpeg takes that for
     // the end of the recording and reports success. Until that is done, which
     // can take minutes, even a file to be moved stays where it is.
-    fs::copy(src, &file)?;
+    fsutil::copy_whole(src, &file)?;
     let result = match convert::to_playable(ff, &file, &probe, work) {
         Ok(converted) => converted,
         // Better to say so than to keep a file that doesn't play.
@@ -243,7 +251,8 @@ pub fn import_file(
                     "4".into(),
                     work.join("thumbnail.jpg").display().to_string(),
                 ])
-                .is_ok();
+                .is_ok()
+                && fsutil::check_not_empty(&work.join("thumbnail.jpg")).is_ok();
             if ok {
                 meeting.thumbnail = Some("thumbnail.jpg".into());
             }
@@ -716,8 +725,8 @@ mod tests {
         );
     }
 
-    /// The same ffmpeg, but for each conversion a shell script runs first. It
-    /// gets the arguments and can end the run with `exit`.
+    /// The same ffmpeg, but for each conversion or repair a shell script runs
+    /// first. It gets the arguments and can end the run with `exit`.
     #[cfg(unix)]
     fn with_script(ff: &Ffmpeg, dir: &Path, script: &str) -> Ffmpeg {
         use std::os::unix::fs::PermissionsExt;
@@ -725,7 +734,7 @@ mod tests {
         let path = dir.join("ffmpeg.sh");
         let real = ff.ffmpeg.display();
         let text = format!(
-            "#!/bin/sh\ncase \"$*\" in *faststart*)\n{script}\n;; esac\nexec '{real}' \"$@\"\n"
+            "#!/bin/sh\ncase \"$*\" in *faststart*|*repairing*)\n{script}\n;; esac\nexec '{real}' \"$@\"\n"
         );
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -733,7 +742,8 @@ mod tests {
         // that another test starts right now holds it open for a moment.
         let mut version = Command::new(&path);
         version.arg("-version").stdout(Stdio::null());
-        while version.status().is_err() {
+        while let Err(e) = version.status() {
+            assert_eq!(e.kind(), io::ErrorKind::ExecutableFileBusy, "{e}");
             std::thread::yield_now();
         }
         let mut ff = ff.clone();
@@ -819,6 +829,25 @@ mod tests {
         let dir = import_file(&ff, &tmp.path().join("lib"), &src, ImportMode::Copy, None).unwrap();
         assert_eq!(files(&dir), ["call.mkv", "meeting.json", "thumbnail.jpg"]);
         assert_eq!(Meeting::load(&dir).unwrap().media.unwrap().file, "call.mkv");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repair_that_left_an_empty_file_is_not_used() {
+        let Some(ff) = Ffmpeg::locate().ok().filter(|f| f.has_encoder("libopus")) else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("call.webm");
+        assert!(make(&ff, &["-vn", "-c:a", "libopus"], &src));
+        let original = fs::read(&src).unwrap();
+        // As on a disk that refused the upload: ffmpeg reports success.
+        let empty = r#"for a; do case "$a" in *repairing*) : > "$a";; esac; done; exit 0"#;
+        let ff = with_script(&ff, tmp.path(), empty);
+        let dir = import_file(&ff, &tmp.path().join("lib"), &src, ImportMode::Move, None).unwrap();
+        assert!(!src.exists());
+        assert_eq!(files(&dir), ["call.webm", "meeting.json"]);
+        assert_eq!(fs::read(dir.join("call.webm")).unwrap(), original);
     }
 
     #[test]

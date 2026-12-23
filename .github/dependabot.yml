@@ -38,6 +38,10 @@ updates:
       # the Windows build (crates/offrecord-trash).
       - dependency-name: windows
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # The same with the version auto-launch and hyper-util use
+      # (crates/offrecord-core).
+      - dependency-name: windows-registry
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: bun
     directory: "/"

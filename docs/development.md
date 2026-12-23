@@ -150,10 +150,12 @@ pull request.
 - **`gio` follows Tauri.** `offrecord-trash` uses it on Linux in the version
   that Tauri's GTK crates use, because Cargo allows only one that links GIO.
   Dependabot leaves its breaking versions alone: raise it together with Tauri.
-- **So does `windows`,** which `offrecord-trash` uses on Windows. Cargo would
-  allow a newer version than Tauri's, but the Windows build would then have two
-  copies of it. When an update of Tauri brings a newer one, raise ours in the
-  same pull request.
+- **`windows` and `windows-registry` follow the crates that share them.** Cargo
+  would allow newer versions, but the Windows build would then have two copies.
+  Tauri uses `windows`, as `offrecord-trash` does; `auto-launch` and
+  `hyper-util` use `windows-registry`, as `offrecord-core` does. Dependabot
+  leaves the breaking versions of both alone: when an update of those crates
+  brings a newer one, raise ours in the same pull request.
 - **Vulnerabilities in crates** open a pull request by themselves: Dependabot
   alerts and security updates are switched on in the repository's Settings →
   Advanced Security. Dependabot has no security updates for Bun, and alerts

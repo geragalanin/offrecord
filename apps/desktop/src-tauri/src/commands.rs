@@ -15,7 +15,7 @@ use offrecord_core::storage::{self, LeftVideo, MeetingSize, left_video, meeting_
 use offrecord_core::templates::{self, DEFAULT_TEMPLATE, Template};
 use offrecord_core::time::{self, Timestamp};
 use offrecord_core::transcript::Transcript;
-use offrecord_core::{naming, paths, relocate, secrets, speakers, stt, tags};
+use offrecord_core::{fsutil, naming, paths, relocate, secrets, speakers, stt, tags};
 use offrecord_trash::{TrashError, move_to_trash};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -1190,7 +1190,9 @@ pub fn export_transcript(
     let dir = meeting_dir(&state, &id)?;
     let meeting = Meeting::load(&dir).map_err(err)?;
     let transcript = Transcript::load(&dir).map_err(|_| "This meeting has no transcript yet.")?;
-    std::fs::write(&path, export::render(format, &meeting, &transcript)).map_err(err)
+    let text = export::render(format, &meeting, &transcript);
+    // Not `fs::write`: on a network disk it doesn't tell when saving failed.
+    fsutil::write_atomic(Path::new(&path), text.as_bytes()).map_err(err)
 }
 
 #[tauri::command]

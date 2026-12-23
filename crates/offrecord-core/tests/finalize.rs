@@ -12,6 +12,9 @@ use offrecord_core::meeting::{MediaKind, Meeting, Source, StageStatus};
 use offrecord_core::protocol::{ClientMessage, RecordingMode, StartInfo};
 use offrecord_core::staging::{AlreadySaved, SessionState, SessionWriter, StagedSession};
 
+#[cfg(unix)]
+mod common;
+
 const ID: &str = "01jf3k9w2x7c4v5b6n8m0q1r2s";
 
 /// Writes a synthetic "recording": test video, left channel = tone (the user's
@@ -278,13 +281,12 @@ fn a_microphone_connected_during_the_call_is_kept() {
     );
 }
 
-/// As on a disk that refused the upload: ffmpeg reports success, and the file
-/// is empty. The staged recording is the only one left.
+/// The staged recording is the only one left when the library's disk didn't
+/// take a file.
 #[cfg(unix)]
 #[test]
-fn a_track_that_was_not_saved_keeps_the_staged_recording() {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(real) = Ffmpeg::locate()
+fn a_file_the_disk_refused_keeps_the_staged_recording() {
+    let Some(ff) = Ffmpeg::locate()
         .ok()
         .filter(|ff| ff.for_test_files().has_encoder("libvpx-vp9"))
     else {
@@ -293,42 +295,25 @@ fn a_track_that_was_not_saved_keeps_the_staged_recording() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let staging = tmp.path().join("staging");
-    let seg = tmp.path().join("a.webm");
-    make_segment(&real, &seg, false);
-    record(
-        &staging,
-        &[&seg],
-        "video/webm;codecs=vp9,opus",
-        Mic::FromTheStart,
-    );
-
-    let script = tmp.path().join("ffmpeg.sh");
-    let text = format!(
-        "#!/bin/sh\nfor a; do case \"$a\" in */tracks/mic.*) : > \"$a\"; exit 0;; esac; done\n\
-         exec '{}' \"$@\"\n",
-        real.ffmpeg.display()
-    );
-    std::fs::write(&script, text).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // Linux doesn't run a file that is open for writing, and a program that
-    // another test starts right now holds it open for a moment.
-    let mut version = Command::new(&script);
-    version.arg("-version").stdout(std::process::Stdio::null());
-    while version.status().is_err() {
-        std::thread::yield_now();
-    }
-    let mut ff = real.clone();
-    ff.ffmpeg = script;
-
     let library = tmp.path().join("library");
-    let session = StagedSession::read(&staging.join(ID)).unwrap();
-    let e = finalize_session(&ff, &session, &library).unwrap_err();
-    assert!(e.to_string().starts_with("mic."), "{e}");
-    let session = StagedSession::read(&staging.join(ID)).unwrap();
-    assert!(session.has_media());
+    let seg = tmp.path().join("a.webm");
+    make_segment(&ff, &seg, false);
+    let mime = "video/webm;codecs=vp9,opus";
+    record(&staging, &[&seg, &seg], mime, Mic::FromTheStart);
+    for refused in ["part-001.", "joined.", "video.", "mic."] {
+        let on_webdav = common::refusing(&ff, tmp.path(), refused);
+        let session = StagedSession::read(&staging.join(ID)).unwrap();
+        let e = finalize_session(&on_webdav, &session, &library).unwrap_err();
+        assert!(e.to_string().starts_with(refused), "{refused}: {e}");
+        let session = StagedSession::read(&staging.join(ID)).unwrap();
+        assert!(session.has_media(), "{refused}");
+    }
     // Nothing is in the way of the next try.
-    finalize_session(&real, &session, &library).unwrap();
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    let dir = finalize_session(&ff, &session, &library).unwrap();
     assert!(!staging.join(ID).exists());
+    let ms = Meeting::load(&dir).unwrap().duration_ms.unwrap();
+    assert!((3800..4400).contains(&ms), "both parts: {ms} ms");
 }
 
 #[test]

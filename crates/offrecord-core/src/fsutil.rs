@@ -94,27 +94,69 @@ fn or_plain_fsync(_: &File, full: io::Result<()>) -> io::Result<()> {
 }
 
 /// Whether the disk doesn't know a request, rather than failed at it.
-#[cfg(target_os = "macos")]
 fn is_unsupported(e: &io::Error) -> bool {
-    use rustix::io::Errno;
-    // WebDAV answers NOTTY.
-    let unsupported = [Errno::NOTTY, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::INVAL];
-    Errno::from_io_error(e).is_some_and(|e| unsupported.contains(&e))
+    #[cfg(target_os = "macos")]
+    if let Some(e) = rustix::io::Errno::from_io_error(e) {
+        use rustix::io::Errno;
+        // WebDAV answers NOTTY.
+        return [Errno::NOTTY, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::INVAL].contains(&e);
+    }
+    // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED.
+    #[cfg(windows)]
+    if matches!(e.raw_os_error(), Some(1 | 50)) {
+        return true;
+    }
+    matches!(
+        e.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+    )
+}
+
+/// [`flush`] for a disk that may not be able to: that alone is no reason to
+/// refuse the file. A disk that tried and failed is.
+pub(crate) fn settle(path: &Path) -> io::Result<()> {
+    let name = path.display();
+    // Windows flushes only what is open for writing, and a copy of a
+    // write-protected file can't be opened for that.
+    let file = match File::options().write(true).open(path) {
+        Ok(file) => file,
+        Err(e) => {
+            tracing::warn!(file = %name, "not flushed: {e}");
+            return Ok(());
+        }
+    };
+    match sync_all(&file) {
+        Err(e) if is_unsupported(&e) => {
+            tracing::warn!(file = %name, "not flushed: {e}");
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Copies a file and checks that all of it arrived, for what is deleted once
-/// it is there. A disk that uploads a file when it is closed (WebDAV) can fail
-/// only then, and [`fs::copy`] doesn't look: it reports success and leaves an
-/// empty file.
+/// it is there. See [`check_saved`] for why [`fs::copy`] doesn't tell.
 pub(crate) fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
     let bytes = fs::copy(from, to)?;
+    settle(to)?;
     if fs::metadata(to)?.len() != bytes {
         return Err(not_whole(to));
     }
     Ok(())
 }
 
-/// The same check for a file that ffmpeg made, which doesn't look either.
+/// Checks that a file ffmpeg made is on the disk, before what it was made
+/// from is deleted.
+pub(crate) fn check_saved(path: &Path) -> io::Result<()> {
+    settle(path)?;
+    check_not_empty(path)
+}
+
+/// Whether a file that ffmpeg made arrived. WebDAV uploads a file when it is
+/// closed, and closing it reports success even if the server refused it. The
+/// file is empty then, and only its size says so: for a minute or two macOS
+/// still reads the whole file from its own copy, so ffprobe finds nothing
+/// wrong with it.
 pub(crate) fn check_not_empty(path: &Path) -> io::Result<()> {
     if fs::metadata(path)?.len() == 0 {
         return Err(not_whole(path));
@@ -273,12 +315,29 @@ mod tests {
         let (from, to) = (dir.path().join("a"), dir.path().join("b"));
         fs::write(&from, "text").unwrap();
         copy_whole(&from, &to).unwrap();
-        check_not_empty(&to).unwrap();
+        check_saved(&to).unwrap();
         fs::write(&to, "").unwrap();
-        let e = check_not_empty(&to).unwrap_err();
+        let e = check_saved(&to).unwrap_err();
         assert_eq!(e.to_string(), "b could not be written in full");
         // Nothing was lost on the way: there was nothing.
         copy_whole(&to, &from).unwrap();
+    }
+
+    #[test]
+    fn a_write_protected_copy_is_still_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&from, "text").unwrap();
+        let mut only_read = fs::metadata(&from).unwrap().permissions();
+        let writable = only_read.clone();
+        only_read.set_readonly(true);
+        fs::set_permissions(&from, only_read).unwrap();
+        copy_whole(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"text");
+        // Windows doesn't delete them otherwise.
+        for file in [&from, &to] {
+            fs::set_permissions(file, writable.clone()).unwrap();
+        }
     }
 
     #[cfg(unix)]

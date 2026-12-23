@@ -146,13 +146,19 @@ Rules:
     answers `ENOTTY`, SMB is known to answer `ENOTSUP`), and nothing could be
     saved there. Then a plain `fsync` is made instead, as SQLite and Go do.
     The refusal isn't just ignored: WebDAV uploads the file at the `fsync`, and
-    that is the only call that reports a failed upload, once. Other errors
-    fail the write without a second try, which might report success.
-  - `fs::copy` and ffmpeg close a file without looking whether that worked, so
-    there they report success for a failed upload and leave an empty file.
-    What is deleted once its copy is there (a file imported with `--move`, a
-    staged recording, a library that moved) is therefore deleted only after
-    the size of the copy, or that ffmpeg's file isn't empty, was checked.
+    that reports a failed upload, once. Other errors fail the write without a
+    second try, which might report success.
+  - A file that is closed without an `fsync` (by `fs::copy`, by ffmpeg) is
+    uploaded then, and closing it reports success even if the server refused
+    it. The file is empty, and only its size says so: for a minute or two
+    macOS goes on reading the whole file from its own copy, so ffprobe finds
+    nothing wrong. That is why the size is checked before what a file was made
+    from is deleted or replaced: a staged recording, a file imported with
+    `--move`, a video of which only the audio is kept, a library that moved
+    (`fsutil::check_saved`, `copy_whole`).
+  - ffmpeg takes a file it can't read on for the end of the recording and
+    reports success, so the joined parts and the finished recording also have
+    to be as long as what they were made from.
 - Every change to an existing `meeting.json` goes through `Meeting::update`,
   which loads the file, applies the change and saves it while the other
   writers of that meeting wait. Otherwise an agent adding a tag while the user

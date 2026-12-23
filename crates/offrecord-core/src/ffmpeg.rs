@@ -439,6 +439,13 @@ impl Ffmpeg {
     }
 }
 
+/// Whether a file is shorter than what it was made from by more than codecs
+/// and containers explain. ffmpeg takes a disk that went away for the end of
+/// the recording and reports success.
+pub(crate) fn is_cut_short(got_ms: Option<u64>, want_ms: u64) -> bool {
+    got_ms.unwrap_or(0) + (want_ms / 100).max(1000) < want_ms
+}
+
 fn tail(s: &str, max: usize) -> String {
     let s = s.trim();
     if s.len() <= max {

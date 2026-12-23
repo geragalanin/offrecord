@@ -214,10 +214,7 @@ fn copy_file(source: &Path, dest: &Path) -> io::Result<u64> {
         fs::create_dir_all(dir)?;
     }
     let bytes = fs::copy(source, dest)?;
-    // Some network drives can't do this; the copy is complete all the same.
-    if let Err(e) = fsutil::flush(dest) {
-        tracing::warn!(file = %dest.display(), "copied, but not flushed: {e}");
-    }
+    fsutil::settle(dest)?;
     Ok(bytes)
 }
 

@@ -8,6 +8,9 @@ use offrecord_core::meeting::{Media, MediaKind, Meeting, Source};
 use offrecord_core::storage::{self, AudioOnlyError};
 use offrecord_core::time::{SignedDuration, Timestamp};
 
+#[cfg(unix)]
+mod common;
+
 fn ffmpeg() -> Option<Ffmpeg> {
     let ff = Ffmpeg::locate().ok()?;
     ff.h264_encoder()?;
@@ -141,6 +144,24 @@ fn lists_videos_oldest_first_and_counts_space() {
     );
     std::fs::remove_file(&done.video_path).unwrap();
     assert_eq!(storage::video_meetings(tmp.path()).len(), 1);
+}
+
+/// On WebDAV ffprobe sees nothing wrong with audio that never got there.
+#[cfg(unix)]
+#[test]
+fn audio_the_disk_refused_does_not_replace_the_video() {
+    let Some(ff) = ffmpeg() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = video_meeting(&ff, tmp.path(), "Weekly sync", "video.mp4", 0);
+    let on_webdav = common::refusing(&ff, tmp.path(), ".m4a.part");
+    let e = storage::keep_audio_only(&on_webdav, &dir).unwrap_err();
+    assert!(e.to_string().contains("could not be written"), "{e}");
+    let m = Meeting::load(&dir).unwrap();
+    assert_eq!(m.media.unwrap().file, "video.mp4");
+    assert!(m.video_removed.is_none());
+    assert!(!dir.join("audio.m4a").exists());
 }
 
 #[test]

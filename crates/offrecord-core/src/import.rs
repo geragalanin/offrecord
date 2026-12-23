@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::convert::{self, ConvertError};
-use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo};
+use crate::ffmpeg::{Ffmpeg, FfmpegError, ProbeInfo, is_cut_short};
 use crate::fsutil;
 use crate::library::{INCOMING_DIR, incoming_dir, meeting_folder_path};
 use crate::meeting::{ImportInfo, Media, MediaKind, Meeting, Source, Stage};
@@ -99,7 +99,14 @@ fn repair_audio_timestamps(ff: &Ffmpeg, file: &Path) -> Result<(), ImportError> 
         ])
         .map_err(ImportError::from)
         // It replaces what may be the only copy.
-        .and_then(|()| Ok(fsutil::check_not_empty(&tmp)?))
+        .and_then(|()| {
+            fsutil::check_saved(&tmp)?;
+            let want_ms = ff.probe(file)?.duration_ms.unwrap_or(0);
+            if is_cut_short(ff.probe(&tmp)?.duration_ms, want_ms) {
+                return Err(io::Error::other("the repaired file is too short").into());
+            }
+            Ok(())
+        })
         .and_then(|()| Ok(fs::rename(&tmp, file)?));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -735,7 +742,8 @@ mod tests {
         // that another test starts right now holds it open for a moment.
         let mut version = Command::new(&path);
         version.arg("-version").stdout(Stdio::null());
-        while version.status().is_err() {
+        while let Err(e) = version.status() {
+            assert_eq!(e.kind(), io::ErrorKind::ExecutableFileBusy, "{e}");
             std::thread::yield_now();
         }
         let mut ff = ff.clone();

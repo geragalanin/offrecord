@@ -45,7 +45,7 @@ fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()
         f.write_all(bytes)?;
         // Slow on a Mac, and no unit test could tell.
         #[cfg(not(test))]
-        f.sync_all()?;
+        sync_all(&f)?;
         drop(f);
         fs::rename(&tmp, path)
     };
@@ -59,7 +59,72 @@ fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()
 /// there. A full or failing disk may say so only now.
 pub(crate) fn flush(path: &Path) -> io::Result<()> {
     // Windows flushes only what is open for writing.
-    File::options().write(true).open(path)?.sync_all()
+    sync_all(&File::options().write(true).open(path)?)
+}
+
+/// [`File::sync_all`] that also works on disks where macOS can't do it.
+pub(crate) fn sync_all(file: &File) -> io::Result<()> {
+    or_plain_fsync(file, file.sync_all())
+}
+
+/// [`File::sync_data`] that also works on disks where macOS can't do it.
+pub(crate) fn sync_data(file: &File) -> io::Result<()> {
+    or_plain_fsync(file, file.sync_data())
+}
+
+/// On a Mac the standard library asks for more than `fsync`: that the drive
+/// empties its own cache too (`F_FULLFSYNC`). Network disks may not know that
+/// request, and then a plain `fsync` is the most there is. It has to be made:
+/// WebDAV uploads the file only then, and tells just once that it failed. For
+/// the same reason any other error stays: a second try could hide it.
+#[cfg(target_os = "macos")]
+fn or_plain_fsync(file: &File, full: io::Result<()>) -> io::Result<()> {
+    match full {
+        Err(e) if is_unsupported(&e) => {
+            rustix::io::retry_on_intr(|| rustix::fs::fsync(file))?;
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn or_plain_fsync(_: &File, full: io::Result<()>) -> io::Result<()> {
+    full
+}
+
+/// Whether the disk doesn't know a request, rather than failed at it.
+#[cfg(target_os = "macos")]
+fn is_unsupported(e: &io::Error) -> bool {
+    use rustix::io::Errno;
+    // WebDAV answers NOTTY.
+    let unsupported = [Errno::NOTTY, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::INVAL];
+    Errno::from_io_error(e).is_some_and(|e| unsupported.contains(&e))
+}
+
+/// Copies a file and checks that all of it arrived, for what is deleted once
+/// it is there. A disk that uploads a file when it is closed (WebDAV) can fail
+/// only then, and [`fs::copy`] doesn't look: it reports success and leaves an
+/// empty file.
+pub(crate) fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
+    let bytes = fs::copy(from, to)?;
+    if fs::metadata(to)?.len() != bytes {
+        return Err(not_whole(to));
+    }
+    Ok(())
+}
+
+/// The same check for a file that ffmpeg made, which doesn't look either.
+pub(crate) fn check_not_empty(path: &Path) -> io::Result<()> {
+    if fs::metadata(path)?.len() == 0 {
+        return Err(not_whole(path));
+    }
+    Ok(())
+}
+
+fn not_whole(path: &Path) -> io::Error {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    io::Error::other(format!("{name} could not be written in full"))
 }
 
 /// Serializes `value` as pretty JSON and writes it atomically.
@@ -176,6 +241,44 @@ mod tests {
         let left: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert_eq!(left.len(), 1);
         assert!(p.join("y").is_dir());
+    }
+
+    /// What a network disk answers can't be had from a local one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_disk_without_a_full_sync_gets_a_plain_one() {
+        use rustix::io::Errno;
+        use std::os::fd::OwnedFd;
+        let file = tempfile::tempfile().unwrap();
+        // A pipe can't be synced at all: the plain try fails too, and says so.
+        let (_reader, writer) = io::pipe().unwrap();
+        let pipe = File::from(OwnedFd::from(writer));
+        for e in [Errno::NOTTY, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::INVAL] {
+            or_plain_fsync(&file, Err(e.into())).unwrap();
+            assert!(or_plain_fsync(&pipe, Err(e.into())).is_err());
+        }
+        // The disk failed, and a second try might not say so again.
+        for e in [Errno::IO, Errno::NOSPC, Errno::DQUOT] {
+            let kept = or_plain_fsync(&file, Err(e.into())).unwrap_err();
+            assert_eq!(Errno::from_io_error(&kept), Some(e));
+        }
+        or_plain_fsync(&pipe, Ok(())).unwrap();
+        assert!(sync_all(&pipe).is_err());
+        assert!(sync_data(&pipe).is_err());
+    }
+
+    #[test]
+    fn a_copy_and_an_empty_file_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&from, "text").unwrap();
+        copy_whole(&from, &to).unwrap();
+        check_not_empty(&to).unwrap();
+        fs::write(&to, "").unwrap();
+        let e = check_not_empty(&to).unwrap_err();
+        assert_eq!(e.to_string(), "b could not be written in full");
+        // Nothing was lost on the way: there was nothing.
+        copy_whole(&to, &from).unwrap();
     }
 
     #[cfg(unix)]

@@ -3107,6 +3107,7 @@ dependencies = [
  "keyring-core",
  "reqwest",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

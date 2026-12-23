@@ -342,7 +342,7 @@ fn place_all(
     // The new names have to be on the disk before the originals go. Windows
     // can't do this with folders, and some network drives can't either.
     for group in groups {
-        let _ = File::open(group).and_then(|dir| dir.sync_all());
+        let _ = File::open(group).and_then(|dir| fsutil::sync_all(&dir));
     }
     Ok(())
 }

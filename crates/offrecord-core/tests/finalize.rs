@@ -278,6 +278,59 @@ fn a_microphone_connected_during_the_call_is_kept() {
     );
 }
 
+/// As on a disk that refused the upload: ffmpeg reports success, and the file
+/// is empty. The staged recording is the only one left.
+#[cfg(unix)]
+#[test]
+fn a_track_that_was_not_saved_keeps_the_staged_recording() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(real) = Ffmpeg::locate()
+        .ok()
+        .filter(|ff| ff.for_test_files().has_encoder("libvpx-vp9"))
+    else {
+        eprintln!("ffmpeg or its test encoder not found; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let seg = tmp.path().join("a.webm");
+    make_segment(&real, &seg, false);
+    record(
+        &staging,
+        &[&seg],
+        "video/webm;codecs=vp9,opus",
+        Mic::FromTheStart,
+    );
+
+    let script = tmp.path().join("ffmpeg.sh");
+    let text = format!(
+        "#!/bin/sh\nfor a; do case \"$a\" in */tracks/mic.*) : > \"$a\"; exit 0;; esac; done\n\
+         exec '{}' \"$@\"\n",
+        real.ffmpeg.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Linux doesn't run a file that is open for writing, and a program that
+    // another test starts right now holds it open for a moment.
+    let mut version = Command::new(&script);
+    version.arg("-version").stdout(std::process::Stdio::null());
+    while version.status().is_err() {
+        std::thread::yield_now();
+    }
+    let mut ff = real.clone();
+    ff.ffmpeg = script;
+
+    let library = tmp.path().join("library");
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    let e = finalize_session(&ff, &session, &library).unwrap_err();
+    assert!(e.to_string().starts_with("mic."), "{e}");
+    let session = StagedSession::read(&staging.join(ID)).unwrap();
+    assert!(session.has_media());
+    // Nothing is in the way of the next try.
+    finalize_session(&real, &session, &library).unwrap();
+    assert!(!staging.join(ID).exists());
+}
+
 #[test]
 fn a_recording_without_any_media_leaves_nothing_behind() {
     let Ok(ff) = Ffmpeg::locate() else {

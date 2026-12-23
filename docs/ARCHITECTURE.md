@@ -138,7 +138,21 @@ Rules:
   `meeting.json` is created when the recording is finalized and from then on is
   written only by the app (or the CLI), and by the MCP server for tags, always
   via write-to-temp + rename (a temp file per write, so two threads saving one
-  file never share one).
+  file never share one). The temp file is synced to the disk before the
+  rename (`fsutil::sync_all`), because the rename may otherwise get there
+  first and leave a cut-off file in place of a good one.
+  - On a Mac the standard library syncs with `F_FULLFSYNC`, which also empties
+    the drive's own cache. A network disk may not know that request (WebDAV
+    answers `ENOTTY`, SMB is known to answer `ENOTSUP`), and nothing could be
+    saved there. Then a plain `fsync` is made instead, as SQLite and Go do.
+    The refusal isn't just ignored: WebDAV uploads the file at the `fsync`, and
+    that is the only call that reports a failed upload, once. Other errors
+    fail the write without a second try, which might report success.
+  - `fs::copy` and ffmpeg close a file without looking whether that worked, so
+    there they report success for a failed upload and leave an empty file.
+    What is deleted once its copy is there (a file imported with `--move`, a
+    staged recording, a library that moved) is therefore deleted only after
+    the size of the copy, or that ffmpeg's file isn't empty, was checked.
 - Every change to an existing `meeting.json` goes through `Meeting::update`,
   which loads the file, applies the change and saves it while the other
   writers of that meeting wait. Otherwise an agent adding a tag while the user
@@ -169,6 +183,9 @@ Rules:
     a moment ago can look held for a few milliseconds. A lock also doesn't reach another
     computer through a synced folder; there the sync tool decides which copy
     wins.
+  - On a WebDAV disk macOS gives the same lock to two processes at once, so
+    there too an edit can be lost, without a line in the log, when an agent
+    adds a tag in the moment the app saves the same meeting.
 - Processing state lives in `meeting.json`, so it survives an index rebuild.
   The jobs that wait or run are in `queue.json` in the app's own folder
   (`unfinished.rs`), and the next launch goes on with them, such as with the

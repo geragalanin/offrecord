@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ffmpeg::{Ffmpeg, FfmpegError, encoder_options};
+use crate::fsutil;
 use crate::library::{incoming_dir, meeting_folder_path};
 use crate::meeting::{Media, MediaKind, Meeting, RecordingInfo, Source, Stage, Tracks};
 use crate::protocol::RecordingMode;
@@ -350,6 +351,8 @@ fn build(
                 bitrate.into(),
                 work.join(&rel).display().to_string(),
             ])?;
+            // The staged recording is deleted once this one is saved.
+            fsutil::check_not_empty(&work.join(&rel))?;
             Ok(rel)
         };
         let remote = split("c1", "remote")?;
@@ -394,7 +397,7 @@ fn build(
     for name in [TIMELINE_FILE, HINTS_FILE] {
         let src = session.dir.join(name);
         if src.exists() {
-            fs::copy(&src, work.join(name))?;
+            fsutil::copy_whole(&src, &work.join(name))?;
         }
     }
     fs::remove_dir_all(&tmp)?;

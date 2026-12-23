@@ -1209,15 +1209,13 @@ let leftVideos: LeftVideo[] = trash
 const MEETING_VIDEO = 1_420_000_000;
 const MEETING_AUDIO = 43_000_000;
 
-/** Keeps only the audio of the first meeting (Weekly product sync). */
-function keepAudioOnly(id: unknown): KeptAudio {
-  if (id === "m1") {
-    const { meeting } = detail;
-    meeting.media = { kind: "audio", file: "audio.m4a" };
-    meeting.video_removed = { at: iso(0), file: "video.mp4", bytes: MEETING_VIDEO };
-    if (trash) leftVideos = [...leftVideos, { id: "m1", bytes: MEETING_VIDEO }];
-    void emit("library-changed", { id });
-  }
+/** Meetings whose video was replaced by its audio, and when. */
+const audioOnly = new Map<string, string>(leftVideos.map((v) => [v.id, iso(H)]));
+
+function keepAudioOnly(id: string): KeptAudio {
+  audioOnly.set(id, iso(0));
+  if (trash) leftVideos = [...leftVideos, { id, bytes: MEETING_VIDEO }];
+  void emit("library-changed", { id });
   return {
     video_bytes: MEETING_VIDEO,
     audio_bytes: MEETING_AUDIO,
@@ -1234,23 +1232,31 @@ function removeLeftVideos(ids: string[], permanently: boolean): RemovedVideos {
   return {
     removed: stay ? 0 : asked.length,
     removed_bytes: stay ? 0 : asked.reduce((sum, v) => sum + v.bytes, 0),
+    gone: ids.length - asked.length,
     refused: stay ? asked.map(({ id }) => ({ id, why: noRoom })) : [],
     failed: 0,
     error: null,
   };
 }
 
-/** The meeting with its left video, if it has one. */
+/** The meeting as it is after keeping audio only. */
 function withFiles(d: MeetingDetail): MeetingDetail {
+  const at = audioOnly.get(d.meeting.id);
+  if (!at) return d;
   const left = leftVideos.find((v) => v.id === d.meeting.id) ?? null;
-  const video = left?.bytes ?? (d.meeting.media?.kind === "video" ? d.size.video_bytes : 0);
-  const others = d.size.total_bytes - d.size.video_bytes;
-  const removed = left && { at: iso(H), file: "video.mp4", bytes: left.bytes };
+  const bytes = left?.bytes ?? 0;
   return {
     ...d,
-    size: { total_bytes: others + video, video_bytes: video },
+    size: {
+      total_bytes: d.size.total_bytes - d.size.video_bytes + bytes,
+      video_bytes: bytes,
+    },
     left_video: left,
-    meeting: { ...d.meeting, video_removed: d.meeting.video_removed ?? removed ?? undefined },
+    meeting: {
+      ...d.meeting,
+      media: { kind: "audio", file: "audio.m4a" },
+      video_removed: { at, file: "video.mp4", bytes: MEETING_VIDEO },
+    },
   };
 }
 
@@ -1341,17 +1347,18 @@ export function install() {
           );
         }
         if (a.id === "m4")
-          return structuredClone({
-            ...reviewed,
-            meeting: { ...reviewed.meeting, title: card.title, tags: card.tags },
-          });
+          return structuredClone(
+            withFiles({
+              ...reviewed,
+              meeting: { ...reviewed.meeting, title: card.title, tags: card.tags },
+            }),
+          );
         const base =
           stt && (a.id === "m6" || a.id === "m3") ? withoutVoices(detail, a.id === "m6") : detail;
         return withFiles({
           ...base,
           meeting: {
             ...base.meeting,
-            video_removed: undefined,
             id: card.id,
             title: card.title,
             source: card.source,
@@ -1616,7 +1623,7 @@ export function install() {
       case "audio_only_estimate":
         return { video_bytes: MEETING_VIDEO, audio_bytes: MEETING_AUDIO };
       case "keep_audio_only":
-        return keepAudioOnly(a.id);
+        return keepAudioOnly(String(a.id));
       case "trash_left_videos":
         return removeLeftVideos(a.ids as string[], false);
       case "delete_left_videos_permanently":

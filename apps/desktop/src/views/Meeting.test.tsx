@@ -225,11 +225,12 @@ const args = (command: string) =>
 const gone = (removed_bytes: number) => ({
   removed: 1,
   removed_bytes,
+  gone: 0,
   refused: [],
   failed: 0,
   error: null,
 });
-const inUse = { removed: 0, removed_bytes: 0, refused: [], failed: 1, error: "It is in use." };
+const inUse = { ...gone(0), removed: 0, failed: 1, error: "It is in use." };
 
 it("offers to delete a video that can't go to the Trash once its audio is kept", async () => {
   const kept = { video_bytes: 900 * MB, audio_bytes: 20 * MB, video: "no_trash", error: null };

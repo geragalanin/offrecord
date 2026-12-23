@@ -1,14 +1,14 @@
 //! Disk space: keeping only the audio of video meetings, for one meeting, for
 //! all recordings older than some days, or automatically.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use offrecord_core::import;
 use offrecord_core::meeting::Meeting;
 use offrecord_core::naming;
-use offrecord_core::storage::{self, Estimate, LibraryUsage, VideoMeeting};
+use offrecord_core::storage::{self, Estimate, LeftVideo, LibraryUsage, NotLeft, VideoMeeting};
 use offrecord_core::time::{self, Timestamp};
 use offrecord_trash::{TrashError, move_to_trash};
 use serde::Serialize;
@@ -49,16 +49,15 @@ fn convert(app: &AppHandle, id: &str, dir: &Path) -> Result<KeptAudio, String> {
     }
     changed(app, Some(id.to_string()));
     let kept = keep_audio(&state, id, dir);
+    // Not before the video is in the Trash: until then it looks like one that
+    // the Trash didn't take.
+    state.busy.lock().expect("busy lock").remove(id);
     changed(app, Some(id.to_string()));
     kept
 }
 
 fn keep_audio(state: &AppState, id: &str, dir: &Path) -> Result<KeptAudio, String> {
-    let result = state
-        .ffmpeg()
-        .and_then(|ff| storage::keep_audio_only(ff, dir).map_err(|e| e.to_string()));
-    state.busy.lock().expect("busy lock").remove(id);
-    let done = result?;
+    let done = storage::keep_audio_only(state.ffmpeg()?, dir).map_err(|e| e.to_string())?;
     // Pictures of the call go with its video. A review that waits still shows
     // when each name was read.
     let _ = std::fs::remove_dir_all(naming::review_frames_dir(id));
@@ -102,6 +101,8 @@ pub async fn keep_audio_only(app: AppHandle, id: String) -> CmdResult<KeptAudio>
 pub struct RemovedVideos {
     removed: usize,
     removed_bytes: u64,
+    /// Were not there any more: deleted outside the app since the UI listed them.
+    gone: usize,
     /// Still there, and trying again can't help. The UI offers to delete them
     /// permanently.
     refused: Vec<RefusedVideo>,
@@ -117,13 +118,14 @@ pub struct RefusedVideo {
 }
 
 impl RemovedVideos {
-    fn add(&mut self, id: String, removed: Result<u64, TrashError>) {
+    fn add(&mut self, id: String, removed: Result<Option<u64>, TrashError>) {
         let refused = |why| RefusedVideo { id, why };
         match removed {
-            Ok(bytes) => {
+            Ok(Some(bytes)) => {
                 self.removed += 1;
                 self.removed_bytes += bytes;
             }
+            Ok(None) => self.gone += 1,
             Err(TrashError::NoTrash) => self.refused.push(refused(Deleted::NoTrash)),
             Err(TrashError::DoesNotFit) => self.refused.push(refused(Deleted::DoesNotFit)),
             Err(TrashError::Failed(e)) => {
@@ -135,18 +137,20 @@ impl RemovedVideos {
 }
 
 /// Runs `remove` on the video that keeping audio only left in `dir`. Returns
-/// its size.
+/// its size, `None` when it is gone already.
 fn remove_left_video(
     dir: &Path,
     remove: impl FnOnce(&Path) -> Result<(), TrashError>,
-) -> Result<u64, TrashError> {
+) -> Result<Option<u64>, TrashError> {
     let meeting = Meeting::load(dir)
         .map_err(|e| TrashError::Failed(format!("Could not read the meeting: {e}")))?;
-    let video = storage::left_video(dir, &meeting).ok_or_else(|| {
-        TrashError::Failed("The video is no longer in the meeting's folder.".into())
-    })?;
+    let video = match storage::left_video(dir, &meeting) {
+        Ok(video) => video,
+        Err(NotLeft::Gone) => return Ok(None),
+        Err(e) => return Err(TrashError::Failed(e.to_string())),
+    };
     remove(&video.path)?;
-    Ok(video.bytes)
+    Ok(Some(video.bytes))
 }
 
 /// Goes through the meetings the user was asked about, and no others: more
@@ -195,6 +199,14 @@ pub async fn delete_left_videos_permanently(
     .await
 }
 
+/// The videos the app can remove: of a meeting folder copied outside the app,
+/// the library has only one, and a video is found by its meeting's id.
+fn in_library(left: Vec<LeftVideo>, dir_of: impl Fn(&str) -> Option<PathBuf>) -> Vec<LeftVideo> {
+    left.into_iter()
+        .filter(|video| dir_of(&video.id).as_deref() == video.path.parent())
+        .collect()
+}
+
 fn older_than(library: &Path, days: u32) -> Vec<VideoMeeting> {
     // Saturates: `days` can come from config.json, and the years before
     // -9999 are out of jiff's reach.
@@ -223,12 +235,16 @@ pub async fn storage_summary(app: AppHandle, older_than_days: u32) -> CmdResult<
     let state = app.state::<AppState>();
     let auto_days = state.config().auto_audio_only_days;
     let library = state.library();
+    let handle = app.clone();
     let view = tauri::async_runtime::spawn_blocking(move || {
         let (usage, older) = match &library {
-            Some(lib) => (
-                Some(storage::library_usage(lib)),
-                older_than(lib, older_than_days),
-            ),
+            Some(lib) => {
+                let mut usage = storage::library_usage(lib);
+                let state = handle.state::<AppState>();
+                usage.left_videos =
+                    in_library(usage.left_videos, |id| meeting_dir(&state, id).ok());
+                (Some(usage), older_than(lib, older_than_days))
+            }
             None => (None, Vec::new()),
         };
         StorageView {
@@ -406,22 +422,44 @@ mod tests {
         meeting.save(dir).unwrap();
         let refused = remove_left_video(dir, |_| Err(TrashError::NoTrash));
         assert_eq!(refused, Err(TrashError::NoTrash));
-        assert_eq!(remove_left_video(dir, delete), Ok(10));
+        assert_eq!(remove_left_video(dir, delete), Ok(Some(10)));
         assert!(!dir.join("video.mp4").exists());
         assert!(dir.join("audio.m4a").exists());
-        assert!(remove_left_video(dir, delete).is_err());
+        assert_eq!(remove_left_video(dir, delete), Ok(None), "gone already");
+
+        // It is there, and the only recording left.
+        std::fs::write(dir.join("video.mp4"), [0u8; 10]).unwrap();
+        std::fs::remove_file(dir.join("audio.m4a")).unwrap();
+        let kept = remove_left_video(dir, delete).unwrap_err();
+        assert_eq!(kept.to_string(), "the meeting's audio is missing");
+        assert!(dir.join("video.mp4").exists());
+    }
+
+    #[test]
+    fn lists_only_the_videos_of_meetings_in_the_library() {
+        let left = |dir: &str| LeftVideo {
+            path: Path::new(dir).join("video.mp4"),
+            id: "a".into(),
+            bytes: 1,
+        };
+        let both = vec![left("call"), left("call copy")];
+        let listed = in_library(both.clone(), |_| Some("call copy".into()));
+        assert_eq!(listed, [left("call copy")]);
+        assert!(in_library(both, |_| None).is_empty());
     }
 
     #[test]
     fn tells_apart_what_the_trash_can_not_take_and_what_may_work_later() {
         let mut result = RemovedVideos::default();
-        result.add("a".into(), Ok(7));
-        result.add("b".into(), Ok(5));
+        result.add("a".into(), Ok(Some(7)));
+        result.add("b".into(), Ok(Some(5)));
+        result.add("g".into(), Ok(None));
         result.add("c".into(), Err(TrashError::DoesNotFit));
         result.add("d".into(), Err(TrashError::Failed("in use".into())));
         result.add("e".into(), Err(TrashError::NoTrash));
         result.add("f".into(), Err(TrashError::Failed("other".into())));
         assert_eq!((result.removed, result.removed_bytes), (2, 12));
+        assert_eq!(result.gone, 1);
         let refused = |id: &str, why| RefusedVideo { id: id.into(), why };
         assert_eq!(
             result.refused,

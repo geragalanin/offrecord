@@ -8,11 +8,12 @@
 //! that turned up meanwhile stays where it is.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::fsutil;
 use crate::library::{INCOMING_DIR, incoming_dir};
 use crate::meeting::{MEETING_FILE, new_id};
 
@@ -213,12 +214,7 @@ fn copy_file(source: &Path, dest: &Path) -> io::Result<u64> {
         fs::create_dir_all(dir)?;
     }
     let bytes = fs::copy(source, dest)?;
-    // Some network drives can't do this; the copy is complete all the same.
-    if let Ok(f) = OpenOptions::new().write(true).open(dest)
-        && let Err(e) = f.sync_all()
-    {
-        tracing::warn!(file = %dest.display(), "copied, but not flushed: {e}");
-    }
+    fsutil::flush(dest);
     Ok(bytes)
 }
 

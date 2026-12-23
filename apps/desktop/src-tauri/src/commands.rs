@@ -564,7 +564,7 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         stt_provider: stt.map(|s| s.provider.name.to_string()),
         media_path,
         size: meeting_size(&dir, &meeting),
-        left_video: left_video(&dir, &meeting),
+        left_video: left_video(&dir, &meeting).ok(),
         dir: dir.display().to_string(),
         meeting,
     })

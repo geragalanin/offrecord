@@ -19,6 +19,7 @@ export function TrashDialog<R>({
   run,
   refusal,
   deletePermanently,
+  onKept,
   onDone,
 }: {
   open: boolean;
@@ -34,6 +35,8 @@ export function TrashDialog<R>({
   refusal: (refused: R) => { title: string; description: string; keep?: string };
   /** Gets what the second question was about. */
   deletePermanently: (refused: R) => Promise<void>;
+  /** The user said no to the second question. */
+  onKept?: (refused: R) => void;
   onDone?: () => void;
 }) {
   // Boxed, so that another refusal with the same reason counts as a new one.
@@ -76,18 +79,23 @@ export function TrashDialog<R>({
     }
   };
 
+  const close = () => {
+    if (refused) onKept?.(refused.what);
+    onOpenChange(false);
+  };
+
   const second = refused && refusal(refused.what);
   return (
     <Dialog
       open={open}
-      onOpenChange={(v) => {
-        if (!running) onOpenChange(v);
+      onOpenChange={() => {
+        if (!running) close();
       }}
       title={second?.title ?? title}
       description={second?.description ?? description}
       footer={
         <>
-          <Button ref={cancel} onClick={() => onOpenChange(false)} disabled={running}>
+          <Button ref={cancel} onClick={close} disabled={running}>
             {second?.keep ?? "Cancel"}
           </Button>
           {refused ? (
@@ -151,21 +159,32 @@ export function videosRefusal(videos: LeftVideo[], why: Refused[]): string {
 export const inBrackets = (error: string | null) =>
   `(${(error ?? "no reason").replace(/\.$/, "")})`;
 
-/** What stayed, and why; empty when nothing did. */
-function stayed({ failed, error }: RemovedVideos, couldNot: string): string {
-  if (!failed) return "";
+const sentences = (...parts: string[]) => parts.filter(Boolean).join(" ");
+
+/** What came of the videos that were not removed; empty when all were. */
+function theRest({ gone, failed, error }: RemovedVideos, couldNot: string): string {
   const where =
     failed === 1 ? "is still in its meeting's folder" : "are still in their meetings' folders";
-  return `${videosCount(failed)} could not be ${couldNot} ${inBrackets(error)} and ${where}.`;
+  return sentences(
+    gone ? `${videosCount(gone)} ${gone === 1 ? "was" : "were"} already gone.` : "",
+    failed
+      ? `${videosCount(failed)} could not be ${couldNot} ${inBrackets(error)} and ${where}.`
+      : "",
+  );
 }
 
 /** Deletes videos that the user agreed to lose. Says what came of it, or throws
  * when all of them are still there. */
 export async function deleteVideosPermanently(videos: LeftVideo[]): Promise<string> {
   const result = await api.deleteLeftVideosPermanently(videos.map((v) => v.id));
-  if (!result.removed) throw `Could not delete ${theVideos(videos)}: ${result.error}`;
-  const done = `Deleted ${videosCount(result.removed)} (${formatBytes(result.removed_bytes)}).`;
-  return `${done} ${stayed(result, "deleted")}`.trim();
+  if (!result.removed && !result.gone)
+    throw `Could not delete ${theVideos(videos)}: ${result.error}`;
+  return sentences(
+    result.removed
+      ? `Deleted ${videosCount(result.removed)} (${formatBytes(result.removed_bytes)}).`
+      : "",
+    theRest(result, "deleted"),
+  );
 }
 
 /** Removes videos that keeping audio only could not move to the Trash: tries
@@ -187,16 +206,15 @@ export function LeftVideosDialog({
   const run = async () => {
     const result = await api.trashLeftVideos(asked.map((v) => v.id));
     const refused = asked.filter((v) => result.refused.some((r) => r.id === v.id));
-    const text = [
+    const text = sentences(
       result.removed
         ? `${videosCount(result.removed)} went to the Trash; empty it to free ${formatBytes(result.removed_bytes)}.`
         : "",
-      stayed(result, "moved to the Trash"),
-    ]
-      .filter(Boolean)
-      .join(" ");
+      theRest(result, "moved to the Trash"),
+    );
     if (refused.length) return { videos: refused, why: result.refused.map((r) => r.why), text };
-    if (!result.removed) throw `Could not move ${theVideos(asked)} to the Trash: ${result.error}`;
+    if (!result.removed && !result.gone)
+      throw `Could not move ${theVideos(asked)} to the Trash: ${result.error}`;
     onDone(text);
     return null;
   };
@@ -220,11 +238,13 @@ export function LeftVideosDialog({
           refused.videos.length === 1
             ? "Delete this video permanently?"
             : `Delete ${refused.videos.length} videos permanently?`,
-        description: `${refused.text} ${videosRefusal(refused.videos, refused.why)}`.trim(),
+        description: sentences(refused.text, videosRefusal(refused.videos, refused.why)),
       })}
       deletePermanently={async (refused) => {
-        const text = await deleteVideosPermanently(refused.videos);
-        onDone(`${refused.text} ${text}`.trim());
+        onDone(sentences(refused.text, await deleteVideosPermanently(refused.videos)));
+      }}
+      onKept={(refused) => {
+        if (refused.text) onDone(refused.text);
       }}
     >
       <p className="text-[13px] text-fg-muted">The space is freed once you empty the Trash.</p>

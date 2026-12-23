@@ -569,6 +569,8 @@ export interface LeftVideo {
 export interface RemovedVideos {
   removed: number;
   removed_bytes: number;
+  /** Were not there any more. */
+  gone: number;
   /** Still there: the Trash can't take them. */
   refused: { id: string; why: Refused }[];
   /** Still there for another reason; `error` is the first one. */

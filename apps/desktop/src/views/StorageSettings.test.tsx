@@ -129,6 +129,7 @@ it("deletes only the leftover videos it asked about", async () => {
   answers.trash_left_videos = {
     removed: 1,
     removed_bytes: 100 * MB,
+    gone: 0,
     refused: [
       { id: "b", why: "no_trash" },
       { id: "c", why: "no_trash" },
@@ -155,6 +156,7 @@ it("deletes only the leftover videos it asked about", async () => {
   answers.delete_left_videos_permanently = {
     removed: 1,
     removed_bytes: 100 * MB,
+    gone: 0,
     refused: [],
     failed: 1,
     error: "It is in use.",
@@ -165,5 +167,55 @@ it("deletes only the leftover videos it asked about", async () => {
   expect(dialog()).toBeUndefined();
   const said = await screen.findByText(/Deleted 1 video \(100 MB\)\./);
   expect(said.textContent).toContain("1 video could not be deleted (It is in use) and is still");
-  await waitFor(() => expect(screen.getByText(/didn't take 2 videos/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/^2 videos \(200 MB\) are still/)).toBeTruthy());
+});
+
+it("says what happened to the others when the user keeps the last one", async () => {
+  left = ["a", "b", "c", "d"].map((id) => ({ id, bytes: 100 * MB }));
+  answers.trash_left_videos = {
+    removed: 1,
+    removed_bytes: 100 * MB,
+    gone: 1,
+    refused: [{ id: "c", why: "does_not_fit" }],
+    failed: 1,
+    error: "It is in use.",
+  };
+  await show();
+  await press("Delete videos…");
+  await press("Move to Trash");
+  expect(dialog()).toContain("Delete this video permanently?");
+  await press("Cancel");
+  expect(dialog()).toBeUndefined();
+  const said = screen.getByText(/1 video went to the Trash/).textContent;
+  expect(said).toContain("1 video was already gone.");
+  expect(said).toContain("1 video could not be moved to the Trash (It is in use) and is still");
+});
+
+it("is content when the video is gone already", async () => {
+  left = [{ id: "a", bytes: 100 * MB }];
+  const nothing = { removed: 0, removed_bytes: 0, refused: [], failed: 0, error: null };
+  answers.trash_left_videos = { ...nothing, gone: 1 };
+  await show();
+  await press("Delete video…");
+  await press("Move to Trash");
+  expect(dialog()).toBeUndefined();
+  expect(screen.getByText("1 video was already gone.")).toBeTruthy();
+});
+
+it("looks again for leftover videos each time it opens", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } });
+  const page = (
+    <QueryClientProvider client={client}>
+      <StorageSettings />
+    </QueryClientProvider>
+  );
+  left = [{ id: "a", bytes: 100 * MB }];
+  render(page);
+  await screen.findByText("Leftover videos");
+  cleanup();
+  // Deleted on the meeting's page.
+  left = [];
+  render(page);
+  await waitFor(() => expect(screen.queryByText("Leftover videos")).toBeNull());
+  await screen.findByLabelText("Age of recordings");
 });

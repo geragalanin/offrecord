@@ -82,6 +82,8 @@ export function StorageSettings() {
     queryFn: () => api.storageSummary(period),
     enabled: info != null,
     placeholderData: (prev) => prev,
+    // A video may have been deleted on its meeting's page meanwhile.
+    refetchOnMount: "always",
   });
   const refresh = () => {
     void client.invalidateQueries({ queryKey: KEY });
@@ -256,8 +258,8 @@ export function StorageSettings() {
               label="Leftover videos"
               hint={
                 left.length === 1
-                  ? `The Trash didn't take 1 video (${formatBytes(leftBytes)}). Its meeting has the audio, but the video is still in the folder.`
-                  : `The Trash didn't take ${left.length} videos (${formatBytes(leftBytes)}). Their meetings have the audio, but the videos are still in the folders.`
+                  ? `1 video (${formatBytes(leftBytes)}) is still in its meeting's folder, although only the audio is used.`
+                  : `${left.length} videos (${formatBytes(leftBytes)}) are still in their meetings' folders, although only the audio is used.`
               }
             >
               <Button disabled={running} onClick={() => setRemoving(left)}>

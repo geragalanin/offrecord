@@ -1752,7 +1752,7 @@ export function MeetingView({
             {detail.left_video ? (
               <Badge>
                 <span
-                  title={`The video (${formatBytes(detail.left_video.bytes)}) could not be moved to the Trash. To delete it, choose Delete video in the ⋯ menu.`}
+                  title={`The meeting only uses its audio, but the video (${formatBytes(detail.left_video.bytes)}) still takes space. To delete it, choose Delete video in the ⋯ menu.`}
                 >
                   Video still in folder
                 </span>

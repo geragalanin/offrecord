@@ -1560,8 +1560,9 @@ good, `meeting.json` alone is not enough: the name has to be that of a plain
 file in the folder, not a path or a link, the file has to be the size the video
 had, and the meeting's audio has to be there in another file. Without the audio
 the video is the only recording left, and the app doesn't offer to delete it.
-Leftover videos count as video in the sizes above. "The Trash" below says how
-the user gets rid of them.
+For the same reason the new audio is flushed to the disk before the video goes
+anywhere. Leftover videos count as video in the sizes above. "The Trash" below
+says how the user gets rid of them.
 
 ### The Trash
 
@@ -1589,7 +1590,8 @@ Recycle Bin on Windows.
   Trash again before they offer to delete permanently: the file may have been in
   use, or the library may have moved to a disk that has a Trash. Only the videos
   the user was asked about are deleted, by the ids of their meetings, because an
-  automatic run can leave more while the question is open.
+  automatic run can leave more while the question is open. A video that somebody
+  deleted meanwhile is reported as gone, not as one that stayed.
 - **Never without an answer.** Keeping audio only for many recordings, by hand
   or automatically, deletes nothing permanently. It leaves the videos and
   Settings → Storage shows them.

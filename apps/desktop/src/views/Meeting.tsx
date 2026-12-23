@@ -17,6 +17,7 @@ import {
   Split,
   Trash2,
   Users,
+  VideoOff,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MediaPlayer, useSpans } from "../components/MediaPlayer";
@@ -27,6 +28,13 @@ import { NotesPanel } from "../components/NotesPanel";
 import { PlayerColumn } from "../components/PlayerColumn";
 import { ProducedBy, providerName } from "../components/ProducedBy";
 import { MeetingTags } from "../components/Tags";
+import {
+  deleteVideosPermanently,
+  inBrackets,
+  LeftVideosDialog,
+  TrashDialog,
+  videosRefusal,
+} from "../components/TrashDialog";
 import {
   Badge,
   Button,
@@ -43,9 +51,9 @@ import {
   type AudioOnlyEstimate,
   api,
   type ChosenBy,
-  type Deleted,
   errorText,
   type KeptAudio,
+  type LeftVideo,
   type MeetingDetail,
   type NamesReview,
   type Segment,
@@ -101,11 +109,11 @@ function KeepAudioOnlyDialog({
   meetingId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onDone: (kept: KeptAudio) => void;
+  /** What to tell the user, also before the second question is answered. */
+  onDone: (text: string) => void;
 }) {
   const [estimate, setEstimate] = useState<AudioOnlyEstimate | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -114,47 +122,37 @@ function KeepAudioOnlyDialog({
     api.audioOnlyEstimate(meetingId).then(setEstimate, (e) => setError(errorText(e)));
   }, [open, meetingId]);
 
-  const run = async () => {
-    setRunning(true);
-    setError(null);
-    try {
-      const kept = await api.keepAudioOnly(meetingId);
-      onOpenChange(false);
-      onDone(kept);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setRunning(false);
-    }
-  };
-
   return (
-    <Dialog
+    <TrashDialog
       open={open}
-      onOpenChange={(v) => {
-        if (!running) onOpenChange(v);
-      }}
+      onOpenChange={onOpenChange}
       title="Keep only the audio?"
       description={
         estimate
           ? `The video (${formatBytes(estimate.video_bytes)}) goes to the Trash. Offrecord keeps the audio (about ${formatBytes(estimate.audio_bytes)}), the transcript and the notes.`
           : "Checking the recording…"
       }
-      footer={
-        <>
-          <Button onClick={() => onOpenChange(false)} disabled={running}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            disabled={!estimate}
-            loading={running}
-            onClick={() => void run()}
-          >
-            {running ? "Saving audio…" : "Keep audio only"}
-          </Button>
-        </>
-      }
+      action={{
+        label: "Keep audio only",
+        running: "Saving audio…",
+        variant: "primary",
+        disabled: !estimate,
+      }}
+      run={async () => {
+        const kept = await api.keepAudioOnly(meetingId);
+        onDone(keptText(kept));
+        if (!kept.video || kept.video === "in_trash") return null;
+        return { kept, why: kept.video, video: { id: meetingId, bytes: kept.video_bytes } };
+      }}
+      refusal={({ video, why }) => ({
+        title: "Delete the video permanently?",
+        description: `The audio is saved. ${videosRefusal([video], [why])}`,
+        keep: "Keep video",
+      })}
+      deletePermanently={async ({ kept, video }) => {
+        const { removed } = await deleteVideosPermanently([video]);
+        onDone(keptText(kept, removed ? "deleted" : "gone"));
+      }}
     >
       <p className="text-[13px] text-fg-muted">
         The space is freed once you empty the Trash. To do this for many recordings at once, use
@@ -165,16 +163,24 @@ function KeepAudioOnlyDialog({
           {error}
         </Notice>
       ) : null}
-    </Dialog>
+    </TrashDialog>
   );
 }
 
-/** How long **Delete permanently** can't be clicked after it takes the place of
- * **Move to Trash**: a double click there must not reach it. */
-const ARM_MS = 1_000;
+/** What came of keeping audio only. `then`: what became of a video that the
+ * Trash didn't take and the user agreed to lose. */
+function keptText(kept: KeptAudio, then?: "deleted" | "gone"): string {
+  const audio = `Kept the audio (${formatBytes(kept.audio_bytes)})`;
+  const video = formatBytes(kept.video_bytes);
+  if (then === "deleted") return `${audio} and deleted the video (${video}).`;
+  if (then === "gone") return `${audio}. The video was already gone.`;
+  if (kept.video === "in_trash")
+    return `${audio}. The video went to the Trash; empty it to free ${video}.`;
+  if (kept.video)
+    return `${audio}. The video (${video}) is still in the meeting's folder. To delete it, choose Delete video in the ⋯ menu.`;
+  return `${audio}, but the video could not be moved to the Trash ${inBrackets(kept.error)}. It is still in the meeting's folder. To try again, choose Delete video in the ⋯ menu.`;
+}
 
-/** Moves the meeting to the Trash. When the Trash can't take it, the dialog
- * goes on to ask whether to delete it permanently. */
 function DeleteMeetingDialog({
   meetingId,
   open,
@@ -186,95 +192,28 @@ function DeleteMeetingDialog({
   onOpenChange: (open: boolean) => void;
   onDone: () => void;
 }) {
-  const [refused, setRefused] = useState<Exclude<Deleted, "in_trash"> | null>(null);
-  const [armed, setArmed] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
-  const cancel = useRef<HTMLButtonElement | null>(null);
-
-  // On closing, so that the next time never starts with the second question.
-  useEffect(() => {
-    if (open) return;
-    setRefused(null);
-    setError(null);
-  }, [open]);
-  useEffect(() => {
-    setArmed(false);
-    if (!refused) return;
-    // The button that had the focus is gone.
-    cancel.current?.focus();
-    const timer = setTimeout(() => setArmed(true), ARM_MS);
-    return () => clearTimeout(timer);
-  }, [refused]);
-
-  const run = async (remove: () => Promise<Deleted>) => {
-    setRunning(true);
-    setError(null);
-    try {
-      const result = await remove();
-      if (result === "in_trash") {
-        onOpenChange(false);
-        onDone();
-      } else {
-        setRefused(result);
-      }
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setRunning(false);
-    }
-  };
-  const deletePermanently = async () => {
-    await api.deleteMeetingPermanently(meetingId);
-    return "in_trash" as const;
-  };
-
   return (
-    <Dialog
+    <TrashDialog
       open={open}
-      onOpenChange={(v) => {
-        if (!running) onOpenChange(v);
+      onOpenChange={onOpenChange}
+      title="Move this meeting to the Trash?"
+      description="The whole meeting folder (recording, transcript and notes) goes to the Trash. You can restore it from there."
+      action={{ label: "Move to Trash" }}
+      run={async () => {
+        const result = await api.deleteMeeting(meetingId);
+        return result === "in_trash" ? null : result;
       }}
-      title={refused ? "Delete this meeting permanently?" : "Move this meeting to the Trash?"}
-      description={
-        refused
-          ? `${
-              refused === "does_not_fit"
-                ? "This meeting doesn't fit in the Trash."
-                : "The disk with this meeting has no Trash."
-            } The recording, transcript and notes will be deleted right away, and you can't restore them.`
-          : "The whole meeting folder (recording, transcript and notes) goes to the Trash. You can restore it from there."
-      }
-      footer={
-        <>
-          <Button ref={cancel} onClick={() => onOpenChange(false)} disabled={running}>
-            Cancel
-          </Button>
-          {refused ? (
-            <Button
-              key="permanently"
-              variant="danger"
-              disabled={!armed}
-              loading={running}
-              onClick={() => void run(deletePermanently)}
-            >
-              {running ? "Deleting…" : "Delete permanently"}
-            </Button>
-          ) : (
-            <Button
-              key="trash"
-              variant="danger"
-              loading={running}
-              onClick={() => void run(() => api.deleteMeeting(meetingId))}
-            >
-              Move to Trash
-            </Button>
-          )}
-        </>
-      }
-    >
-      {error ? <Notice tone="danger">{error}</Notice> : null}
-    </Dialog>
+      refusal={(refused) => ({
+        title: "Delete this meeting permanently?",
+        description: `${
+          refused === "does_not_fit"
+            ? "This meeting doesn't fit in the Trash."
+            : "The disk with this meeting has no Trash."
+        } The recording, transcript and notes will be deleted right away, and you can't restore them.`,
+      })}
+      deletePermanently={() => api.deleteMeetingPermanently(meetingId)}
+      onDone={onDone}
+    />
   );
 }
 
@@ -1632,6 +1571,7 @@ export function MeetingView({
   const [merging, setMerging] = useState<SpeakerRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmAudioOnly, setConfirmAudioOnly] = useState(false);
+  const [removing, setRemoving] = useState<LeftVideo | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInfo, setActionInfo] = useState<string | null>(null);
   const speakers = useSpeakers(
@@ -1670,6 +1610,10 @@ export function MeetingView({
       isHere.current = false;
     };
   }, []);
+  const say = (text: string) => {
+    setActionError(null);
+    setActionInfo(text);
+  };
   const leave = () => {
     if (isHere.current) router.back();
   };
@@ -1759,6 +1703,15 @@ export function MeetingView({
                     Keep audio only…
                   </Menu.Item>
                 ) : null}
+                {detail.left_video ? (
+                  <Menu.Item
+                    onSelect={() => setRemoving(detail.left_video)}
+                    disabled={!!detail.work}
+                  >
+                    <VideoOff className="h-3.5 w-3.5" />
+                    Delete video…
+                  </Menu.Item>
+                ) : null}
                 <Menu.Separator />
                 <Menu.Item danger onSelect={() => setConfirmDelete(true)}>
                   <Trash2 className="h-3.5 w-3.5" />
@@ -1791,8 +1744,19 @@ export function MeetingView({
             {meeting.recording?.interrupted ? <Badge>Interrupted</Badge> : null}
             {meeting.video_removed ? (
               <Badge>
-                <span title={`Video removed ${formatDate(meeting.video_removed.at)}`}>
+                <span
+                  title={`${detail.left_video ? "Only the audio is used since" : "Video removed"} ${formatDate(meeting.video_removed.at)}`}
+                >
                   Audio only
+                </span>
+              </Badge>
+            ) : null}
+            {detail.left_video ? (
+              <Badge>
+                <span
+                  title={`The meeting only uses its audio, but the video (${formatBytes(detail.left_video.bytes)}) still takes space. To delete it, choose Delete video in the ⋯ menu.`}
+                >
+                  Video still in folder
                 </span>
               </Badge>
             ) : null}
@@ -1947,14 +1911,12 @@ export function MeetingView({
         meetingId={meeting.id}
         open={confirmAudioOnly}
         onOpenChange={setConfirmAudioOnly}
-        onDone={(kept) => {
-          setActionError(null);
-          setActionInfo(
-            kept.in_trash
-              ? `Kept the audio (${formatBytes(kept.audio_bytes)}). The video went to the Trash; empty it to free ${formatBytes(kept.video_bytes)}.`
-              : (kept.note ?? "Kept the audio."),
-          );
-        }}
+        onDone={say}
+      />
+      <LeftVideosDialog
+        videos={removing && [removing]}
+        onClose={() => setRemoving(null)}
+        onDone={say}
       />
       <DeleteMeetingDialog
         meetingId={meeting.id}

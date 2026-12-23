@@ -55,6 +55,13 @@ fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()
     })
 }
 
+/// Waits until a new file is on the disk, for what is deleted once it is
+/// there. A full or failing disk may say so only now.
+pub(crate) fn flush(path: &Path) -> io::Result<()> {
+    // Windows flushes only what is open for writing.
+    File::options().write(true).open(path)?.sync_all()
+}
+
 /// Serializes `value` as pretty JSON and writes it atomically.
 pub fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;

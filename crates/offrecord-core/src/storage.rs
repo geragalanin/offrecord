@@ -10,11 +10,12 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
+use crate::fsutil;
 use crate::index;
 use crate::meeting::{MEETING_FILE, Media, MediaKind, Meeting, VideoRemoved};
 use crate::time::Timestamp;
@@ -161,7 +162,8 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
             Some(want_ms) if got_ms + (want_ms / 100).max(1000) < want_ms => {
                 Err(AudioOnlyError::TooShort { got_ms, want_ms })
             }
-            _ => Ok(()),
+            // The user may delete the video for good right after this.
+            _ => Ok(fsutil::flush(&part)?),
         }
     });
     if let Err(e) = checked {
@@ -195,6 +197,72 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
         video_bytes,
         audio_file: name,
         audio_bytes,
+    })
+}
+
+/// A video that its meeting no longer uses and that is still in its folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftVideo {
+    #[serde(skip)]
+    pub path: PathBuf,
+    /// The meeting's id.
+    pub id: String,
+    pub bytes: u64,
+}
+
+/// Why there is no [`LeftVideo`] in a meeting's folder.
+#[derive(Debug, thiserror::Error)]
+pub enum NotLeft {
+    /// Somebody deleted or moved it.
+    #[error("it is no longer in the meeting's folder")]
+    Gone,
+    #[error("the meeting's audio is missing")]
+    NoAudio,
+    /// The meeting uses the video again, or another file has its name.
+    #[error("the meeting or the video has changed")]
+    Changed,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// The video that keeping audio only left in the meeting's folder because the
+/// Trash didn't take it.
+///
+/// It may be deleted for good, so this trusts `meeting.json` only as far as the
+/// disk agrees: the name is a plain one of a file in this folder (not a link),
+/// the file is the size the video had, and the meeting has its audio in
+/// another file. Without the audio the video is all that is left of the call.
+pub fn left_video(dir: &Path, meeting: &Meeting) -> Result<LeftVideo, NotLeft> {
+    let removed = meeting.video_removed.as_ref().ok_or(NotLeft::Changed)?;
+    let mut parts = Path::new(&removed.file).components();
+    let (Some(Component::Normal(name)), None) = (parts.next(), parts.next()) else {
+        return Err(NotLeft::Changed);
+    };
+    let path = dir.join(name);
+    let found = path.symlink_metadata().map_err(|e| match e.kind() {
+        // With the meeting: a network disk may have gone away with both.
+        io::ErrorKind::NotFound if dir.join(MEETING_FILE).is_file() => NotLeft::Gone,
+        _ => NotLeft::Io(e),
+    })?;
+    if !found.is_file() || found.len() != removed.bytes {
+        return Err(NotLeft::Changed);
+    }
+    let media = meeting.media.as_ref().ok_or(NotLeft::NoAudio)?;
+    if media.kind != MediaKind::Audio {
+        return Err(NotLeft::Changed);
+    }
+    let audio = dir.join(&media.file);
+    if !fs::metadata(&audio).is_ok_and(|f| f.is_file() && f.len() > 0) {
+        return Err(NotLeft::NoAudio);
+    }
+    // Not by name: most disks don't tell `Call.mp4` from `call.mp4`.
+    if audio.canonicalize()? == path.canonicalize()? {
+        return Err(NotLeft::Changed);
+    }
+    Ok(LeftVideo {
+        path,
+        id: meeting.id.clone(),
+        bytes: found.len(),
     })
 }
 
@@ -265,7 +333,8 @@ fn entry_size(e: &fs::DirEntry) -> u64 {
 pub struct MeetingSize {
     /// The files in the meeting's folder.
     pub total_bytes: u64,
-    /// The video's part of it, 0 without a video.
+    /// The video's part of it, 0 without a video. A video that the meeting no
+    /// longer uses (see [`left_video`]) counts too.
     pub video_bytes: u64,
 }
 
@@ -276,7 +345,9 @@ pub fn meeting_size(dir: &Path, meeting: &Meeting) -> MeetingSize {
         .as_ref()
         .filter(|m| m.kind == MediaKind::Video)
         .and_then(|m| fs::metadata(dir.join(&m.file)).ok())
-        .map_or(0, |f| f.len());
+        .map(|f| f.len())
+        .or_else(|| left_video(dir, meeting).ok().map(|v| v.bytes))
+        .unwrap_or(0);
     // A dot starts the names of temporary files: sound prepared for
     // transcription (`.work`), a file being written. They go away by themselves.
     let total_bytes = entries(dir)
@@ -307,29 +378,33 @@ pub struct VideoMeeting {
 pub struct LibraryUsage {
     pub total_bytes: u64,
     pub meetings: usize,
-    /// Space taken by video files.
+    /// Space taken by video files, `left_videos` among them.
     pub video_bytes: u64,
     pub video_meetings: usize,
+    /// Videos that keeping audio only could not move to the Trash.
+    pub left_videos: Vec<LeftVideo>,
+}
+
+/// The meeting's video that is still in use, for [`video_meetings`].
+fn video_meeting(dir: &Path, m: &Meeting) -> Option<VideoMeeting> {
+    let media = m.media.as_ref().filter(|x| x.kind == MediaKind::Video)?;
+    let video_bytes = fs::metadata(dir.join(&media.file)).ok()?.len();
+    Some(VideoMeeting {
+        id: m.id.clone(),
+        since: m
+            .import
+            .as_ref()
+            .map_or(m.started_at, |i| i.imported_at.max(m.started_at)),
+        video_bytes,
+        dir: dir.to_path_buf(),
+    })
 }
 
 /// Meetings that still have their video, oldest first.
 pub fn video_meetings(library: &Path) -> Vec<VideoMeeting> {
     let mut out: Vec<VideoMeeting> = index::scan_library(library)
         .into_iter()
-        .filter_map(|dir| {
-            let m = Meeting::load(&dir).ok()?;
-            let media = m.media.as_ref().filter(|x| x.kind == MediaKind::Video)?;
-            let video_bytes = fs::metadata(dir.join(&media.file)).ok()?.len();
-            Some(VideoMeeting {
-                id: m.id,
-                since: m
-                    .import
-                    .as_ref()
-                    .map_or(m.started_at, |i| i.imported_at.max(m.started_at)),
-                video_bytes,
-                dir,
-            })
-        })
+        .filter_map(|dir| video_meeting(&dir, &Meeting::load(&dir).ok()?))
         .collect();
     out.sort_by_key(|v| v.since);
     out
@@ -337,13 +412,26 @@ pub fn video_meetings(library: &Path) -> Vec<VideoMeeting> {
 
 /// Space used by the whole library and by its videos.
 pub fn library_usage(library: &Path) -> LibraryUsage {
-    let videos = video_meetings(library);
-    LibraryUsage {
+    let dirs = index::scan_library(library);
+    let mut usage = LibraryUsage {
         total_bytes: dir_size(library),
-        meetings: index::scan_library(library).len(),
-        video_bytes: videos.iter().map(|v| v.video_bytes).sum(),
-        video_meetings: videos.len(),
+        meetings: dirs.len(),
+        ..LibraryUsage::default()
+    };
+    for dir in dirs {
+        let Ok(meeting) = Meeting::load(&dir) else {
+            continue;
+        };
+        if let Some(video) = video_meeting(&dir, &meeting) {
+            usage.video_bytes += video.video_bytes;
+            usage.video_meetings += 1;
+        } else if let Ok(video) = left_video(&dir, &meeting) {
+            usage.video_bytes += video.bytes;
+            usage.video_meetings += 1;
+            usage.left_videos.push(video);
+        }
     }
+    usage
 }
 
 #[cfg(test)]
@@ -490,6 +578,133 @@ mod tests {
         assert_eq!(size(&m), (120, 0));
         m.media = None;
         assert_eq!(size(&m), (120, 0));
+    }
+
+    /// A meeting whose video of ten bytes the Trash didn't take.
+    fn with_left_video(dir: &Path) -> Meeting {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("video.mp4"), [0u8; 10]).unwrap();
+        fs::write(dir.join("audio.m4a"), [0u8; 3]).unwrap();
+        let mut m = Meeting::new("M", Source::Recorded, Timestamp::now());
+        m.media = Some(Media {
+            kind: MediaKind::Audio,
+            file: "audio.m4a".into(),
+            width: None,
+            height: None,
+        });
+        m.video_removed = Some(VideoRemoved {
+            at: Timestamp::now(),
+            file: "video.mp4".into(),
+            bytes: 10,
+        });
+        m
+    }
+
+    #[test]
+    fn finds_the_video_that_the_trash_did_not_take() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path().join("2026/call");
+        let m = with_left_video(&dir);
+        m.save(&dir).unwrap();
+        let left = left_video(&dir, &m).unwrap();
+        assert_eq!(left.path, dir.join("video.mp4"));
+        assert_eq!((&left.id, left.bytes), (&m.id, 10));
+        assert_eq!(meeting_size(&dir, &m).video_bytes, 10);
+
+        let usage = library_usage(lib.path());
+        assert_eq!(usage.left_videos, [left]);
+        assert_eq!((usage.video_meetings, usage.video_bytes), (1, 10));
+        // Its audio is kept already.
+        assert!(video_meetings(lib.path()).is_empty());
+
+        fs::remove_file(dir.join("video.mp4")).unwrap();
+        assert!(matches!(left_video(&dir, &m), Err(NotLeft::Gone)));
+        let usage = library_usage(lib.path());
+        assert!(usage.left_videos.is_empty());
+        assert_eq!((usage.video_meetings, usage.video_bytes), (0, 0));
+
+        // The whole disk went away: nobody knows about the video.
+        fs::remove_file(dir.join(MEETING_FILE)).unwrap();
+        assert!(matches!(left_video(&dir, &m), Err(NotLeft::Io(_))));
+    }
+
+    #[test]
+    fn takes_no_other_file_for_the_left_video() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path().join("call");
+        let good = with_left_video(&dir);
+        fs::create_dir_all(dir.join("tracks")).unwrap();
+        for file in ["tracks/mic.opus", "../outside.mp4"] {
+            fs::write(dir.join(file), [0u8; 10]).unwrap();
+        }
+        let named = |file: &str| {
+            let mut m = good.clone();
+            m.video_removed.as_mut().unwrap().file = file.into();
+            left_video(&dir, &m)
+        };
+        assert!(named("video.mp4").is_ok());
+        let outside = lib.path().join("outside.mp4");
+        for file in [
+            "",
+            ".",
+            "..",
+            "tracks",
+            "tracks/mic.opus",
+            "../outside.mp4",
+            "../call/video.mp4",
+            outside.to_str().unwrap(),
+            "missing.mp4",
+        ] {
+            assert!(named(file).is_err(), "{file}");
+        }
+
+        // Another file took the name since.
+        fs::write(dir.join("video.mp4"), [0u8; 11]).unwrap();
+        assert!(matches!(left_video(&dir, &good), Err(NotLeft::Changed)));
+    }
+
+    #[test]
+    fn a_video_that_is_all_there_is_stays() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path().join("call");
+        let good = with_left_video(&dir);
+        let with_media = |kind, file: &str| {
+            let mut m = good.clone();
+            m.media = Some(Media {
+                kind,
+                file: file.into(),
+                width: None,
+                height: None,
+            });
+            left_video(&dir, &m)
+        };
+        assert!(with_media(MediaKind::Audio, "audio.m4a").is_ok());
+        assert!(with_media(MediaKind::Audio, "video.mp4").is_err());
+        assert!(with_media(MediaKind::Audio, "./video.mp4").is_err());
+        // The same file on a disk that doesn't tell the case, none on others.
+        assert!(with_media(MediaKind::Audio, "VIDEO.mp4").is_err());
+        assert!(with_media(MediaKind::Video, "audio.m4a").is_err());
+
+        let no_audio = |m: &Meeting| matches!(left_video(&dir, m), Err(NotLeft::NoAudio));
+        fs::write(dir.join("audio.m4a"), "").unwrap();
+        assert!(no_audio(&good), "the audio is empty");
+        fs::remove_file(dir.join("audio.m4a")).unwrap();
+        assert!(no_audio(&good), "the audio is gone");
+        let mut bare = good.clone();
+        bare.media = None;
+        assert!(no_audio(&bare));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_the_left_video() {
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path().join("call");
+        let m = with_left_video(&dir);
+        let elsewhere = lib.path().join("elsewhere.mp4");
+        fs::rename(dir.join("video.mp4"), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join("video.mp4")).unwrap();
+        assert!(matches!(left_video(&dir, &m), Err(NotLeft::Changed)));
     }
 
     #[test]

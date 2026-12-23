@@ -90,8 +90,10 @@ It also has notes of several kinds: general notes in two versions, key
 takeaways and an email by own instructions. Writing (three seconds), deleting
 and saving a template work; `?notes=failed` makes writing fail, and
 `?notes=stale` shows notes older than the transcript.
-`?trash=none|big` is a library without a Trash, or with a meeting too big for
-it, to see what **Move to Trash** offers then.
+`?trash=none|big` is a library without a Trash, or with meetings too big for
+it, to see what **Move to Trash** and **Keep audio only** offer then. Two of its
+meetings (Customer call and Microsoft Teams call) have a leftover video, which
+Settings → Storage shows too.
 `?work=transcribing|reading_names|writing_notes|keeping_audio|deleting` shows
 the app at work on that meeting.
 Design review: onboarding has names waiting for review (**Names to

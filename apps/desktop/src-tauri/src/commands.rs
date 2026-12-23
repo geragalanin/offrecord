@@ -11,7 +11,7 @@ use offrecord_core::note_files;
 use offrecord_core::pipeline;
 use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
-use offrecord_core::storage::{self, MeetingSize, meeting_size};
+use offrecord_core::storage::{self, LeftVideo, MeetingSize, left_video, meeting_size};
 use offrecord_core::templates::{self, DEFAULT_TEMPLATE, Template};
 use offrecord_core::time::{self, Timestamp};
 use offrecord_core::transcript::Transcript;
@@ -512,6 +512,8 @@ pub struct MeetingDetail {
     meeting: Meeting,
     dir: String,
     size: MeetingSize,
+    /// The video that keeping audio only could not move to the Trash.
+    left_video: Option<LeftVideo>,
     media_path: Option<String>,
     transcript: Option<Transcript>,
     /// Every version of every kind, the oldest first.
@@ -543,6 +545,7 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
     let stt = providers::resolve_stt(&config, &has_key).ok();
     let transcript = Transcript::load(&dir).ok();
     let notes = note_files::versions(&dir, &meeting);
+    let work = state.busy.lock().expect("lock").get(&id).cloned();
     Ok(MeetingDetail {
         labels_speakers: transcript
             .as_ref()
@@ -552,7 +555,11 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         usual_notes: note_files::usual_of(&notes, &meeting, &config),
         notes_again: note_files::again_of(&notes, &meeting, &config),
         notes,
-        work: state.busy.lock().expect("lock").get(&id).cloned(),
+        // Until that is done, the video may only be on its way to the Trash.
+        left_video: left_video(&dir, &meeting)
+            .ok()
+            .filter(|_| work != Some(Work::KeepingAudio)),
+        work,
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
             (Some(s), Some(d)) => {
                 pipeline::estimate_stt_cost(s.provider.id, &s.model, d, meeting.tracks.is_some())
@@ -919,8 +926,8 @@ pub fn delete_tag(app: AppHandle, tag: String) -> CmdResult<usize> {
     retag_library(&app, &tag, None)
 }
 
-/// What came of moving a meeting to the Trash.
-#[derive(Serialize)]
+/// What came of moving a meeting or its video to the Trash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Deleted {
     InTrash,
@@ -930,56 +937,77 @@ pub enum Deleted {
     DoesNotFit,
 }
 
+impl Deleted {
+    /// The error is one that may pass, so it is only shown.
+    pub(crate) fn from_trash(moved: Result<(), TrashError>) -> Result<Self, String> {
+        match moved {
+            Ok(()) => Ok(Self::InTrash),
+            Err(TrashError::NoTrash) => Ok(Self::NoTrash),
+            Err(TrashError::DoesNotFit) => Ok(Self::DoesNotFit),
+            Err(TrashError::Failed(e)) => Err(e),
+        }
+    }
+}
+
 #[tauri::command(async)]
 pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<Deleted> {
-    match with_meeting_reserved(&app, &id, move_to_trash)? {
-        Ok(()) => Ok(Deleted::InTrash),
-        Err(TrashError::NoTrash) => Ok(Deleted::NoTrash),
-        Err(TrashError::DoesNotFit) => Ok(Deleted::DoesNotFit),
-        Err(e) => Err(format!("Could not move to the Trash: {e}")),
-    }
+    Deleted::from_trash(remove_meeting(&app, &id, move_to_trash)?)
+        .map_err(|e| format!("Could not move to the Trash: {e}"))
 }
 
 /// Deletes a meeting the Trash can't take. Only for a user who was told that
 /// nothing brings it back and said yes.
 #[tauri::command(async)]
 pub fn delete_meeting_permanently(app: AppHandle, id: String) -> CmdResult<()> {
-    with_meeting_reserved(&app, &id, storage::delete_permanently)?
+    remove_meeting(&app, &id, storage::delete_permanently)?
         .map_err(|e| format!("Could not delete the meeting: {e}"))
 }
 
-/// Runs `delete` on the meeting's folder. Until it is done nothing else starts
-/// on the meeting, the library doesn't move and no update restarts the app.
-fn with_meeting_reserved<E>(
+/// Runs `delete` on the meeting's folder and takes the meeting out of the
+/// library when it worked.
+fn remove_meeting<E>(
     app: &AppHandle,
     id: &str,
     delete: impl FnOnce(&Path) -> Result<(), E>,
 ) -> CmdResult<Result<(), E>> {
-    let state = app.state::<AppState>();
-    let _using = state
-        .library_use
-        .try_read()
-        .map_err(|_| "Wait until the library has moved.")?;
-    if !state.start_work(id, Work::Deleting) {
-        return Err("Wait until processing finishes.".into());
-    }
-    let done = meeting_dir(&state, id)
-        .and_then(|dir| own_folder(&dir, id))
-        .map(|dir| {
-            let deleted = delete(&dir);
-            if deleted.is_err() {
-                // What is left of it.
-                state.reindex(&dir);
-            }
-            deleted
-        });
-    state.busy.lock().expect("busy lock").remove(id);
+    let done = with_meeting_reserved(app, id, Work::Deleting, |dir| {
+        let deleted = delete(dir);
+        if deleted.is_err() {
+            // What is left of it.
+            app.state::<AppState>().reindex(dir);
+        }
+        deleted
+    });
     if matches!(done, Ok(Ok(()))) {
         forget_meeting(app, id)?;
     } else {
         // A page opened meanwhile would go on showing the meeting as busy.
         changed(app, Some(id.to_string()));
     }
+    done
+}
+
+/// Runs `work` on the meeting's folder. Until it is done nothing else starts on
+/// the meeting and the library doesn't move, nor does an update restart the app
+/// by itself. The caller tells the UI afterwards.
+pub(crate) fn with_meeting_reserved<T>(
+    app: &AppHandle,
+    id: &str,
+    kind: Work,
+    work: impl FnOnce(&Path) -> T,
+) -> CmdResult<T> {
+    let state = app.state::<AppState>();
+    let _using = state
+        .library_use
+        .try_read()
+        .map_err(|_| "Wait until the library has moved.")?;
+    if !state.start_work(id, kind) {
+        return Err("Wait until processing finishes.".into());
+    }
+    let done = meeting_dir(&state, id)
+        .and_then(|dir| own_folder(&dir, id))
+        .map(|dir| work(&dir));
+    state.busy.lock().expect("busy lock").remove(id);
     done
 }
 

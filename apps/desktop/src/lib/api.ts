@@ -384,7 +384,7 @@ export type MeetingWork =
   | { kind: "reading_names"; notes_follow: boolean }
   /** `from`: `null` for the usual kind, which is decided when it starts. */
   | { kind: "writing_notes"; from: NotesFrom | null }
-  /** The video is replaced by its audio. */
+  /** The video is replaced by its audio, or one left from that is removed. */
   | { kind: "keeping_audio" }
   /** It goes to the Trash or is deleted permanently. */
   | { kind: "deleting" };
@@ -394,6 +394,7 @@ export interface MeetingDetail {
   dir: string;
   /** Space the meeting's folder takes, and the video's part of it. */
   size: { total_bytes: number; video_bytes: number };
+  left_video: LeftVideo | null;
   media_path: string | null;
   transcript: Transcript | null;
   /** Every version of every kind, the oldest first. */
@@ -528,6 +529,11 @@ export const api = {
   agentExtensionFile: () => invoke<string>("agent_extension_file"),
   audioOnlyEstimate: (id: string) => invoke<AudioOnlyEstimate>("audio_only_estimate", { id }),
   keepAudioOnly: (id: string) => invoke<KeptAudio>("keep_audio_only", { id }),
+  /** Tries the Trash again for videos that keeping audio only left. */
+  trashLeftVideos: (ids: string[]) => invoke<RemovedVideos>("trash_left_videos", { ids }),
+  /** Only after the user was told that nothing brings them back, and said yes. */
+  deleteLeftVideosPermanently: (ids: string[]) =>
+    invoke<RemovedVideos>("delete_left_videos_permanently", { ids }),
   storageSummary: (olderThanDays: number) =>
     invoke<StorageView>("storage_summary", { olderThanDays }),
   keepAudioOnlyOlderThan: (days: number) => invoke<number>("keep_audio_only_older_than", { days }),
@@ -546,9 +552,31 @@ export interface Waveform {
   peaks: number[];
 }
 
-/** What came of moving a meeting to the Trash. Unless it is `in_trash`, it is
- * still in the library, because the Trash can't take it. */
+/** What came of moving a meeting or its video to the Trash. Unless it is
+ * `in_trash`, it is where it was, because the Trash can't take it. */
 export type Deleted = "in_trash" | "no_trash" | "does_not_fit";
+export type Refused = Exclude<Deleted, "in_trash">;
+
+/** A video that its meeting no longer uses: keeping audio only could not move
+ * it to the Trash. */
+export interface LeftVideo {
+  /** The meeting's id. */
+  id: string;
+  bytes: number;
+}
+
+/** What came of removing such videos. */
+export interface RemovedVideos {
+  removed: number;
+  removed_bytes: number;
+  /** Were not there any more. */
+  gone: number;
+  /** Still there: the Trash can't take them. */
+  refused: { id: string; why: Refused }[];
+  /** Still there for another reason; `error` is the first one. */
+  failed: number;
+  error: string | null;
+}
 
 export interface AudioOnlyEstimate {
   video_bytes: number;
@@ -559,16 +587,19 @@ export interface AudioOnlyEstimate {
 export interface KeptAudio {
   video_bytes: number;
   audio_bytes: number;
-  /** The video went to the Trash; otherwise it is still in the meeting folder. */
-  in_trash: boolean;
-  note: string | null;
+  /** Unless it is `in_trash`, the video is still in the meeting's folder;
+   * `null`: for the reason in `error`, which may pass. */
+  video: Deleted | null;
+  error: string | null;
 }
 
 export interface LibraryUsage {
   total_bytes: number;
   meetings: number;
+  /** Space taken by video files, `left_videos` among them. */
   video_bytes: number;
   video_meetings: number;
+  left_videos: LeftVideo[];
 }
 
 export interface StorageView {

@@ -9,12 +9,15 @@ import type {
   AgentClient,
   AppInfo,
   ConfigPatch,
+  KeptAudio,
+  LeftVideo,
   MeetingCard,
   MeetingDetail,
   NamesChoice,
   NotesFrom,
   NotesVersion,
   OtherAgent,
+  RemovedVideos,
 } from "../lib/api";
 import type { CallAppView, CallsStatus, CallUi } from "../lib/calls";
 import { invalidateAll } from "../lib/data";
@@ -517,6 +520,7 @@ const detail: MeetingDetail = {
   },
   dir: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync",
   size: { total_bytes: 1_468_000_000, video_bytes: 1_420_000_000 },
+  left_video: null,
   media_path: "/Users/you/Offrecord/2026/2026-12-08 14.30 Weekly product sync/video.mp4",
   transcript: {
     language: "en",
@@ -1193,6 +1197,68 @@ const broken = new URLSearchParams(location.search).has("broken");
 
 /** `?trash=none|big`: there is no Trash for the meetings, or they don't fit. */
 const trash = new URLSearchParams(location.search).get("trash");
+const noRoom = trash === "big" ? "does_not_fit" : "no_trash";
+
+/** Videos that keeping audio only could not move to the Trash. */
+let leftVideos: LeftVideo[] = trash
+  ? [
+      { id: "m3", bytes: 1_310_000_000 },
+      { id: "m6", bytes: 890_000_000 },
+    ]
+  : [];
+const MEETING_VIDEO = 1_420_000_000;
+const MEETING_AUDIO = 43_000_000;
+
+/** Meetings whose video was replaced by its audio, and when. */
+const audioOnly = new Map<string, string>(leftVideos.map((v) => [v.id, iso(H)]));
+
+function keepAudioOnly(id: string): KeptAudio {
+  audioOnly.set(id, iso(0));
+  if (trash) leftVideos = [...leftVideos, { id, bytes: MEETING_VIDEO }];
+  void emit("library-changed", { id });
+  return {
+    video_bytes: MEETING_VIDEO,
+    audio_bytes: MEETING_AUDIO,
+    video: trash ? noRoom : "in_trash",
+    error: null,
+  };
+}
+
+function removeLeftVideos(ids: string[], permanently: boolean): RemovedVideos {
+  const asked = leftVideos.filter((v) => ids.includes(v.id));
+  const stay = !!trash && !permanently;
+  if (!stay) leftVideos = leftVideos.filter((v) => !asked.includes(v));
+  void emit("library-changed", { id: null });
+  return {
+    removed: stay ? 0 : asked.length,
+    removed_bytes: stay ? 0 : asked.reduce((sum, v) => sum + v.bytes, 0),
+    gone: ids.length - asked.length,
+    refused: stay ? asked.map(({ id }) => ({ id, why: noRoom })) : [],
+    failed: 0,
+    error: null,
+  };
+}
+
+/** The meeting as it is after keeping audio only. */
+function withFiles(d: MeetingDetail): MeetingDetail {
+  const at = audioOnly.get(d.meeting.id);
+  if (!at) return d;
+  const left = leftVideos.find((v) => v.id === d.meeting.id) ?? null;
+  const bytes = left?.bytes ?? 0;
+  return {
+    ...d,
+    size: {
+      total_bytes: d.size.total_bytes - d.size.video_bytes + bytes,
+      video_bytes: bytes,
+    },
+    left_video: left,
+    meeting: {
+      ...d.meeting,
+      media: { kind: "audio", file: "audio.m4a" },
+      video_removed: { at, file: "video.mp4", bytes: MEETING_VIDEO },
+    },
+  };
+}
 
 function deleteMeeting(id: unknown) {
   const at = cards.findIndex((c) => c.id === id);
@@ -1270,22 +1336,26 @@ export function install() {
           const params = new URLSearchParams(location.search);
           const d = params.get("names") === "first" ? justTranscribed(detail) : detail;
           const kind = params.get("work");
-          return structuredClone({
-            ...d,
-            work: kind
-              ? ({ kind, notes_follow: false, from: null } as MeetingDetail["work"])
-              : d.work,
-            meeting: { ...d.meeting, title: card.title, tags: card.tags },
-          });
+          return structuredClone(
+            withFiles({
+              ...d,
+              work: kind
+                ? ({ kind, notes_follow: false, from: null } as MeetingDetail["work"])
+                : d.work,
+              meeting: { ...d.meeting, title: card.title, tags: card.tags },
+            }),
+          );
         }
         if (a.id === "m4")
-          return structuredClone({
-            ...reviewed,
-            meeting: { ...reviewed.meeting, title: card.title, tags: card.tags },
-          });
+          return structuredClone(
+            withFiles({
+              ...reviewed,
+              meeting: { ...reviewed.meeting, title: card.title, tags: card.tags },
+            }),
+          );
         const base =
           stt && (a.id === "m6" || a.id === "m3") ? withoutVoices(detail, a.id === "m6") : detail;
-        return {
+        return withFiles({
           ...base,
           meeting: {
             ...base.meeting,
@@ -1313,7 +1383,8 @@ export function install() {
                 card.transcribe === "failed"
                   ? { status: "failed", error: "xai returned HTTP 402: Insufficient balance" }
                   : { status: card.transcribe },
-              speakers: { status: card.speakers },
+              // "review" is for the fourth meeting, which has a page of its own.
+              speakers: { status: card.speakers === "review" ? "done" : card.speakers },
               summarize: { status: card.summarize },
             },
             merges: undefined,
@@ -1326,7 +1397,7 @@ export function install() {
             card.media_kind === "audio" ? `${detail.dir}/${card.title}.m4a` : detail.media_path,
           transcript: card.transcribe === "done" ? base.transcript : null,
           notes: card.summarize === "done" ? detail.notes.filter((v) => v.main) : [],
-        };
+        });
       }
       case "separate_speakers": {
         const m = detail.meeting;
@@ -1389,7 +1460,7 @@ export function install() {
         writeNotes(a.from as NotesFrom);
         return null;
       case "delete_meeting":
-        if (trash) return trash === "big" ? "does_not_fit" : "no_trash";
+        if (trash) return noRoom;
         deleteMeeting(a.id);
         return "in_trash";
       case "delete_meeting_permanently":
@@ -1550,9 +1621,15 @@ export function install() {
       case "agent_extension_file":
         return "/Users/you/Library/Application Support/Offrecord/Offrecord.mcpb";
       case "audio_only_estimate":
-        return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000 };
+        return { video_bytes: MEETING_VIDEO, audio_bytes: MEETING_AUDIO };
       case "keep_audio_only":
-        return { video_bytes: 1_420_000_000, audio_bytes: 43_000_000, in_trash: true, note: null };
+        return keepAudioOnly(String(a.id));
+      case "trash_left_videos":
+        return removeLeftVideos(a.ids as string[], false);
+      case "delete_left_videos_permanently":
+        return new Promise((r) => setTimeout(r, 1_500)).then(() =>
+          removeLeftVideos(a.ids as string[], true),
+        );
       case "storage_summary": {
         const days = Number(a.olderThanDays ?? 30);
         const older = days <= 14 ? 9 : days <= 30 ? 6 : days <= 90 ? 3 : 0;
@@ -1563,6 +1640,7 @@ export function install() {
             meetings: 31,
             video_bytes: 13_900_000_000,
             video_meetings: 24,
+            left_videos: leftVideos,
           },
           older_count: older,
           older_bytes: older * 1_150_000_000,

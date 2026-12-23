@@ -39,9 +39,8 @@ updates:
     groups:
       # On their own: Biome, because a patch can format code differently, and
       # the lint check then fails until someone runs `bun run format`;
-      # TypeScript, because the workspaces are on different majors and
-      # Dependabot would raise them all to the newest; and WXT, which is below
-      # 1.0 and may break in a minor version.
+      # TypeScript, because its minor versions add type errors of their own;
+      # and WXT, which is below 1.0 and may break in a minor version.
       npm-minor-and-patch:
         patterns: ["*"]
         exclude-patterns: ["@biomejs/biome", typescript, wxt]

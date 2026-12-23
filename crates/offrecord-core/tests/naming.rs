@@ -502,6 +502,7 @@ async fn a_meeting_without_video_is_refused() {
     let Ok(ff) = Ffmpeg::locate() else {
         return;
     };
+    secrets::init_mock();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();

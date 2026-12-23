@@ -33,6 +33,9 @@ static INIT: OnceLock<Result<(), String>> = OnceLock::new();
 /// keychain). Other stores, and the test mock, answer by reading the key.
 static PRESENCE_BY_SEARCH: AtomicBool = AtomicBool::new(false);
 
+/// The tests' in-memory store is in use, and keys come from it alone.
+static MOCKED: AtomicBool = AtomicBool::new(false);
+
 /// Keys read or saved by this process, so each is read from the store at
 /// most once. Another process changing a key (the CLI) is seen after a
 /// restart.
@@ -85,10 +88,13 @@ fn install_platform_store() -> keyring_core::Result<()> {
 }
 
 /// Uses an in-memory store (tests). Installed once per process, so parallel
-/// tests share it instead of wiping each other's keys.
+/// tests share it instead of wiping each other's keys. From then on keys in the
+/// environment don't count: with a developer's real key there, a test whose
+/// mocked provider fails would go on to the real service of the next one.
 pub fn init_mock() {
     static MOCK: std::sync::Once = std::sync::Once::new();
     MOCK.call_once(|| {
+        MOCKED.store(true, Ordering::Relaxed);
         let _ = INIT.set(Ok(()));
         keyring_core::set_default_store(keyring_core::mock::Store::new().expect("mock store"));
     });
@@ -133,6 +139,9 @@ fn env_vars(provider: &str) -> Vec<String> {
 }
 
 fn env_key(provider: &str) -> Option<String> {
+    if MOCKED.load(Ordering::Relaxed) {
+        return None;
+    }
     env_vars(provider)
         .into_iter()
         .find_map(|v| std::env::var(v).ok().filter(|k| !k.trim().is_empty()))
@@ -193,7 +202,47 @@ pub fn has_api_key(provider: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
+    use crate::providers::PROVIDERS;
+
+    const KEYS_IN_ENV: &str = "OFFRECORD_TEST_KEYS_IN_ENV";
+
+    /// A process of its own: the test below starts this binary again with
+    /// keys in the environment, which a running process can't safely change.
+    /// Without them (a normal test run) it does nothing.
+    #[test]
+    fn process_with_keys_in_its_environment() {
+        if std::env::var_os(KEYS_IN_ENV).is_none() {
+            return;
+        }
+        // Outside of tests they count.
+        assert_eq!(env_key("openai").as_deref(), Some("made-up"));
+        init_mock();
+        for p in PROVIDERS {
+            assert!(!has_api_key(p.id), "{}", p.id);
+            assert_eq!(get_api_key(p.id).unwrap(), None, "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn tests_never_use_keys_from_the_environment() {
+        let vars = PROVIDERS.iter().flat_map(|p| env_vars(p.id));
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "secrets::tests::process_with_keys_in_its_environment",
+            ])
+            .env(KEYS_IN_ENV, "1")
+            .envs(vars.map(|v| (v, "made-up")))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        // Not a name that matches no test.
+        assert!(said.contains("1 passed"), "{said}");
+    }
 
     #[test]
     fn mock_store_round_trip() {

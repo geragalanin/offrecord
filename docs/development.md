@@ -629,6 +629,11 @@ When the keychain has no key, the app and the CLI also read `XAI_API_KEY`,
 (or `OFFRECORD_<PROVIDER>_API_KEY`), so `bun run dev` started from a shell
 with one of these set uses that key.
 
+Tests must not: a key of yours would send them to the real service and cost
+money. `secrets::init_mock` gives a test a key store in memory and turns these
+variables off, so every test that transcribes, writes notes or names speakers
+calls it first.
+
 Logs of the native host: `<app data>/logs/host.log`.
 Set `OFFRECORD_HOME=/some/dir` to use a separate app data folder while testing.
 

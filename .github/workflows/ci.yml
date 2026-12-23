@@ -141,6 +141,9 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build:extension
+      # Otherwise only a release builds the app's interface, and an update of
+      # Vite that breaks the build would be noticed there.
+      - run: bun run build:ui
 
   # Fails when a lockfile has a dependency with a known vulnerability. Both
   # tools read the lockfile alone, so nothing is installed or built.

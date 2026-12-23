@@ -10,6 +10,7 @@
     "dev": "bun run --cwd apps/desktop tauri dev",
     "dev:extension": "bun run --cwd apps/extension dev",
     "build:extension": "bun run --cwd apps/extension build",
+    "build:ui": "bun run --cwd apps/desktop build",
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "bun run --filter '*' typecheck",

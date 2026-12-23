@@ -59,6 +59,10 @@ I wanted recordings and notes of my calls, and the services that make them bothe
 
 So I made Offrecord for myself. It runs on my computer, saves ordinary video, audio and text files to my own folder, and talks to AI services directly with my own keys. There is no Offrecord server in between, so there is nothing to sign up for and nothing to lose access to. If you stop using Offrecord tomorrow, your recordings are still there and still open in any player.
 
+<p align="center">
+  <img src="docs/assets/servers.webp" width="100%" alt="No servers of ours: a long corridor of server racks.">
+</p>
+
 It's free, and all of its code is here for anyone to read.
 
 — [@geragalanin](https://x.com/geragalanin)
@@ -67,7 +71,11 @@ It's free, and all of its code is here for anyone to read.
 
 ### Records your calls, without a bot
 
-Nobody extra joins the meeting. Offrecord is an app for your computer, and it comes with an extension for Chrome:
+<p align="center">
+  <img src="docs/assets/bots.webp" width="100%" alt="What Offrecord avoids: a call with 4 people and 12 bots, where notetakers, assistants and recorders fill the screen.">
+</p>
+
+Many services send a bot to your call. With Offrecord, nobody extra joins the meeting. It's an app for your computer, and it comes with an extension for Chrome:
 
 <table>
   <tr>
@@ -227,6 +235,10 @@ The app keeps count for you and can pause at a monthly limit you set:
 </p>
 
 ## Your data
+
+<p align="center">
+  <img src="docs/assets/desk.webp" width="100%" alt="Kept on your own computer: a laptop on a desk at night shows the folder of a call with video.mp4, transcript.md and summary.md.">
+</p>
 
 **On your computer:** recordings, transcripts, notes and tags, as ordinary files that open without Offrecord. Each call is a folder:
 

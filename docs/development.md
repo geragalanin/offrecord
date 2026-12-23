@@ -108,9 +108,10 @@ call no speakers. `?stt=openai-first` has another key too.
 
 The README is Offrecord's landing page: there is no website. It is written for
 people who don't program, so it says what the app does and how to start, and
-leaves the rest to these docs. Its pictures are the app itself on made-up data
-(`apps/desktop/src/dev/demo.ts`), never a real library. When a screen in them
-changes, take them again, with the UI running in another terminal:
+leaves the rest to these docs. The pictures of the app are the app itself on
+made-up data (`apps/desktop/src/dev/demo.ts`) with generated portraits of people
+who don't exist, never a real library. When a screen in them changes, take them
+again, with the UI running in another terminal:
 
 ```bash
 bun run --cwd apps/desktop dev

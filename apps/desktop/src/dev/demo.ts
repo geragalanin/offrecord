@@ -15,6 +15,11 @@ import type {
   UsageView,
 } from "../lib/api";
 import type { CallAppView, CallUi } from "../lib/calls";
+// Inlined, since a picture of a call is an SVG in an <img>, which can't load files.
+import alexPhoto from "./people/alex.webp?inline";
+import danielPhoto from "./people/daniel.webp?inline";
+import mayaPhoto from "./people/maya.webp?inline";
+import priyaPhoto from "./people/priya.webp?inline";
 
 const params = new URLSearchParams(location.search);
 export const demo = params.has("demo");
@@ -32,65 +37,27 @@ function at(days: number, hours: number, minutes = 0): string {
 
 // ---------- pictures of calls ----------
 
+/** The people don't exist: their portraits are generated. */
 interface Person {
   name: string;
-  wall: string;
-  skin: string;
-  hair: string;
-  shirt: string;
-  long?: boolean;
+  photo: string;
 }
 
-const alex: Person = {
-  name: "Alex Morgan",
-  wall: "#3b4252",
-  skin: "#e8b992",
-  hair: "#4a3527",
-  shirt: "#7c93b8",
-};
-const maya: Person = {
-  name: "Maya Chen",
-  wall: "#4b4453",
-  skin: "#f0c9a4",
-  hair: "#1f1b1d",
-  shirt: "#c97b63",
-  long: true,
-};
-const daniel: Person = {
-  name: "Daniel Reed",
-  wall: "#37474a",
-  skin: "#8d5a3c",
-  hair: "#17120f",
-  shirt: "#a08c66",
-};
-const priya: Person = {
-  name: "Priya Shah",
-  wall: "#4a4a3c",
-  skin: "#b97f56",
-  hair: "#241812",
-  shirt: "#6d9b86",
-  long: true,
-};
+const alex: Person = { name: "Alex Morgan", photo: alexPhoto };
+const maya: Person = { name: "Maya Chen", photo: mayaPhoto };
+const daniel: Person = { name: "Daniel Reed", photo: danielPhoto };
+const priya: Person = { name: "Priya Shah", photo: priyaPhoto };
 
-/** One tile of a call: a flat drawing of somebody in front of a wall. */
+/** One tile of a call: somebody's portrait, with a frame while they talk. */
 function tile(p: Person, x: number, y: number, w: number, h: number, talking: boolean): string {
-  const s = Math.min(w / 190, h / 170);
   return [
     `<svg x="${x}" y="${y}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
-    `<rect width="${w}" height="${h}" rx="10" fill="${p.wall}"/>`,
-    `<g transform="translate(${w / 2} ${h}) scale(${s})">`,
-    p.long ? `<rect x="-37" y="-124" width="74" height="92" rx="34" fill="${p.hair}"/>` : "",
-    `<path d="M-72 6C-72 -34 -44 -48 0 -48S72 -34 72 6Z" fill="${p.shirt}"/>`,
-    `<rect x="-13" y="-64" width="26" height="30" rx="12" fill="${p.skin}"/>`,
-    `<ellipse cx="0" cy="-87" rx="27" ry="32" fill="${p.skin}"/>`,
-    p.long
-      ? `<path d="M-31 -80C-38 -136 38 -136 31 -80C27 -98 14 -104 -4 -104C-18 -102 -28 -94 -31 -80Z" fill="${p.hair}"/>`
-      : `<path d="M-29 -90C-34 -130 34 -130 29 -90C25 -106 12 -109 0 -109S-25 -106 -29 -90Z" fill="${p.hair}"/>`,
-    "</g>",
-    `<rect x="9" y="${h - 29}" width="${p.name.length * 7.2 + 12}" height="20" rx="5" fill="#18181b" fill-opacity="0.6"/>`,
-    `<text x="15" y="${h - 15}" font-family="-apple-system,sans-serif" font-size="12.5" font-weight="500" fill="#fff">${p.name}</text>`,
+    `<clipPath id="tile-${w}-${h}"><rect width="${w}" height="${h}" rx="10"/></clipPath>`,
+    `<image href="${p.photo}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#tile-${w}-${h})"/>`,
+    `<rect x="9" y="${h - 29}" width="${p.name.length * 7.2 + 12}" height="20" rx="5" fill="#18181b" fill-opacity="0.72"/>`,
+    `<text x="15" y="${h - 15}" font-family="-apple-system,Inter,sans-serif" font-size="12.5" font-weight="500" fill="#fff">${p.name}</text>`,
     talking
-      ? `<rect x="2" y="2" width="${w - 4}" height="${h - 4}" rx="9" fill="none" stroke="#7aa7ff" stroke-width="4"/>`
+      ? `<rect x="2" y="2" width="${w - 4}" height="${h - 4}" rx="9" fill="none" stroke="#fff" stroke-width="4"/>`
       : "",
     "</svg>",
   ].join("");
@@ -522,7 +489,7 @@ const callUi: CallUi = {
   video: true,
 };
 
-/** Lets the drawn pictures stand in for files of the library. */
+/** Lets the made-up pictures stand in for files of the library. */
 export function showPictures() {
   const internals = (
     window as unknown as {

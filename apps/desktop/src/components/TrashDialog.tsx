@@ -163,29 +163,27 @@ const sentences = (...parts: string[]) => parts.filter(Boolean).join(" ");
 
 /** What came of the videos that were not removed; empty when all were. */
 function theRest({ gone, failed, error }: RemovedVideos, couldNot: string): string {
-  const where =
-    failed === 1 ? "is still in its meeting's folder" : "are still in their meetings' folders";
   return sentences(
     gone ? `${videosCount(gone)} ${gone === 1 ? "was" : "were"} already gone.` : "",
-    failed
-      ? `${videosCount(failed)} could not be ${couldNot} ${inBrackets(error)} and ${where}.`
-      : "",
+    failed ? `${videosCount(failed)} could not be ${couldNot} ${inBrackets(error)}.` : "",
   );
 }
 
-/** Deletes videos that the user agreed to lose. Says what came of it, or throws
- * when all of them are still there. */
-export async function deleteVideosPermanently(videos: LeftVideo[]): Promise<string> {
+/** Deletes videos that the user agreed to lose. Throws when none is gone after it. */
+export async function deleteVideosPermanently(videos: LeftVideo[]): Promise<RemovedVideos> {
   const result = await api.deleteLeftVideosPermanently(videos.map((v) => v.id));
   if (!result.removed && !result.gone)
     throw `Could not delete ${theVideos(videos)}: ${result.error}`;
-  return sentences(
+  return result;
+}
+
+const deletedText = (result: RemovedVideos) =>
+  sentences(
     result.removed
       ? `Deleted ${videosCount(result.removed)} (${formatBytes(result.removed_bytes)}).`
       : "",
     theRest(result, "deleted"),
   );
-}
 
 /** Removes videos that keeping audio only could not move to the Trash: tries
  * the Trash again, and then offers to delete them permanently. Open while there
@@ -241,7 +239,8 @@ export function LeftVideosDialog({
         description: sentences(refused.text, videosRefusal(refused.videos, refused.why)),
       })}
       deletePermanently={async (refused) => {
-        onDone(sentences(refused.text, await deleteVideosPermanently(refused.videos)));
+        const result = await deleteVideosPermanently(refused.videos);
+        onDone(sentences(refused.text, deletedText(result)));
       }}
       onKept={(refused) => {
         if (refused.text) onDone(refused.text);

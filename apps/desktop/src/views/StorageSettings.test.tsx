@@ -166,7 +166,7 @@ it("deletes only the leftover videos it asked about", async () => {
   expect(deleted().map(([, args]) => args)).toEqual([{ ids: ["b", "c"] }]);
   expect(dialog()).toBeUndefined();
   const said = await screen.findByText(/Deleted 1 video \(100 MB\)\./);
-  expect(said.textContent).toContain("1 video could not be deleted (It is in use) and is still");
+  expect(said.textContent).toContain("1 video could not be deleted (It is in use).");
   await waitFor(() => expect(screen.getByText(/^2 videos \(200 MB\) are still/)).toBeTruthy());
 });
 
@@ -188,7 +188,7 @@ it("says what happened to the others when the user keeps the last one", async ()
   expect(dialog()).toBeUndefined();
   const said = screen.getByText(/1 video went to the Trash/).textContent;
   expect(said).toContain("1 video was already gone.");
-  expect(said).toContain("1 video could not be moved to the Trash (It is in use) and is still");
+  expect(said).toContain("1 video could not be moved to the Trash (It is in use).");
 });
 
 it("is content when the video is gone already", async () => {

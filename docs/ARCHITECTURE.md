@@ -1591,7 +1591,9 @@ Recycle Bin on Windows.
   use, or the library may have moved to a disk that has a Trash. Only the videos
   the user was asked about are deleted, by the ids of their meetings, because an
   automatic run can leave more while the question is open. A video that somebody
-  deleted meanwhile is reported as gone, not as one that stayed.
+  deleted meanwhile is reported as gone, not as one that stayed. Of a meeting
+  folder copied outside the app only the one in the index is listed, because an
+  id leads to one folder.
 - **Never without an answer.** Keeping audio only for many recordings, by hand
   or automatically, deletes nothing permanently. It leaves the videos and
   Settings → Storage shows them.

@@ -162,7 +162,8 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
             Some(want_ms) if got_ms + (want_ms / 100).max(1000) < want_ms => {
                 Err(AudioOnlyError::TooShort { got_ms, want_ms })
             }
-            _ => Ok(()),
+            // The user may delete the video for good right after this.
+            _ => Ok(fsutil::flush(&part)?),
         }
     });
     if let Err(e) = checked {
@@ -170,8 +171,6 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
         return Err(e);
     }
 
-    // The user may delete the video for good right after this.
-    fsutil::flush(&part);
     let audio_path = dir.join(&name);
     fs::rename(&part, &audio_path)?;
     let video_bytes = fs::metadata(&video)?.len();

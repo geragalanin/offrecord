@@ -140,7 +140,7 @@ function KeepAudioOnlyDialog({
       }}
       run={async () => {
         const kept = await api.keepAudioOnly(meetingId);
-        onDone(keptText(kept, false));
+        onDone(keptText(kept));
         if (!kept.video || kept.video === "in_trash") return null;
         return { kept, why: kept.video, video: { id: meetingId, bytes: kept.video_bytes } };
       }}
@@ -150,8 +150,8 @@ function KeepAudioOnlyDialog({
         keep: "Keep video",
       })}
       deletePermanently={async ({ kept, video }) => {
-        await deleteVideosPermanently([video]);
-        onDone(keptText(kept, true));
+        const { removed } = await deleteVideosPermanently([video]);
+        onDone(keptText(kept, removed ? "deleted" : "gone"));
       }}
     >
       <p className="text-[13px] text-fg-muted">
@@ -167,11 +167,13 @@ function KeepAudioOnlyDialog({
   );
 }
 
-/** What came of keeping audio only. `deleted`: the video, permanently. */
-function keptText(kept: KeptAudio, deleted: boolean): string {
+/** What came of keeping audio only. `then`: what became of a video that the
+ * Trash didn't take and the user agreed to lose. */
+function keptText(kept: KeptAudio, then?: "deleted" | "gone"): string {
   const audio = `Kept the audio (${formatBytes(kept.audio_bytes)})`;
   const video = formatBytes(kept.video_bytes);
-  if (deleted) return `${audio} and deleted the video (${video}).`;
+  if (then === "deleted") return `${audio} and deleted the video (${video}).`;
+  if (then === "gone") return `${audio}. The video was already gone.`;
   if (kept.video === "in_trash")
     return `${audio}. The video went to the Trash; empty it to free ${video}.`;
   if (kept.video)

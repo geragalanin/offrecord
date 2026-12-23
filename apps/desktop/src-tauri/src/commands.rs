@@ -545,6 +545,7 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
     let stt = providers::resolve_stt(&config, &has_key).ok();
     let transcript = Transcript::load(&dir).ok();
     let notes = note_files::versions(&dir, &meeting);
+    let work = state.busy.lock().expect("lock").get(&id).cloned();
     Ok(MeetingDetail {
         labels_speakers: transcript
             .as_ref()
@@ -554,7 +555,11 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         usual_notes: note_files::usual_of(&notes, &meeting, &config),
         notes_again: note_files::again_of(&notes, &meeting, &config),
         notes,
-        work: state.busy.lock().expect("lock").get(&id).cloned(),
+        // Until that is done, the video may only be on its way to the Trash.
+        left_video: left_video(&dir, &meeting)
+            .ok()
+            .filter(|_| work != Some(Work::KeepingAudio)),
+        work,
         estimated_cost_usd: match (&stt, meeting.duration_ms) {
             (Some(s), Some(d)) => {
                 pipeline::estimate_stt_cost(s.provider.id, &s.model, d, meeting.tracks.is_some())
@@ -564,7 +569,6 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> CmdResult<MeetingD
         stt_provider: stt.map(|s| s.provider.name.to_string()),
         media_path,
         size: meeting_size(&dir, &meeting),
-        left_video: left_video(&dir, &meeting).ok(),
         dir: dir.display().to_string(),
         meeting,
     })

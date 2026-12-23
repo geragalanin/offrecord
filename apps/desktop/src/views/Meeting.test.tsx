@@ -260,6 +260,14 @@ it("offers to delete a video that can't go to the Trash once its audio is kept",
   expect(dialog()).toBeUndefined();
   expect(args("delete_left_videos_permanently")).toEqual([{ ids: ["m"] }]);
   expect(screen.getByText(/Kept the audio .* and deleted the video/)).toBeTruthy();
+
+  // Somebody deleted it while the question was open.
+  results.delete_left_videos_permanently = () => ({ ...gone(0), removed: 0, gone: 1 });
+  await choose(/Keep audio only/);
+  await press("Keep audio only");
+  await waitFor(() => expect(permanently().disabled).toBe(false), { timeout: 5_000 });
+  await press("Delete permanently");
+  expect(screen.getByText(/The video was already gone\./)).toBeTruthy();
   cleanup();
 
   // Another reason may pass: nothing to ask.

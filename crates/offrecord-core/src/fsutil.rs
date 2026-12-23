@@ -56,14 +56,10 @@ fn write_and_rename(path: &Path, bytes: &[u8], keep_mode: bool) -> io::Result<()
 }
 
 /// Waits until a new file is on the disk, for what is deleted once it is
-/// there. Some network drives can't do this; the file is complete all the same.
-pub(crate) fn flush(path: &Path) {
+/// there. A full or failing disk may say so only now.
+pub(crate) fn flush(path: &Path) -> io::Result<()> {
     // Windows flushes only what is open for writing.
-    if let Ok(f) = File::options().write(true).open(path)
-        && let Err(e) = f.sync_all()
-    {
-        tracing::warn!(file = %path.display(), "written, but not flushed: {e}");
-    }
+    File::options().write(true).open(path)?.sync_all()
 }
 
 /// Serializes `value` as pretty JSON and writes it atomically.

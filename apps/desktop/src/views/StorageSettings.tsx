@@ -83,7 +83,7 @@ export function StorageSettings() {
     enabled: info != null,
     placeholderData: (prev) => prev,
     // A video may have been deleted on its meeting's page meanwhile.
-    refetchOnMount: "always",
+    staleTime: 0,
   });
   const refresh = () => {
     void client.invalidateQueries({ queryKey: KEY });

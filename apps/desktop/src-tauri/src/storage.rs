@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use offrecord_core::fsutil::composed;
 use offrecord_core::import;
 use offrecord_core::meeting::Meeting;
 use offrecord_core::naming;
@@ -101,7 +102,7 @@ pub async fn keep_audio_only(app: AppHandle, id: String) -> CmdResult<KeptAudio>
 pub struct RemovedVideos {
     removed: usize,
     removed_bytes: u64,
-    /// Were not there any more: deleted outside the app since the UI listed them.
+    /// Were not there any more: deleted since the UI listed them.
     gone: usize,
     /// Still there, and trying again can't help. The UI offers to delete them
     /// permanently.
@@ -202,8 +203,13 @@ pub async fn delete_left_videos_permanently(
 /// The videos the app can remove: of a meeting folder copied outside the app,
 /// the library has only one, and a video is found by its meeting's id.
 fn in_library(left: Vec<LeftVideo>, dir_of: impl Fn(&str) -> Option<PathBuf>) -> Vec<LeftVideo> {
+    // Some disks list "й" as two characters, whatever the index has.
+    let name = |dir: &Path| composed(&dir.to_string_lossy());
     left.into_iter()
-        .filter(|video| dir_of(&video.id).as_deref() == video.path.parent())
+        .filter(|video| {
+            let dir = dir_of(&video.id);
+            dir.is_some() && dir.as_deref().map(name) == video.path.parent().map(name)
+        })
         .collect()
 }
 
@@ -241,8 +247,14 @@ pub async fn storage_summary(app: AppHandle, older_than_days: u32) -> CmdResult<
             Some(lib) => {
                 let mut usage = storage::library_usage(lib);
                 let state = handle.state::<AppState>();
-                usage.left_videos =
-                    in_library(usage.left_videos, |id| meeting_dir(&state, id).ok());
+                usage.left_videos = in_library(usage.left_videos, |id| {
+                    let work = state.busy.lock().expect("busy lock").get(id).cloned();
+                    // It may only be on its way to the Trash.
+                    if work == Some(Work::KeepingAudio) {
+                        return None;
+                    }
+                    meeting_dir(&state, id).ok()
+                });
                 (Some(usage), older_than(lib, older_than_days))
             }
             None => (None, Vec::new()),
@@ -446,6 +458,11 @@ mod tests {
         let listed = in_library(both.clone(), |_| Some("call copy".into()));
         assert_eq!(listed, [left("call copy")]);
         assert!(in_library(both, |_| None).is_empty());
+        // "й" as one character in the index and as two on the disk.
+        let short = in_library(vec![left("Созвон Андреи\u{306}")], |_| {
+            Some("Созвон Андре\u{439}".into())
+        });
+        assert_eq!(short.len(), 1);
     }
 
     #[test]

@@ -9,7 +9,7 @@ Thanks for your interest in Offrecord.
 - Rust: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace`.
 - TypeScript: `bun run lint`, `bun run typecheck`, `bun run test`,
-  `bun run build:extension`.
+  `bun run build:extension`, `bun run build:ui`.
 - Keep the product local-first: no telemetry, no servers of our own, API keys
   only in the OS keychain.
 - UI follows the design rules in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ui):

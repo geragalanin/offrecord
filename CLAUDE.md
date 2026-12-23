@@ -59,6 +59,7 @@ bun run lint
 bun run typecheck
 bun run test
 bun run build:extension
+bun run build:ui
 ```
 
 Run them on the Mac before every push: CI checks pull requests on Linux

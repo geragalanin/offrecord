@@ -152,10 +152,11 @@ pull request.
   Dependabot leaves its breaking versions alone: raise it together with Tauri.
 - **`windows` and `windows-registry` follow the crates that share them.** Cargo
   would allow newer versions, but the Windows build would then have two copies.
-  Tauri uses `windows`, as `offrecord-trash` does; `auto-launch` and
-  `hyper-util` use `windows-registry`, as `offrecord-core` does. Dependabot
-  leaves the breaking versions of both alone: when an update of those crates
-  brings a newer one, raise ours in the same pull request.
+  Dependabot leaves the breaking versions of both alone. Raise `windows`
+  (`offrecord-trash`) in the pull request where Tauri brings a newer one, and
+  `windows-registry` (`offrecord-core`) only when `auto-launch`, which comes
+  with `tauri-plugin-autostart`, allows it: `hyper-util` uses it too, but
+  accepts newer versions sooner.
 - **Vulnerabilities in crates** open a pull request by themselves: Dependabot
   alerts and security updates are switched on in the repository's Settings →
   Advanced Security. Dependabot has no security updates for Bun, and alerts

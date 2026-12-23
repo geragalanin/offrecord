@@ -1389,7 +1389,7 @@ export function install() {
         writeNotes(a.from as NotesFrom);
         return null;
       case "delete_meeting":
-        if (trash) return trash === "big" ? "too_big" : "no_trash";
+        if (trash) return trash === "big" ? "does_not_fit" : "no_trash";
         deleteMeeting(a.id);
         return "in_trash";
       case "delete_meeting_permanently":

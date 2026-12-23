@@ -8,6 +8,14 @@ use std::path::{Path, PathBuf};
 
 use offrecord_trash::{TrashError, move_to_trash};
 
+/// CI has everything the tests need, so there a missing part is a failure;
+/// elsewhere the test says what it leaves out.
+#[cfg(not(target_os = "macos"))]
+fn skip(why: &str) {
+    assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "{why}");
+    eprintln!("skipped: {why}");
+}
+
 /// A meeting folder `<library>/2026/<name>`.
 fn meeting(library: &Path, name: &str) -> PathBuf {
     let dir = library.join("2026").join(name);
@@ -103,6 +111,10 @@ mod linux {
     use super::*;
     use std::process::Command;
 
+    /// Set for the process below, so that `--ignored` doesn't run it in the
+    /// real home folder.
+    const HOME_IS_A_COPY: &str = "OFFRECORD_TEST_HOME_IS_A_COPY";
+
     /// GLib reads the home folder once per process, so the test runs in a
     /// process of its own (`in_a_home_of_its_own`).
     #[test]
@@ -112,6 +124,7 @@ mod linux {
             .args(["--exact", "linux::in_a_home_of_its_own", "--ignored"])
             .env("HOME", home.path())
             .env("XDG_DATA_HOME", home.path().join("data"))
+            .env(HOME_IS_A_COPY, "1")
             .output()
             .unwrap();
         let output = String::from_utf8_lossy(&done.stdout);
@@ -122,6 +135,9 @@ mod linux {
     #[test]
     #[ignore = "started by the test above"]
     fn in_a_home_of_its_own() {
+        if std::env::var_os(HOME_IS_A_COPY).is_none() {
+            return;
+        }
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         let call = meeting(&home, "Созвон Йети ё");
         move_to_trash(&call).unwrap();
@@ -135,7 +151,7 @@ mod linux {
 
         // Shared memory: a disk that gets no Trash.
         let Ok(memory) = tempfile::tempdir_in("/dev/shm") else {
-            return;
+            return skip("there is no /dev/shm");
         };
         let call = meeting(memory.path(), "call");
         assert_eq!(move_to_trash(&call), Err(TrashError::NoTrash));
@@ -146,7 +162,15 @@ mod linux {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::process::Command;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// One test at a time: one of them changes the Recycle Bin's settings.
+    fn recycle_bin() -> MutexGuard<'static, ()> {
+        static BIN: Mutex<()> = Mutex::new(());
+        BIN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// The record of `original` in the Recycle Bin of its disk, `$I...`; what
     /// was deleted is next to it as `$R...`.
@@ -180,6 +204,7 @@ mod windows {
 
     #[test]
     fn moves_to_the_recycle_bin() {
+        let _bin = recycle_bin();
         let (tmp, library) = library();
         for call in [
             meeting(&library, "Созвон Йети ё"),
@@ -201,7 +226,25 @@ mod windows {
     }
 
     #[test]
+    fn leaves_a_meeting_whole_while_a_file_is_in_use() {
+        let _bin = recycle_bin();
+        let (_tmp, library) = library();
+        let call = meeting(&library, "call");
+        let mut options = fs::OpenOptions::new();
+        let file = options.read(true).share_mode(0);
+        let open = file.open(call.join("notes/email.md")).unwrap();
+        let result = move_to_trash(&call);
+        drop(open);
+        let Err(TrashError::Failed(words)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(words.contains("another program is using it"), "{words}");
+        assert!(is_whole(&call));
+    }
+
+    #[test]
     fn never_takes_another_folder_with_a_similar_name() {
+        let _bin = recycle_bin();
         let (_tmp, library) = library();
         let call = meeting(&library, "call");
         // Only a `\\?\` path can name it; without it Windows reads `call`.
@@ -214,14 +257,14 @@ mod windows {
 
     #[test]
     fn says_that_a_network_folder_has_no_recycle_bin() {
+        let _bin = recycle_bin();
         let (_tmp, library) = library();
         let call = meeting(&library, "call");
         // The disk as an administrator reaches it over the network.
         let path = plain(&call);
         let shared = PathBuf::from(format!(r"\\localhost\{}${}", &path[..1], &path[2..]));
         if !shared.exists() {
-            eprintln!("skipped: {} can't be opened", shared.display());
-            return;
+            return skip("the disk can't be opened over the network");
         }
         assert_eq!(move_to_trash(&shared), Err(TrashError::NoTrash));
         assert!(is_whole(&call));
@@ -232,10 +275,11 @@ mod windows {
 
     /// Only in CI: it changes the settings of the Recycle Bin.
     #[test]
-    fn says_that_a_meeting_is_too_big_for_the_recycle_bin() {
+    fn says_that_a_meeting_does_not_fit_in_the_recycle_bin() {
         if std::env::var_os("GITHUB_ACTIONS").is_none() {
             return;
         }
+        let _bin = recycle_bin();
         let (_tmp, library) = library();
         let call = meeting(&library, "big call");
         fs::write(call.join("video.mp4"), vec![0; 8 << 20]).unwrap();
@@ -262,17 +306,17 @@ mod windows {
         };
         set("NukeOnDelete", "0");
         set("MaxCapacity", "1");
-        assert_eq!(move_to_trash(&call), Err(TrashError::TooBig));
-        assert_eq!(
-            move_to_trash(&call.join("video.mp4")),
-            Err(TrashError::TooBig)
-        );
-        assert!(is_whole(&call));
+        let too_big = move_to_trash(&call);
+        let video_too_big = move_to_trash(&call.join("video.mp4"));
         // Turned off: "Don't move files to the Recycle Bin".
         set("MaxCapacity", "50000");
         set("NukeOnDelete", "1");
-        assert_eq!(move_to_trash(&call), Err(TrashError::NoTrash));
-        assert!(is_whole(&call));
+        let turned_off = move_to_trash(&call);
+        // Before any check can fail: the other tests need it.
         set("NukeOnDelete", "0");
+        assert_eq!(too_big, Err(TrashError::DoesNotFit));
+        assert_eq!(video_too_big, Err(TrashError::DoesNotFit));
+        assert_eq!(turned_off, Err(TrashError::NoTrash));
+        assert!(is_whole(&call) && call.join("video.mp4").is_file());
     }
 }

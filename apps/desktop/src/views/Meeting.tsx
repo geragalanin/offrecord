@@ -169,59 +169,107 @@ function KeepAudioOnlyDialog({
   );
 }
 
-/** For a meeting that the Trash can't take: `why` is null while there is none. */
-function DeletePermanentlyDialog({
+/** How long **Delete permanently** can't be clicked after it takes the place of
+ * **Move to Trash**: a double click there must not reach it. */
+const ARM_MS = 1_000;
+
+/** Moves the meeting to the Trash. When the Trash can't take it, the dialog
+ * goes on to ask whether to delete it permanently. */
+function DeleteMeetingDialog({
   meetingId,
-  why,
-  onClose,
+  open,
+  onOpenChange,
   onDone,
 }: {
   meetingId: string;
-  why: Exclude<Deleted, "in_trash"> | null;
-  onClose: () => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onDone: () => void;
 }) {
+  const [refused, setRefused] = useState<Exclude<Deleted, "in_trash"> | null>(null);
+  const [armed, setArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const cancel = useRef<HTMLButtonElement | null>(null);
 
-  const close = () => {
+  // On closing, so that the next time never starts with the second question.
+  useEffect(() => {
+    if (open) return;
+    setRefused(null);
     setError(null);
-    onClose();
-  };
-  const run = async () => {
+  }, [open]);
+  useEffect(() => {
+    setArmed(false);
+    if (!refused) return;
+    // The button that had the focus is gone.
+    cancel.current?.focus();
+    const timer = setTimeout(() => setArmed(true), ARM_MS);
+    return () => clearTimeout(timer);
+  }, [refused]);
+
+  const run = async (remove: () => Promise<Deleted>) => {
     setRunning(true);
     setError(null);
     try {
-      await api.deleteMeetingPermanently(meetingId);
-      close();
-      onDone();
+      const result = await remove();
+      if (result === "in_trash") {
+        onOpenChange(false);
+        onDone();
+      } else {
+        setRefused(result);
+      }
     } catch (e) {
       setError(errorText(e));
     } finally {
       setRunning(false);
     }
   };
+  const deletePermanently = async () => {
+    await api.deleteMeetingPermanently(meetingId);
+    return "in_trash" as const;
+  };
 
   return (
     <Dialog
-      open={why !== null}
-      onOpenChange={(open) => {
-        if (!open && !running) close();
+      open={open}
+      onOpenChange={(v) => {
+        if (!running) onOpenChange(v);
       }}
-      title="Delete this meeting permanently?"
-      description={`${
-        why === "too_big"
-          ? "The meeting is too big for the Trash."
-          : "The disk with this meeting has no Trash."
-      } The recording, transcript and notes will be deleted right away, and you can't restore them.`}
+      title={refused ? "Delete this meeting permanently?" : "Move this meeting to the Trash?"}
+      description={
+        refused
+          ? `${
+              refused === "does_not_fit"
+                ? "This meeting doesn't fit in the Trash."
+                : "The disk with this meeting has no Trash."
+            } The recording, transcript and notes will be deleted right away, and you can't restore them.`
+          : "The whole meeting folder (recording, transcript and notes) goes to the Trash. You can restore it from there."
+      }
       footer={
         <>
-          <Button onClick={close} disabled={running}>
+          <Button ref={cancel} onClick={() => onOpenChange(false)} disabled={running}>
             Cancel
           </Button>
-          <Button variant="danger" loading={running} onClick={() => void run()}>
-            {running ? "Deleting…" : "Delete permanently"}
-          </Button>
+          {refused ? (
+            <Button
+              key="permanently"
+              variant="danger"
+              disabled={!armed}
+              loading={running}
+              onClick={() => void run(deletePermanently)}
+            >
+              {running ? "Deleting…" : "Delete permanently"}
+            </Button>
+          ) : (
+            <Button
+              key="trash"
+              variant="danger"
+              loading={running}
+              onClick={() => void run(() => api.deleteMeeting(meetingId))}
+            >
+              Move to Trash
+            </Button>
+          )}
         </>
       }
     >
@@ -1583,7 +1631,6 @@ export function MeetingView({
   const [renaming, setRenaming] = useState<SpeakerRow | null>(null);
   const [merging, setMerging] = useState<SpeakerRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [notTrashed, setNotTrashed] = useState<Exclude<Deleted, "in_trash"> | null>(null);
   const [confirmAudioOnly, setConfirmAudioOnly] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInfo, setActionInfo] = useState<string | null>(null);
@@ -1614,6 +1661,18 @@ export function MeetingView({
     if (el.readyState >= 1) go();
     else el.addEventListener("loadedmetadata", go, { once: true });
   }, [at, detail?.media_path]);
+
+  // Another page may have opened while the meeting was being deleted.
+  const isHere = useRef(true);
+  useEffect(() => {
+    isHere.current = true;
+    return () => {
+      isHere.current = false;
+    };
+  }, []);
+  const leave = () => {
+    if (isHere.current) router.back();
+  };
 
   if (error) {
     return (
@@ -1897,37 +1956,11 @@ export function MeetingView({
           );
         }}
       />
-      <Dialog
+      <DeleteMeetingDialog
+        meetingId={meeting.id}
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title="Move this meeting to the Trash?"
-        description="The whole meeting folder (recording, transcript and notes) goes to the Trash. You can restore it from there."
-        footer={
-          <>
-            <Button onClick={() => setConfirmDelete(false)}>Cancel</Button>
-            <Button
-              variant="danger"
-              onClick={async () => {
-                setConfirmDelete(false);
-                try {
-                  const deleted = await api.deleteMeeting(meeting.id);
-                  if (deleted === "in_trash") router.back();
-                  else setNotTrashed(deleted);
-                } catch (e) {
-                  setActionError(errorText(e));
-                }
-              }}
-            >
-              Move to Trash
-            </Button>
-          </>
-        }
-      />
-      <DeletePermanentlyDialog
-        meetingId={meeting.id}
-        why={notTrashed}
-        onClose={() => setNotTrashed(null)}
-        onDone={() => router.back()}
+        onDone={leave}
       />
     </>
   );

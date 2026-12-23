@@ -31,6 +31,8 @@ pub enum Work {
     },
     /// The video is replaced by its audio.
     KeepingAudio,
+    /// It goes to the Trash or is deleted permanently.
+    Deleting,
 }
 
 pub struct AppState {

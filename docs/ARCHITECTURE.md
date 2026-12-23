@@ -1565,10 +1565,17 @@ Recycle Bin on Windows.
   the app offers to delete the meeting permanently and says that nothing
   brings it back (`delete_meeting_permanently`). Otherwise a library on a
   network drive would keep every meeting forever. Other errors are only shown:
-  the Trash may well take the meeting a minute later. `meeting.json` is
-  deleted last, so a meeting that can't be deleted whole stays in the library,
-  where the user can try again. **Keep audio only** doesn't offer this: it
+  the Trash may well take the meeting a minute later. The button for it works
+  only after a second, because it takes the place of **Move to Trash** and a
+  double click must not reach it. **Keep audio only** doesn't offer this: it
   says that the video is still in the meeting's folder.
+- **Only this meeting, and whole.** The folder has to say in `meeting.json`
+  that it is the meeting (the index can be behind when folders were renamed
+  outside the app), and a folder that is a link is refused, since its files are
+  somewhere else. The meeting is marked busy meanwhile, so no job starts on it
+  and no update restarts the app. `meeting.json` is deleted last, so a meeting
+  that can't be deleted whole stays in the library, where the user can try
+  again.
 - **Our own code, not a crate.** The `trash` crate did this until its author
   archived it (5.4.2, December 2026). No crate that is maintained and used was
   there to replace it, and the one that came closest deletes for good what

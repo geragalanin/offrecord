@@ -1,6 +1,6 @@
 //! Deleting a meeting for good from a disk where macOS keeps the attributes
-//! of `name` in `._name`, as on network folders: both go at once, so one of
-//! them is gone when its turn comes.
+//! of `name` in `._name`, as on network folders. They go together with `name`,
+//! so they are gone when their turn comes.
 #![cfg(target_os = "macos")]
 
 use std::fs;

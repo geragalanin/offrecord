@@ -105,6 +105,8 @@ function waitsFor(
       return transcribed
         ? "The video is being replaced by its audio. You can write notes after that."
         : "The video is being replaced by its audio. After that you can transcribe the meeting, and then write notes.";
+    case "deleting":
+      return "The meeting is being deleted.";
     case "writing_notes":
       return "Writing notes…";
   }

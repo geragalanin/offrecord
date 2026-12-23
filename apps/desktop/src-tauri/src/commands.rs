@@ -925,21 +925,21 @@ pub fn delete_tag(app: AppHandle, tag: String) -> CmdResult<usize> {
 pub enum Deleted {
     InTrash,
     /// It is still there: the disk has no Trash. The UI offers to delete it
-    /// permanently, as for `TooBig`.
+    /// permanently, as for `DoesNotFit`.
     NoTrash,
-    TooBig,
+    DoesNotFit,
 }
 
 #[tauri::command(async)]
 pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<Deleted> {
-    let state = app.state::<AppState>();
-    match move_to_trash(&idle_meeting_dir(&state, &id)?) {
+    let (_, moved) = with_meeting_reserved(&app, &id, move_to_trash)?;
+    match moved {
         Ok(()) => {
             forget_meeting(&app, &id)?;
             Ok(Deleted::InTrash)
         }
         Err(TrashError::NoTrash) => Ok(Deleted::NoTrash),
-        Err(TrashError::TooBig) => Ok(Deleted::TooBig),
+        Err(TrashError::DoesNotFit) => Ok(Deleted::DoesNotFit),
         Err(e) => Err(format!("Could not move to the Trash: {e}")),
     }
 }
@@ -948,26 +948,45 @@ pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<Deleted> {
 /// nothing brings it back and said yes.
 #[tauri::command(async)]
 pub fn delete_meeting_permanently(app: AppHandle, id: String) -> CmdResult<()> {
+    let (dir, deleted) = with_meeting_reserved(&app, &id, storage::delete_permanently)?;
+    if let Err(e) = deleted {
+        // What is left of it.
+        app.state::<AppState>().reindex(&dir);
+        changed(&app, Some(id));
+        return Err(format!("Could not delete the meeting: {e}"));
+    }
+    forget_meeting(&app, &id)
+}
+
+/// Runs `delete` on the meeting's folder. Until it is done nothing else starts
+/// on the meeting, the library doesn't move and no update restarts the app.
+fn with_meeting_reserved<T>(
+    app: &AppHandle,
+    id: &str,
+    delete: impl FnOnce(&Path) -> T,
+) -> CmdResult<(PathBuf, T)> {
     let state = app.state::<AppState>();
     let _using = state
         .library_use
         .try_read()
         .map_err(|_| "Wait until the library has moved.")?;
-    let dir = idle_meeting_dir(&state, &id)?;
-    if let Err(e) = storage::delete_permanently(&dir) {
-        // What is left of it.
-        state.reindex(&dir);
-        changed(&app, Some(id));
-        return Err(format!("Could not delete all of it: {e}"));
-    }
-    forget_meeting(&app, &id)
-}
-
-fn idle_meeting_dir(state: &AppState, id: &str) -> CmdResult<PathBuf> {
-    if state.busy.lock().expect("lock").contains_key(id) {
+    if !state.start_work(id, Work::Deleting) {
         return Err("Wait until processing finishes.".into());
     }
-    meeting_dir(state, id)
+    let done = own_folder(&state, id).map(|dir| {
+        let result = delete(&dir);
+        (dir, result)
+    });
+    state.busy.lock().expect("busy lock").remove(id);
+    done
+}
+
+/// The meeting's folder, only if `meeting.json` there says so: the index can
+/// be a few seconds behind when folders are renamed outside the app.
+fn own_folder(state: &AppState, id: &str) -> CmdResult<PathBuf> {
+    let dir = Meeting::whereabouts(&meeting_dir(state, id)?, id).map_err(err)?;
+    Meeting::load(&dir).map_err(err)?;
+    Ok(dir)
 }
 
 /// Removes what the app keeps about a meeting outside its folder.

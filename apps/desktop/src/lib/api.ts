@@ -385,7 +385,9 @@ export type MeetingWork =
   /** `from`: `null` for the usual kind, which is decided when it starts. */
   | { kind: "writing_notes"; from: NotesFrom | null }
   /** The video is replaced by its audio. */
-  | { kind: "keeping_audio" };
+  | { kind: "keeping_audio" }
+  /** It goes to the Trash or is deleted permanently. */
+  | { kind: "deleting" };
 
 export interface MeetingDetail {
   meeting: Meeting;
@@ -546,7 +548,7 @@ export interface Waveform {
 
 /** What came of moving a meeting to the Trash. Unless it is `in_trash`, it is
  * still in the library, because the Trash can't take it. */
-export type Deleted = "in_trash" | "no_trash" | "too_big";
+export type Deleted = "in_trash" | "no_trash" | "does_not_fit";
 
 export interface AudioOnlyEstimate {
   video_bytes: number;

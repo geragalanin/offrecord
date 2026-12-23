@@ -15,10 +15,11 @@ use std::thread;
 
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{
-    BHID_Transfer, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, COPYENGINE_E_RECYCLE_FORCE_NUKE,
-    COPYENGINE_E_RECYCLE_PATH_TOO_LONG, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG,
-    FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT,
-    SHCreateItemFromParsingName, SHGetKnownFolderItem, TSF_NORMAL,
+    BHID_Transfer, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
+    COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_PATH_TOO_LONG,
+    COPYENGINE_E_RECYCLE_SIZE_TOO_BIG, COPYENGINE_E_REQUIRES_ELEVATION,
+    COPYENGINE_E_SHARING_VIOLATION_SRC, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource,
+    KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, TSF_NORMAL,
 };
 use windows::core::{Error, PCWSTR};
 
@@ -29,12 +30,11 @@ pub fn move_to_trash(path: &Path) -> Result<(), TrashError> {
     let wide: Vec<u16> = shell_path.as_os_str().encode_wide().chain([0]).collect();
     // The Shell wants a single-threaded apartment, and the calling thread may
     // already be in the other kind.
-    let recycled = thread::scope(|s| {
-        s.spawn(|| in_apartment(|| recycle(&wide)))
+    thread::scope(|s| {
+        s.spawn(|| in_apartment(|| recycle(&wide).map_err(|e| reason(&e))))
             .join()
             .expect("the Recycle Bin thread panicked")
-    });
-    recycled.map_err(|e| reason(&e))?;
+    })?;
     // The Shell also has success codes for "skipped".
     if path.symlink_metadata().is_ok() {
         return Err(TrashError::Failed("Windows left it where it was".into()));
@@ -42,12 +42,14 @@ pub fn move_to_trash(path: &Path) -> Result<(), TrashError> {
     Ok(())
 }
 
-fn in_apartment(work: impl FnOnce() -> windows::core::Result<()>) -> windows::core::Result<()> {
+/// `work` drops its COM objects itself and gives none back.
+fn in_apartment(work: impl FnOnce() -> Result<(), TrashError>) -> Result<(), TrashError> {
     // SAFETY: a new thread, so nothing else has chosen its apartment, and
-    // `CoUninitialize` follows once `work` has dropped its COM objects.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+    // `CoUninitialize` below pairs with it.
+    let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    entered.ok().map_err(|e| reason(&e))?;
     let result = work();
-    // SAFETY: pairs with the `CoInitializeEx` above, which succeeded.
+    // SAFETY: `CoInitializeEx` succeeded, and `work` has left no COM objects.
     unsafe { CoUninitialize() };
     result
 }
@@ -68,16 +70,24 @@ fn recycle(path: &[u16]) -> windows::core::Result<()> {
 }
 
 fn reason(e: &Error) -> TrashError {
-    match e.code() {
+    let words = match e.code() {
         // The second one also means that the user turned the Recycle Bin off.
-        COPYENGINE_E_RECYCLE_BIN_NOT_FOUND | COPYENGINE_E_RECYCLE_FORCE_NUKE => TrashError::NoTrash,
-        COPYENGINE_E_RECYCLE_SIZE_TOO_BIG | COPYENGINE_E_RECYCLE_PATH_TOO_LONG => {
-            TrashError::TooBig
+        COPYENGINE_E_RECYCLE_BIN_NOT_FOUND | COPYENGINE_E_RECYCLE_FORCE_NUKE => {
+            return TrashError::NoTrash;
         }
-        // Windows has no text for the Shell's own codes (0x8027....), so the
-        // number is there to look it up.
-        code => TrashError::Failed(format!("{} ({:#010x})", e.message(), code.0)),
-    }
+        COPYENGINE_E_RECYCLE_SIZE_TOO_BIG | COPYENGINE_E_RECYCLE_PATH_TOO_LONG => {
+            return TrashError::DoesNotFit;
+        }
+        COPYENGINE_E_SHARING_VIOLATION_SRC => "another program is using it".into(),
+        COPYENGINE_E_ACCESS_DENIED_SRC | COPYENGINE_E_REQUIRES_ELEVATION => {
+            "Windows doesn't allow it, or another program is using it".into()
+        }
+        // The Shell's own codes have no text, or that of another part of
+        // Windows with the same number.
+        code if (code.0 as u32) >> 16 == 0x8027 => "Windows could not do it".into(),
+        _ => e.message(),
+    };
+    TrashError::Failed(format!("{words} ({:#010x})", e.code().0))
 }
 
 /// `path` the way the Shell takes it: it knows no `\\?\C:\...`, which is how

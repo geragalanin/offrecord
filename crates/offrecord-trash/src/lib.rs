@@ -24,9 +24,10 @@ pub enum TrashError {
     /// The disk has no Trash. Most network folders have none.
     #[error("there is no Trash on that disk")]
     NoTrash,
-    /// The Trash has a size limit (on Windows), and this doesn't fit.
-    #[error("it is too big for the Trash")]
-    TooBig,
+    /// The Trash has limits (on Windows): this is too big for it, or its path
+    /// is too long.
+    #[error("it doesn't fit in the Trash")]
+    DoesNotFit,
     /// Anything else, such as a file in use or a missing permission.
     #[error("{0}")]
     Failed(String),

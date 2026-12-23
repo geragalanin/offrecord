@@ -7,10 +7,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-# The workspace forbids `unsafe_code`. This crate is the one exception: talking
-# to Core Audio, ScreenCaptureKit, AVFoundation and AppKit needs FFI. Unsafe
-# code is confined to `src/macos/` (plus one `pre_exec` in `recorder.rs` that
-# hands ffmpeg the video pipe), and every block says why it is sound.
+# The workspace forbids `unsafe_code`. This crate is one of two exceptions (the
+# other is `offrecord-trash`): talking to Core Audio, ScreenCaptureKit,
+# AVFoundation and AppKit needs FFI. Unsafe code is confined to `src/macos/`
+# (plus one `pre_exec` in `recorder.rs` that hands ffmpeg the video pipe), and
+# every block says why it is sound.
 [lints.rust]
 unsafe_code = "allow"
 

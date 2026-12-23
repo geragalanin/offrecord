@@ -14,8 +14,10 @@ Offrecord has no servers and no telemetry.
 - Frames of a video whose speaker names wait for your review, in the app data
   folder, until you apply the review or remove the video.
 - Deleted meetings, and videos removed by **Keep audio only**, go to the
-  system Trash, so they stay on your computer until you empty it. Notes you
-  delete are gone at once.
+  system Trash, so they stay on your computer until you empty it. When the
+  Trash can't take a meeting (many network drives have none), Offrecord asks
+  before it deletes the meeting permanently, and a video stays in the meeting's
+  folder. Notes you delete are gone at once.
 
 ## What leaves your computer
 

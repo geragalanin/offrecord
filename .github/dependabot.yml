@@ -31,6 +31,9 @@ updates:
     ignore:
       - dependency-name: "tauri*"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Has to be the version Tauri's GTK crates use (crates/offrecord-trash).
+      - dependency-name: gio
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: bun
     directory: "/"

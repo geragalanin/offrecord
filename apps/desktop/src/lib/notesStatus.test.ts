@@ -15,6 +15,7 @@ const WORK: (MeetingWork | null)[] = [
   { kind: "writing_notes", from: null },
   { kind: "writing_notes", from: takeaways },
   { kind: "keeping_audio" },
+  { kind: "deleting" },
 ];
 
 const facts = (

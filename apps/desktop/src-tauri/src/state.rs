@@ -31,6 +31,8 @@ pub enum Work {
     },
     /// The video is replaced by its audio.
     KeepingAudio,
+    /// It goes to the Trash or is deleted permanently.
+    Deleting,
 }
 
 pub struct AppState {
@@ -124,6 +126,13 @@ impl AppState {
         }
         busy.insert(id.to_string(), work);
         true
+    }
+
+    /// A meeting is being deleted. Other work starts again after a restart;
+    /// this would leave half a meeting.
+    pub fn deleting(&self) -> bool {
+        let busy = self.busy.lock().expect("busy lock");
+        busy.values().any(|work| *work == Work::Deleting)
     }
 
     /// Re-indexes one meeting folder.

@@ -327,6 +327,13 @@ for every recording older than a chosen age, once or automatically. An
 imported recording counts from the day you added it, so an old call you
 import today keeps its video as long as one recorded today.
 
+To delete a meeting, choose **Move to Trash** in the same menu: the whole
+folder goes to the Trash, and you can restore it from there. A library on a
+network drive often has no Trash, and on Windows a long video can be too big
+for the Recycle Bin. Then Offrecord asks whether to delete the meeting
+permanently, and nothing brings it back after that. A video that **Keep audio
+only** can't move to the Trash stays in the meeting's folder; delete it there.
+
 ## 13. Use your meetings in AI agents
 
 Open **Agents (MCP)** in the sidebar and click **Connect** next to your app.

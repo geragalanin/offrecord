@@ -20,8 +20,9 @@ extension and Rust crates. Read these before changing behavior:
   change an existing `meeting.json` only with `Meeting::update`, which keeps
   the app, its jobs and the MCP server from undoing each other's edits.
 - `unsafe` is forbidden in the workspace except in `crates/offrecord-capture`
-  (`src/macos/` plus one `pre_exec`). Platform code compiles stubs on other
-  platforms, so the workspace builds and tests on Linux and Windows CI.
+  (`src/macos/` plus one `pre_exec`) and `crates/offrecord-trash`
+  (`src/windows.rs`). Platform code compiles stubs on other platforms, so the
+  workspace builds and tests on Linux and Windows CI.
 - UI: flat (no shadows or gradients), neutral palette with a monochrome
   accent, red for recording (a darker red for errors and destructive
   actions), Lucide icons, light and dark themes. Short, plain UI copy.
@@ -142,6 +143,9 @@ limits is not a review), ask it once with `@codex review`; if another
   update that code, the manual steps (`ManualSteps` in `Settings.tsx`) and
   `docs/mcp.md` together. The release check in `docs/development.md` catches
   such changes. A new MCP tool also goes in `offrecord_core::mcp_tools`.
+- **Nothing is deleted without a question.** Meetings and videos go to the
+  Trash through `offrecord_trash::move_to_trash`, which leaves alone what the
+  Trash can't take; the app then asks before deleting a meeting permanently.
 - **Don't cover the call.** The recording indicator is the menu bar (red
   icon, running time, Stop, Show Recording Controls). Floating windows appear
   only for a decision (the prompt), a problem (a notice or an error) or when

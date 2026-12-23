@@ -90,8 +90,10 @@ It also has notes of several kinds: general notes in two versions, key
 takeaways and an email by own instructions. Writing (three seconds), deleting
 and saving a template work; `?notes=failed` makes writing fail, and
 `?notes=stale` shows notes older than the transcript.
-`?work=transcribing|reading_names|writing_notes|keeping_audio` shows the app
-at work on that meeting.
+`?trash=none|big` is a library without a Trash, or with a meeting too big for
+it, to see what **Move to Trash** offers then.
+`?work=transcribing|reading_names|writing_notes|keeping_audio|deleting` shows
+the app at work on that meeting.
 Design review: onboarding has names waiting for review (**Names to
 review** in the sidebar opens it, with drawn frames, and **Apply** works):
 two names, a merge, a speaker who is two people, and two the video doesn't
@@ -143,6 +145,9 @@ pull request.
 - **Rust updates are checked on macOS too**, unlike other pull requests: the
   code that records calls compiles only there. Try a recording as well when
   the `objc2` crates change.
+- **`gio` follows Tauri.** `offrecord-trash` uses it on Linux in the version
+  that Tauri's GTK crates use, because Cargo allows only one that links GIO.
+  Dependabot leaves its breaking versions alone: raise it together with Tauri.
 - **Vulnerabilities in crates** open a pull request by themselves: Dependabot
   alerts and security updates are switched on in the repository's Settings →
   Advanced Security. Dependabot has no security updates for Bun, and alerts

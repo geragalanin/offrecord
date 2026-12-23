@@ -221,6 +221,7 @@ pub fn run() {
             commands::apply_names,
             commands::names_review_frames,
             commands::delete_meeting,
+            commands::delete_meeting_permanently,
             commands::add_meeting_tag,
             commands::remove_meeting_tag,
             commands::rename_tag,

@@ -9,6 +9,7 @@ use offrecord_core::import;
 use offrecord_core::naming;
 use offrecord_core::storage::{self, Estimate, LibraryUsage, VideoMeeting};
 use offrecord_core::time::{self, Timestamp};
+use offrecord_trash::move_to_trash;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -60,7 +61,7 @@ fn keep_audio(state: &AppState, id: &str, dir: &Path) -> Result<KeptAudio, Strin
     // when each name was read.
     let _ = std::fs::remove_dir_all(naming::review_frames_dir(id));
     state.reindex(dir);
-    let (in_trash, note) = match crate::commands::move_to_trash(&done.video_path) {
+    let (in_trash, note) = match move_to_trash(&done.video_path) {
         Ok(()) => (true, None),
         Err(e) => {
             tracing::warn!(video = %done.video_path.display(), "could not trash the video: {e}");

@@ -9,13 +9,14 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::index;
-use crate::meeting::{Media, MediaKind, Meeting, VideoRemoved};
+use crate::meeting::{MEETING_FILE, Media, MediaKind, Meeting, VideoRemoved};
 use crate::time::Timestamp;
 
 /// Bitrate used when the video's sound is not AAC and has to be re-encoded.
@@ -36,7 +37,7 @@ pub enum AudioOnlyError {
     #[error(transparent)]
     Ffmpeg(#[from] FfmpegError),
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 }
 
 /// What keeping audio only would change, before doing it.
@@ -197,6 +198,51 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
     })
 }
 
+/// Deletes a meeting's folder for good. `meeting.json` goes last: after an
+/// error the meeting is still in the library, and the user can try again.
+pub fn delete_permanently(dir: &Path) -> io::Result<()> {
+    // Its files are in another place, perhaps for a reason, and deleting only
+    // the link would leave them there after the app said they are gone.
+    if dir.symlink_metadata()?.is_symlink() {
+        return Err(io::Error::other(
+            "its folder is a link to another folder, which you have to delete yourself",
+        ));
+    }
+    let delete = |entry: &fs::DirEntry| {
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        }
+    };
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == MEETING_FILE {
+            continue;
+        }
+        match delete(&entry) {
+            // On network and exFAT disks macOS keeps a file's attributes in
+            // `._name` next to it, and deletes them together with `name` (not
+            // the other way round, so `meeting.json` is safe here).
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    match fs::remove_dir_all(dir) {
+        Err(e) if only_folder_left(dir) => {
+            tracing::warn!(dir = %dir.display(), "a deleted meeting's folder stays: {e}");
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// The meeting in `dir` is deleted, but its folder isn't. When the folder can't
+/// be seen either, a network disk may have gone away with the meeting on it.
+fn only_folder_left(dir: &Path) -> bool {
+    dir.is_dir() && matches!(dir.join(MEETING_FILE).try_exists(), Ok(false))
+}
+
 /// Total size of the files under `path`.
 pub fn dir_size(path: &Path) -> u64 {
     entries(path).map(|e| entry_size(&e)).sum()
@@ -316,6 +362,89 @@ mod tests {
         );
         fs::write(dir.path().join("audio.m4a"), b"x").unwrap();
         assert_eq!(audio_name(dir.path(), "video.webm"), "audio (2).m4a");
+    }
+
+    #[test]
+    fn deletes_a_meeting_with_all_it_holds() {
+        let library = tempfile::tempdir().unwrap();
+        let dir = library.path().join("2026/call");
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        for file in [MEETING_FILE, "video.mp4", "notes/email.md"] {
+            fs::write(dir.join(file), "x").unwrap();
+        }
+        delete_permanently(&dir).unwrap();
+        assert!(!dir.exists());
+        assert!(library.path().join("2026").is_dir());
+        assert!(delete_permanently(&dir).is_err());
+    }
+
+    /// Folders without write permission stand for files that can't be deleted.
+    /// Root could, so there is nothing to see then.
+    #[cfg(unix)]
+    #[test]
+    fn a_meeting_that_can_not_be_deleted_whole_stays_in_the_library() {
+        use std::os::unix::fs::PermissionsExt;
+        let allow = |dir: &Path, mode| {
+            fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let library = tempfile::tempdir().unwrap();
+        // The disk lists files in an order of its own. With several names,
+        // `meeting.json` comes before one of them, where it must not go first.
+        for name in ["notes", "assets", "tracks", "raw", "a", "z"] {
+            let dir = library.path().join("2026").join(name);
+            let locked = dir.join(name);
+            fs::create_dir_all(&locked).unwrap();
+            fs::write(dir.join(MEETING_FILE), "x").unwrap();
+            fs::write(locked.join("file"), "x").unwrap();
+            allow(&locked, 0o500);
+            let deleted = delete_permanently(&dir);
+            if deleted.is_ok() {
+                return;
+            }
+            assert!(dir.join(MEETING_FILE).is_file(), "{name}");
+            allow(&locked, 0o700);
+            delete_permanently(&dir).unwrap();
+            assert!(!dir.exists());
+        }
+
+        // Only the folder itself stays: the meeting is gone all the same.
+        let year = library.path().join("2025");
+        let dir = year.join("call");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(MEETING_FILE), "x").unwrap();
+        allow(&year, 0o500);
+        let deleted = delete_permanently(&dir);
+        allow(&year, 0o700);
+        deleted.unwrap();
+        assert!(!dir.join(MEETING_FILE).exists());
+    }
+
+    #[test]
+    fn a_folder_that_went_away_does_not_pass_for_a_deleted_meeting() {
+        let library = tempfile::tempdir().unwrap();
+        let dir = library.path().join("2026/call");
+        assert!(!only_folder_left(&dir), "the disk is gone");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(only_folder_left(&dir));
+        fs::write(dir.join(MEETING_FILE), "x").unwrap();
+        assert!(!only_folder_left(&dir));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_deletes_what_a_linked_folder_leads_to() {
+        let library = tempfile::tempdir().unwrap();
+        let elsewhere = library.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        for file in [MEETING_FILE, "video.mp4"] {
+            fs::write(elsewhere.join(file), "x").unwrap();
+        }
+        let link = library.path().join("link");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert!(delete_permanently(&link).is_err());
+        assert!(link.is_symlink());
+        assert!(elsewhere.join("video.mp4").is_file());
+        assert!(elsewhere.join(MEETING_FILE).is_file());
     }
 
     #[test]

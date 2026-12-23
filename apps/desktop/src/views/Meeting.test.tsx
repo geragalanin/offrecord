@@ -103,12 +103,13 @@ async function open(now: MeetingDetail, before?: MeetingDetail, found?: string) 
     await client.invalidateQueries({ queryKey: keys.meeting("m") });
   }
   answer = now;
+  const back = vi.fn();
   render(
     <QueryClientProvider client={client}>
       <MeetingView
         id="m"
         found={found}
-        router={{ go() {}, back() {} } as unknown as Router}
+        router={{ go() {}, back } as unknown as Router}
         info={info}
         tab="notes"
         onTab={() => {}}
@@ -117,6 +118,7 @@ async function open(now: MeetingDetail, before?: MeetingDetail, found?: string) 
   );
   await waitFor(() => expect(client.isFetching()).toBe(0));
   await settle();
+  return { back };
 }
 const kind = () => screen.getByLabelText("Kind of notes").textContent;
 
@@ -146,6 +148,91 @@ it("gives the focus back to the menu that a dialog came from", async () => {
   fireEvent.click(screen.getByText("Cancel"));
   await settle();
   expect(document.activeElement).toBe(more);
+});
+
+const choose = async (item: RegExp) => {
+  fireEvent.keyDown(screen.getByLabelText("More"), { key: "Enter" });
+  await settle();
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+  await settle();
+};
+const press = async (button: string) => {
+  fireEvent.click(screen.getByRole("button", { name: button }));
+  await settle();
+};
+const called = (command: string) => invoke.mock.calls.filter(([c]) => c === command).length;
+
+/** Answers `command` with what `results` has for it at that moment. */
+const answerWith = (results: Record<string, () => unknown>) => {
+  const usual = invoke.getMockImplementation();
+  invoke.mockImplementation(async (command: string) =>
+    results[command] ? results[command]() : usual?.(command),
+  );
+};
+const dialog = () => screen.queryByRole("dialog")?.textContent;
+const permanently = () => screen.getByRole<HTMLButtonElement>("button", { name: /permanently/ });
+
+it("moves a meeting to the Trash and leaves its page", async () => {
+  answerWith({ delete_meeting: () => "in_trash" });
+  const { back } = await open(meeting([]));
+  await choose(/Move to Trash/);
+  await press("Move to Trash");
+  expect(dialog()).toBeUndefined();
+  expect(back).toHaveBeenCalledTimes(1);
+  expect(called("delete_meeting_permanently")).toBe(0);
+});
+
+it("offers to delete permanently what the Trash can't take", async () => {
+  const results: Record<string, () => unknown> = {
+    delete_meeting: () => "does_not_fit",
+    delete_meeting_permanently: () => {
+      throw "Could not delete the meeting: in use";
+    },
+  };
+  answerWith(results);
+  const { back } = await open(meeting([]));
+  await choose(/Move to Trash/);
+  await press("Move to Trash");
+  expect(dialog()).toContain("doesn't fit in the Trash");
+  // The second click of a double click lands on the button's place.
+  expect(permanently().disabled).toBe(true);
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  await press("Cancel");
+  expect(dialog()).toBeUndefined();
+
+  // Asks anew the next time.
+  results.delete_meeting = () => "no_trash";
+  await choose(/Move to Trash/);
+  expect(dialog()).toContain("You can restore it");
+  await press("Move to Trash");
+  expect(dialog()).toContain("has no Trash");
+  await waitFor(() => expect(permanently().disabled).toBe(false), { timeout: 5_000 });
+  expect(called("delete_meeting_permanently")).toBe(0);
+  await press("Delete permanently");
+  expect(dialog()).toContain("in use");
+  expect(back).not.toHaveBeenCalled();
+
+  results.delete_meeting_permanently = () => null;
+  await press("Delete permanently");
+  expect(dialog()).toBeUndefined();
+  expect(back).toHaveBeenCalledTimes(1);
+});
+
+it("stays on another page that opened while the meeting was being deleted", async () => {
+  let finish = (_: string) => {};
+  answerWith({
+    delete_meeting: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  const { back } = await open(meeting([]));
+  await choose(/Move to Trash/);
+  await press("Move to Trash");
+  cleanup();
+  finish("in_trash");
+  await settle();
+  expect(back).not.toHaveBeenCalled();
 });
 
 it("names the notes that are written again with the new names", async () => {

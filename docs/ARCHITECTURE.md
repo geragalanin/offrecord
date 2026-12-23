@@ -14,6 +14,7 @@ model provider, using the user's own API keys.
 | Native host (`crates/offrecord-host`) | Rust | Spawned by Chrome via native messaging; writes chunks to the staging folder with acknowledgements |
 | Capture (`crates/offrecord-capture`) | Rust, Core Audio and ScreenCaptureKit (macOS) | Notices calls in desktop apps (Zoom, Teams, Webex, Slack) and records them into the same staging format |
 | Core (`crates/offrecord-core`) | Rust | Paths, config, `meeting.json`, staging (`SessionWriter`), finalization, library scan/import, SQLite index, tags, ffmpeg, extension protocol, native host registration, keychain, providers, attribution, templates, usage, storage |
+| Trash (`crates/offrecord-trash`) | Rust, `NSFileManager`, GIO, the Windows Shell | Moves meetings and videos to the system Trash, and says when a disk has none |
 | MCP server (`crates/offrecord-mcp`) | Rust, `rmcp` | Stdio MCP server over the index and library files: reads meetings, changes nothing but tags |
 | CLI (`crates/offrecord-cli`) | Rust | Developer entry point to run the pipeline without the UI |
 | Protocol (`packages/protocol`) | TypeScript | Versioned extension ↔ host messages (mirrored by Rust types in core) |
@@ -716,10 +717,11 @@ The extension never writes the choice back: the app owns `config.json`, and a
 second writer (the host) would race the app's own saves.
 
 All macOS code (Core Audio, AVFoundation, AppKit through `objc2`) is in
-`crates/offrecord-capture/src/macos/`. The workspace forbids `unsafe`;
-`offrecord-capture` is the one crate that allows it, for `src/macos/` and one
-`pre_exec` that hands ffmpeg the video pipe. Other platforms compile stubs
-that report "not supported", so the workspace builds everywhere.
+`crates/offrecord-capture/src/macos/`. The workspace forbids `unsafe`. Two
+crates allow it: `offrecord-capture`, for `src/macos/` and one `pre_exec` that
+hands ffmpeg the video pipe, and `offrecord-trash`, for `src/windows.rs` alone
+(see "The Trash"). On other platforms `offrecord-capture` compiles stubs that
+report "not supported", so the workspace builds everywhere.
 
 ## Library feedback while recording and processing
 
@@ -1548,6 +1550,45 @@ time it was added, when that is later than its date: a call from last year
 imported today keeps its video as long as one recorded today, rather than
 losing it at the next automatic run. The meeting is marked busy
 meanwhile, so no transcription reads a file that is being replaced.
+
+### The Trash
+
+**Move to Trash** sends a meeting's whole folder to the system Trash through
+`crates/offrecord-trash`: `NSFileManager` on macOS, GIO on Linux, the Shell's
+Recycle Bin on Windows.
+
+- **It never deletes.** What the Trash can't take stays where it is, and the
+  answer says why: the disk has no Trash (most network folders on macOS and
+  Windows, shared memory on Linux, a Recycle Bin the user turned off), it is
+  too big for the Recycle Bin (or its path is too long), or anything else, such
+  as a file in use.
+- **Then the user decides.** In the first two cases trying again can't help, so
+  the app offers to delete the meeting permanently and says that nothing
+  brings it back (`delete_meeting_permanently`). Otherwise a library on a
+  network drive would keep every meeting forever. Other errors are only shown:
+  the Trash may well take the meeting a minute later. The button for it works
+  only after a second, because it takes the place of **Move to Trash** and a
+  double click must not reach it. **Keep audio only** doesn't offer this: it
+  says that the video is still in the meeting's folder.
+- **Only this meeting, and whole.** The folder has to say in `meeting.json`
+  that it is the meeting (the index can be behind when folders were renamed
+  outside the app). The meeting is marked busy meanwhile, so no job starts on it
+  and no update restarts the app. Deleting permanently refuses a folder that is
+  a link, since its files are somewhere else, and deletes `meeting.json` last,
+  so a meeting that can't be deleted whole stays in the library, where the user
+  can try again.
+- **Our own code, not a crate.** The `trash` crate did this until its author
+  archived it (5.4.2, December 2026). No crate that is maintained and used was
+  there to replace it, and the one that came closest deletes for good what
+  Windows can't recycle. macOS and Linux need a single safe call to libraries
+  the app has anyway. Windows needs COM, hence `unsafe` in a crate of its own,
+  where the exception covers one small file.
+- **`ITransferSource::RecycleItem`** on Windows, because it can only recycle.
+  The better known `IFileOperation::DeleteItem` deletes from a network folder
+  without a question.
+- **GIO never copies between disks**, unlike the `trash` crate: a disk where
+  it can't make a Trash counts as having none, as in the file managers.
+- **NSFileManager, not Finder** on macOS: see "Hardened runtime".
 
 ## Menu bar
 

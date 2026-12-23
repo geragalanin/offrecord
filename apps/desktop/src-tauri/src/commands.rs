@@ -11,11 +11,12 @@ use offrecord_core::note_files;
 use offrecord_core::pipeline;
 use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
-use offrecord_core::storage::{MeetingSize, meeting_size};
+use offrecord_core::storage::{self, MeetingSize, meeting_size};
 use offrecord_core::templates::{self, DEFAULT_TEMPLATE, Template};
 use offrecord_core::time::{self, Timestamp};
 use offrecord_core::transcript::Transcript;
 use offrecord_core::{naming, paths, relocate, secrets, speakers, stt, tags};
+use offrecord_trash::{TrashError, move_to_trash};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -918,37 +919,89 @@ pub fn delete_tag(app: AppHandle, tag: String) -> CmdResult<usize> {
     retag_library(&app, &tag, None)
 }
 
-#[tauri::command]
-pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<()> {
-    let state = app.state::<AppState>();
-    if state.busy.lock().expect("lock").contains_key(&id) {
-        return Err("Wait until processing finishes.".into());
-    }
-    let dir = meeting_dir(&state, &id)?;
-    move_to_trash(&dir).map_err(|e| format!("Could not move to the Trash: {e}"))?;
-    let _ = std::fs::remove_dir_all(naming::review_frames_dir(&id));
-    let conn = state.index.lock().expect("index lock");
-    index::remove_meeting(&conn, &id).map_err(err)?;
-    drop(conn);
-    changed(&app, None);
-    Ok(())
+/// What came of moving a meeting to the Trash.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Deleted {
+    InTrash,
+    /// It is still there: the disk has no Trash. The UI offers to delete it
+    /// permanently, as for `DoesNotFit`.
+    NoTrash,
+    DoesNotFit,
 }
 
-/// Moves a file or folder to the Trash with NSFileManager. The trash crate's
-/// default asks Finder through Apple Events, which a notarized app (hardened
-/// runtime) may not send without another entitlement and an "Offrecord wants
-/// to control Finder" prompt. The price: Finder offers no Put Back for it.
-pub(crate) fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
-    #[cfg(target_os = "macos")]
-    let trash = {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        let mut trash = trash::TrashContext::new();
-        trash.set_delete_method(DeleteMethod::NsFileManager);
-        trash
-    };
-    #[cfg(not(target_os = "macos"))]
-    let trash = trash::TrashContext::new();
-    trash.delete(path)
+#[tauri::command(async)]
+pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<Deleted> {
+    match with_meeting_reserved(&app, &id, move_to_trash)? {
+        Ok(()) => Ok(Deleted::InTrash),
+        Err(TrashError::NoTrash) => Ok(Deleted::NoTrash),
+        Err(TrashError::DoesNotFit) => Ok(Deleted::DoesNotFit),
+        Err(e) => Err(format!("Could not move to the Trash: {e}")),
+    }
+}
+
+/// Deletes a meeting the Trash can't take. Only for a user who was told that
+/// nothing brings it back and said yes.
+#[tauri::command(async)]
+pub fn delete_meeting_permanently(app: AppHandle, id: String) -> CmdResult<()> {
+    with_meeting_reserved(&app, &id, storage::delete_permanently)?
+        .map_err(|e| format!("Could not delete the meeting: {e}"))
+}
+
+/// Runs `delete` on the meeting's folder. Until it is done nothing else starts
+/// on the meeting, the library doesn't move and no update restarts the app.
+fn with_meeting_reserved<E>(
+    app: &AppHandle,
+    id: &str,
+    delete: impl FnOnce(&Path) -> Result<(), E>,
+) -> CmdResult<Result<(), E>> {
+    let state = app.state::<AppState>();
+    let _using = state
+        .library_use
+        .try_read()
+        .map_err(|_| "Wait until the library has moved.")?;
+    if !state.start_work(id, Work::Deleting) {
+        return Err("Wait until processing finishes.".into());
+    }
+    let done = meeting_dir(&state, id)
+        .and_then(|dir| own_folder(&dir, id))
+        .map(|dir| {
+            let deleted = delete(&dir);
+            if deleted.is_err() {
+                // What is left of it.
+                state.reindex(&dir);
+            }
+            deleted
+        });
+    state.busy.lock().expect("busy lock").remove(id);
+    if matches!(done, Ok(Ok(()))) {
+        forget_meeting(app, id)?;
+    } else {
+        // A page opened meanwhile would go on showing the meeting as busy.
+        changed(app, Some(id.to_string()));
+    }
+    done
+}
+
+/// The meeting's folder: `dir`, or where the meeting is now if folders were
+/// renamed outside the app and the index is a few seconds behind. Only one
+/// whose `meeting.json` has this id.
+fn own_folder(dir: &Path, id: &str) -> CmdResult<PathBuf> {
+    let dir = Meeting::whereabouts(dir, id).map_err(err)?;
+    match Meeting::load(&dir) {
+        Ok(m) if m.id == id => Ok(dir),
+        Ok(_) => Err("This meeting no longer exists.".into()),
+        Err(e) => Err(format!("Could not read the meeting: {e}")),
+    }
+}
+
+/// Removes what the app keeps about a meeting outside its folder.
+fn forget_meeting(app: &AppHandle, id: &str) -> CmdResult<()> {
+    let _ = std::fs::remove_dir_all(naming::review_frames_dir(id));
+    let state = app.state::<AppState>();
+    index::remove_meeting(&state.index.lock().expect("index lock"), id).map_err(err)?;
+    changed(app, None);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1246,6 +1299,7 @@ pub fn set_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use offrecord_core::meeting::Source;
 
     #[test]
     fn null_in_a_settings_patch_is_a_choice() {
@@ -1259,5 +1313,33 @@ mod tests {
         assert_eq!(patch.transcription_language, Some(Some("ru".into())));
         assert_eq!(patch.summary_provider, None, "left as it is");
         assert_eq!(patch.summary_fallback, Some(false));
+    }
+
+    #[test]
+    fn deletes_only_a_folder_that_names_the_meeting() {
+        let library = tempfile::tempdir().unwrap();
+        let year = library.path().join("2026");
+        let add = |name: &str| {
+            let dir = year.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let meeting = Meeting::new(name, Source::Imported, Timestamp::now());
+            meeting.save(&dir).unwrap();
+            (dir, meeting.id)
+        };
+        let (first, first_id) = add("first");
+        let (second, second_id) = add("second");
+        assert_eq!(own_folder(&first, &first_id).unwrap(), first);
+
+        // Swapped outside the app: the index still has the old places.
+        let aside = year.join("aside");
+        std::fs::rename(&first, &aside).unwrap();
+        std::fs::rename(&second, &first).unwrap();
+        std::fs::rename(&aside, &second).unwrap();
+        assert_eq!(own_folder(&first, &first_id).unwrap(), second);
+        assert_eq!(own_folder(&second, &second_id).unwrap(), first);
+
+        assert!(own_folder(&first, "another").is_err());
+        std::fs::write(second.join("meeting.json"), "{").unwrap();
+        assert!(own_folder(&second, &first_id).is_err());
     }
 }

@@ -253,6 +253,8 @@ pub fn run() {
             commands::agent_extension_file,
             storage::audio_only_estimate,
             storage::keep_audio_only,
+            storage::trash_left_videos,
+            storage::delete_left_videos_permanently,
             storage::storage_summary,
             storage::keep_audio_only_older_than,
             storage::set_auto_audio_only,

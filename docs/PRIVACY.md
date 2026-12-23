@@ -15,9 +15,10 @@ Offrecord has no servers and no telemetry.
   folder, until you apply the review or remove the video.
 - Deleted meetings, and videos removed by **Keep audio only**, go to the
   system Trash, so they stay on your computer until you empty it. When the
-  Trash can't take a meeting (many network drives have none), Offrecord asks
-  before it deletes the meeting permanently, and a video stays in the meeting's
-  folder. Notes you delete are gone at once.
+  Trash can't take a meeting or a video (many network drives have none),
+  Offrecord asks before it deletes it permanently. Until you say yes, the video
+  stays in the meeting's folder, also after the automatic rule kept only the
+  audio. Notes you delete are gone at once.
 
 ## What leaves your computer
 

@@ -56,6 +56,7 @@ const meeting = (notes: NotesVersion[], facts: object = {}, again?: NotesFrom) =
     },
     dir: "",
     size: { total_bytes: 1, video_bytes: 0 },
+    left_video: null,
     transcript: {
       segments: [{ speaker: "s1", start_ms: 0, end_ms: 9_000, text: "Hi" }],
     },
@@ -216,6 +217,92 @@ it("offers to delete permanently what the Trash can't take", async () => {
   await press("Delete permanently");
   expect(dialog()).toBeUndefined();
   expect(back).toHaveBeenCalledTimes(1);
+});
+
+const MB = 1_000_000;
+const args = (command: string) =>
+  invoke.mock.calls.filter(([c]) => c === command).map(([, a]) => a);
+const gone = (removed_bytes: number) => ({
+  removed: 1,
+  removed_bytes,
+  refused: [],
+  failed: 0,
+  error: null,
+});
+const inUse = { removed: 0, removed_bytes: 0, refused: [], failed: 1, error: "It is in use." };
+
+it("offers to delete a video that can't go to the Trash once its audio is kept", async () => {
+  const kept = { video_bytes: 900 * MB, audio_bytes: 20 * MB, video: "no_trash", error: null };
+  const results: Record<string, () => unknown> = {
+    audio_only_estimate: () => ({ video_bytes: 900 * MB, audio_bytes: 20 * MB }),
+    keep_audio_only: () => kept,
+    delete_left_videos_permanently: () => gone(900 * MB),
+  };
+  answerWith(results);
+  await open(meeting([]));
+  await choose(/Keep audio only/);
+  await press("Keep audio only");
+  expect(dialog()).toContain("The audio is saved. The disk with this meeting has no Trash.");
+  expect(dialog()).toContain("900 MB");
+  // The second click of a double click lands on the button's place.
+  expect(permanently().disabled).toBe(true);
+  expect(document.activeElement?.textContent).toBe("Keep video");
+  await press("Keep video");
+  expect(dialog()).toBeUndefined();
+  expect(screen.getByText(/is still in the meeting's folder/)).toBeTruthy();
+  expect(called("delete_left_videos_permanently")).toBe(0);
+
+  await choose(/Keep audio only/);
+  await press("Keep audio only");
+  await waitFor(() => expect(permanently().disabled).toBe(false), { timeout: 5_000 });
+  await press("Delete permanently");
+  expect(dialog()).toBeUndefined();
+  expect(args("delete_left_videos_permanently")).toEqual([{ ids: ["m"] }]);
+  expect(screen.getByText(/Kept the audio .* and deleted the video/)).toBeTruthy();
+  cleanup();
+
+  // Another reason may pass: nothing to ask.
+  results.keep_audio_only = () => ({ ...kept, video: null, error: "It is in use." });
+  await open(meeting([]));
+  await choose(/Keep audio only/);
+  await press("Keep audio only");
+  expect(dialog()).toBeUndefined();
+  expect(screen.getByText(/could not be moved to the Trash \(It is in use\)\./)).toBeTruthy();
+});
+
+it("deletes a video left in the folder, permanently only after a second question", async () => {
+  await open(meeting([]));
+  fireEvent.keyDown(screen.getByLabelText("More"), { key: "Enter" });
+  await settle();
+  expect(screen.queryByRole("menuitem", { name: /Delete video/ })).toBeNull();
+  cleanup();
+
+  const results: Record<string, () => unknown> = { trash_left_videos: () => inUse };
+  answerWith(results);
+  const audio = { media: { kind: "audio", file: "a.m4a" } };
+  const removed = { video_removed: { at: at(2), file: "v.mp4", bytes: 900 * MB } };
+  const left = { left_video: { id: "m", bytes: 900 * MB } };
+  await open({ ...meeting([], { ...audio, ...removed }), ...left });
+  expect(screen.getByText("Video still in folder")).toBeTruthy();
+  await choose(/Delete video/);
+  await press("Move to Trash");
+  expect(dialog()).toContain("Could not move the video to the Trash: It is in use.");
+
+  const refused = [{ id: "m", why: "does_not_fit" }];
+  results.trash_left_videos = () => ({ ...inUse, refused, failed: 0, error: null });
+  await press("Move to Trash");
+  expect(dialog()).toContain("Delete this video permanently?");
+  expect(dialog()).toContain("doesn't fit in the Trash");
+  await waitFor(() => expect(permanently().disabled).toBe(false), { timeout: 5_000 });
+  expect(called("delete_left_videos_permanently")).toBe(0);
+
+  results.delete_left_videos_permanently = () => inUse;
+  await press("Delete permanently");
+  expect(dialog()).toContain("Could not delete the video: It is in use.");
+  results.delete_left_videos_permanently = () => gone(900 * MB);
+  await press("Delete permanently");
+  expect(dialog()).toBeUndefined();
+  expect(screen.getByText("Deleted 1 video (900 MB).")).toBeTruthy();
 });
 
 it("stays on another page that opened while the meeting was being deleted", async () => {

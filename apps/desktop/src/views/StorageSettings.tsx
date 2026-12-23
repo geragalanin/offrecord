@@ -1,13 +1,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
-import { AudioLines } from "lucide-react";
+import { AudioLines, VideoOff } from "lucide-react";
 import { useEffect, useState } from "react";
+import { LeftVideosDialog } from "../components/TrashDialog";
 import { Button, Dialog, Field, Notice, Select, Spinner, Switch } from "../components/ui";
 import {
   type AudioOnlyDone,
   type AudioOnlyProgress,
   api,
   errorText,
+  type LeftVideo,
   type StorageView,
 } from "../lib/api";
 import { keys, useAppInfo } from "../lib/data";
@@ -39,13 +41,18 @@ function Tile({ label, value, hint }: { label: string; value: string; hint?: str
 function doneText(r: AudioOnlyDone): string {
   const parts: string[] = [];
   if (r.converted) {
+    parts.push(`Kept only the audio of ${recordings(r.converted)}.`);
+  }
+  if (r.trashed_bytes) {
     parts.push(
-      `Kept only the audio of ${recordings(r.converted)}. ${formatBytes(r.trashed_bytes)} of video went to the Trash; empty it to free the space.`,
+      `${formatBytes(r.trashed_bytes)} of video went to the Trash; empty it to free the space.`,
     );
   }
   if (r.not_trashed) {
     parts.push(
-      `${r.not_trashed === 1 ? "One video" : `${r.not_trashed} videos`} could not be moved to the Trash and stayed in the meeting folders.`,
+      r.not_trashed === 1
+        ? "One video could not be moved to the Trash and stayed in its meeting's folder. To delete it, use Leftover videos above."
+        : `${r.not_trashed} videos could not be moved to the Trash and stayed in the meeting folders. To delete them, use Leftover videos above.`,
     );
   }
   if (r.failed) {
@@ -62,6 +69,8 @@ export function StorageSettings() {
   const [confirm, setConfirm] = useState<"now" | "auto" | null>(null);
   /** Another period was chosen, and the rule doesn't know yet. */
   const [changed, setChanged] = useState(false);
+  /** Leftover videos the user is asked about. */
+  const [removing, setRemoving] = useState<LeftVideo[] | null>(null);
   const [progress, setProgress] = useState<AudioOnlyProgress | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -123,6 +132,8 @@ export function StorageSettings() {
   }
 
   const usage = view.usage;
+  const left = usage?.left_videos ?? [];
+  const leftBytes = left.reduce((sum, v) => sum + v.bytes, 0);
   const running = view.running || progress != null;
   const auto = view.auto_days != null;
 
@@ -240,6 +251,21 @@ export function StorageSettings() {
               label="Keep audio only automatically"
             />
           </Field>
+          {left.length ? (
+            <Field
+              label="Leftover videos"
+              hint={
+                left.length === 1
+                  ? `The Trash didn't take 1 video (${formatBytes(leftBytes)}). Its meeting has the audio, but the video is still in the folder.`
+                  : `The Trash didn't take ${left.length} videos (${formatBytes(leftBytes)}). Their meetings have the audio, but the videos are still in the folders.`
+              }
+            >
+              <Button disabled={running} onClick={() => setRemoving(left)}>
+                <VideoOff className="h-3.5 w-3.5" />
+                {left.length === 1 ? "Delete video…" : "Delete videos…"}
+              </Button>
+            </Field>
+          ) : null}
         </div>
 
         {running ? (
@@ -286,6 +312,17 @@ export function StorageSettings() {
       >
         <p className="text-[13px] text-fg-muted">The space is freed once you empty the Trash.</p>
       </Dialog>
+      <LeftVideosDialog
+        videos={removing}
+        onClose={() => {
+          setRemoving(null);
+          refresh();
+        }}
+        onDone={(text) => {
+          setError(null);
+          setResult(text);
+        }}
+      />
     </div>
   );
 }

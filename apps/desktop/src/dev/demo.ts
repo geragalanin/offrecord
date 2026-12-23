@@ -368,6 +368,7 @@ function detail(c: MeetingCard): MeetingDetail {
     },
     dir: `/Users/you/Offrecord/${c.title}`,
     size: { total_bytes: 268_000_000, video_bytes: 231_000_000 },
+    left_video: null,
     media_path: `/Users/you/Offrecord/${c.title}/video.mp4`,
     transcript: { language: "en", ...stt, segments: conversation(duration) },
     notes: [{ ...llm, at: when, template: "general-notes", markdown: notes, main: true }],

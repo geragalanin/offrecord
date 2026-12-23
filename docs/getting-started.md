@@ -331,8 +331,14 @@ To delete a meeting, choose **Move to Trash** in the same menu: the whole
 folder goes to the Trash, and you can restore it from there. A library on a
 network drive often has no Trash, and on Windows a long video can be too big
 for the Recycle Bin. Then Offrecord asks whether to delete the meeting
-permanently, and nothing brings it back after that. A video that **Keep audio
-only** can't move to the Trash stays in the meeting's folder; delete it there.
+permanently, and nothing brings it back after that.
+
+**Keep audio only** asks the same about a video that can't go to the Trash. If
+you keep the video, or the app kept only the audio of many recordings at once,
+it stays in the meeting's folder and goes on taking space. To delete it later,
+choose **Delete video** in the meeting's **⋯** menu, or delete all such videos
+under **Leftover videos** in **Settings → Storage**. Offrecord never deletes a
+video permanently without asking you.
 
 ## 13. Use your meetings in AI agents
 

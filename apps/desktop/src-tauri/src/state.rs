@@ -29,7 +29,7 @@ pub enum Work {
     WritingNotes {
         from: Option<NotesFrom>,
     },
-    /// The video is replaced by its audio.
+    /// The video is replaced by its audio, or one left from that is removed.
     KeepingAudio,
     /// It goes to the Trash or is deleted permanently.
     Deleting,

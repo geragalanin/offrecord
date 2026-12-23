@@ -1551,6 +1551,18 @@ imported today keeps its video as long as one recorded today, rather than
 losing it at the next automatic run. The meeting is marked busy
 meanwhile, so no transcription reads a file that is being replaced.
 
+A video that the Trash doesn't take stays in the meeting's folder, although
+the meeting no longer uses it. Nothing extra is recorded about that: a meeting
+has a leftover video while the file that `video_removed` names is still there
+(`storage::left_video`), so one that the user deletes by hand, or puts back
+from the Trash, is seen for what it is. Since the app may delete this file for
+good, `meeting.json` alone is not enough: the name has to be that of a plain
+file in the folder, not a path or a link, the file has to be the size the video
+had, and the meeting's audio has to be there in another file. Without the audio
+the video is the only recording left, and the app doesn't offer to delete it.
+Leftover videos count as video in the sizes above. "The Trash" below says how
+the user gets rid of them.
+
 ### The Trash
 
 **Move to Trash** sends a meeting's whole folder to the system Trash through
@@ -1568,8 +1580,19 @@ Recycle Bin on Windows.
   network drive would keep every meeting forever. Other errors are only shown:
   the Trash may well take the meeting a minute later. The button for it works
   only after a second, because it takes the place of **Move to Trash** and a
-  double click must not reach it. **Keep audio only** doesn't offer this: it
-  says that the video is still in the meeting's folder.
+  double click must not reach it (`TrashDialog` in the UI, the same for
+  meetings and videos).
+- **Videos the same way.** **Keep audio only** saves the audio first and then
+  asks about the video the Trash can't take. Whoever keeps it sees **Video still
+  in folder** on the meeting's page and finds **Delete video** in its **⋯** menu.
+  **Settings → Storage** offers it for all leftover videos at once. Both try the
+  Trash again before they offer to delete permanently: the file may have been in
+  use, or the library may have moved to a disk that has a Trash. Only the videos
+  the user was asked about are deleted, by the ids of their meetings, because an
+  automatic run can leave more while the question is open.
+- **Never without an answer.** Keeping audio only for many recordings, by hand
+  or automatically, deletes nothing permanently. It leaves the videos and
+  Settings → Storage shows them.
 - **Only this meeting, and whole.** The folder has to say in `meeting.json`
   that it is the meeting (the index can be behind when folders were renamed
   outside the app). The meeting is marked busy meanwhile, so no job starts on it

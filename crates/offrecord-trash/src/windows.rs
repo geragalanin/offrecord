@@ -15,9 +15,10 @@ use std::thread;
 
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{
-    BHID_Transfer, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
-    COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_PATH_TOO_LONG,
-    COPYENGINE_E_RECYCLE_SIZE_TOO_BIG, COPYENGINE_E_REQUIRES_ELEVATION,
+    BHID_Transfer, COPYENGINE_E_ACCESS_DENIED_DEST, COPYENGINE_E_ACCESS_DENIED_SRC,
+    COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, COPYENGINE_E_RECYCLE_FORCE_NUKE,
+    COPYENGINE_E_RECYCLE_PATH_TOO_LONG, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG,
+    COPYENGINE_E_REQUIRES_ELEVATION, COPYENGINE_E_SHARING_VIOLATION_DEST,
     COPYENGINE_E_SHARING_VIOLATION_SRC, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource,
     KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, TSF_NORMAL,
 };
@@ -78,8 +79,13 @@ fn reason(e: &Error) -> TrashError {
         COPYENGINE_E_RECYCLE_SIZE_TOO_BIG | COPYENGINE_E_RECYCLE_PATH_TOO_LONG => {
             return TrashError::DoesNotFit;
         }
-        COPYENGINE_E_SHARING_VIOLATION_SRC => "another program is using it".into(),
-        COPYENGINE_E_ACCESS_DENIED_SRC | COPYENGINE_E_REQUIRES_ELEVATION => {
+        // For an open file inside a folder Windows names the destination.
+        COPYENGINE_E_SHARING_VIOLATION_SRC | COPYENGINE_E_SHARING_VIOLATION_DEST => {
+            "another program is using it".into()
+        }
+        COPYENGINE_E_ACCESS_DENIED_SRC
+        | COPYENGINE_E_ACCESS_DENIED_DEST
+        | COPYENGINE_E_REQUIRES_ELEVATION => {
             "Windows doesn't allow it, or another program is using it".into()
         }
         // The Shell's own codes have no text, or that of another part of

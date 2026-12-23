@@ -229,13 +229,18 @@ pub fn delete_permanently(dir: &Path) -> io::Result<()> {
         }
     }
     match fs::remove_dir_all(dir) {
-        // The meeting is gone, only its empty folder isn't.
-        Err(e) if matches!(dir.join(MEETING_FILE).try_exists(), Ok(false)) => {
+        Err(e) if only_folder_left(dir) => {
             tracing::warn!(dir = %dir.display(), "a deleted meeting's folder stays: {e}");
             Ok(())
         }
         result => result,
     }
+}
+
+/// The meeting in `dir` is deleted, but its folder isn't. When the folder can't
+/// be seen either, a network disk may have gone away with the meeting on it.
+fn only_folder_left(dir: &Path) -> bool {
+    dir.is_dir() && matches!(dir.join(MEETING_FILE).try_exists(), Ok(false))
 }
 
 /// Total size of the files under `path`.
@@ -412,6 +417,17 @@ mod tests {
         allow(&year, 0o700);
         deleted.unwrap();
         assert!(!dir.join(MEETING_FILE).exists());
+    }
+
+    #[test]
+    fn a_folder_that_went_away_does_not_pass_for_a_deleted_meeting() {
+        let library = tempfile::tempdir().unwrap();
+        let dir = library.path().join("2026/call");
+        assert!(!only_folder_left(&dir), "the disk is gone");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(only_folder_left(&dir));
+        fs::write(dir.join(MEETING_FILE), "x").unwrap();
+        assert!(!only_folder_left(&dir));
     }
 
     #[cfg(unix)]

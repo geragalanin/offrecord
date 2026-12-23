@@ -128,6 +128,13 @@ impl AppState {
         true
     }
 
+    /// A meeting is being deleted. Other work starts again after a restart;
+    /// this would leave half a meeting.
+    pub fn deleting(&self) -> bool {
+        let busy = self.busy.lock().expect("busy lock");
+        busy.values().any(|work| *work == Work::Deleting)
+    }
+
     /// Re-indexes one meeting folder.
     pub fn reindex(&self, dir: &std::path::Path) {
         let mut conn = self.index.lock().expect("index lock");

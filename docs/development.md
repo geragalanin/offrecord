@@ -92,8 +92,8 @@ and saving a template work; `?notes=failed` makes writing fail, and
 `?notes=stale` shows notes older than the transcript.
 `?trash=none|big` is a library without a Trash, or with a meeting too big for
 it, to see what **Move to Trash** offers then.
-`?work=transcribing|reading_names|writing_notes|keeping_audio` shows the app
-at work on that meeting.
+`?work=transcribing|reading_names|writing_notes|keeping_audio|deleting` shows
+the app at work on that meeting.
 Design review: onboarding has names waiting for review (**Names to
 review** in the sidebar opens it, with drawn frames, and **Apply** works):
 two names, a merge, a speaker who is two people, and two the video doesn't

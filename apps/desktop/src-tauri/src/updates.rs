@@ -371,6 +371,9 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     if app.state::<AppState>().changing_library() {
         return Err("Offrecord can restart after the library has moved.".into());
     }
+    if app.state::<AppState>().deleting() {
+        return Err("Offrecord can restart after the meeting is deleted.".into());
+    }
     let (update, bytes) = {
         let updates = app.state::<Updates>();
         let mut inner = updates.lock();

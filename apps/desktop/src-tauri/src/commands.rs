@@ -932,12 +932,8 @@ pub enum Deleted {
 
 #[tauri::command(async)]
 pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<Deleted> {
-    let (_, moved) = with_meeting_reserved(&app, &id, move_to_trash)?;
-    match moved {
-        Ok(()) => {
-            forget_meeting(&app, &id)?;
-            Ok(Deleted::InTrash)
-        }
+    match with_meeting_reserved(&app, &id, move_to_trash)? {
+        Ok(()) => Ok(Deleted::InTrash),
         Err(TrashError::NoTrash) => Ok(Deleted::NoTrash),
         Err(TrashError::DoesNotFit) => Ok(Deleted::DoesNotFit),
         Err(e) => Err(format!("Could not move to the Trash: {e}")),
@@ -948,23 +944,17 @@ pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<Deleted> {
 /// nothing brings it back and said yes.
 #[tauri::command(async)]
 pub fn delete_meeting_permanently(app: AppHandle, id: String) -> CmdResult<()> {
-    let (dir, deleted) = with_meeting_reserved(&app, &id, storage::delete_permanently)?;
-    if let Err(e) = deleted {
-        // What is left of it.
-        app.state::<AppState>().reindex(&dir);
-        changed(&app, Some(id));
-        return Err(format!("Could not delete the meeting: {e}"));
-    }
-    forget_meeting(&app, &id)
+    with_meeting_reserved(&app, &id, storage::delete_permanently)?
+        .map_err(|e| format!("Could not delete the meeting: {e}"))
 }
 
 /// Runs `delete` on the meeting's folder. Until it is done nothing else starts
 /// on the meeting, the library doesn't move and no update restarts the app.
-fn with_meeting_reserved<T>(
+fn with_meeting_reserved<E>(
     app: &AppHandle,
     id: &str,
-    delete: impl FnOnce(&Path) -> T,
-) -> CmdResult<(PathBuf, T)> {
+    delete: impl FnOnce(&Path) -> Result<(), E>,
+) -> CmdResult<Result<(), E>> {
     let state = app.state::<AppState>();
     let _using = state
         .library_use
@@ -973,20 +963,36 @@ fn with_meeting_reserved<T>(
     if !state.start_work(id, Work::Deleting) {
         return Err("Wait until processing finishes.".into());
     }
-    let done = own_folder(&state, id).map(|dir| {
-        let result = delete(&dir);
-        (dir, result)
-    });
+    let done = meeting_dir(&state, id)
+        .and_then(|dir| own_folder(&dir, id))
+        .map(|dir| {
+            let deleted = delete(&dir);
+            if deleted.is_err() {
+                // What is left of it.
+                state.reindex(&dir);
+            }
+            deleted
+        });
     state.busy.lock().expect("busy lock").remove(id);
+    if matches!(done, Ok(Ok(()))) {
+        forget_meeting(app, id)?;
+    } else {
+        // A page opened meanwhile would go on showing the meeting as busy.
+        changed(app, Some(id.to_string()));
+    }
     done
 }
 
-/// The meeting's folder, only if `meeting.json` there says so: the index can
-/// be a few seconds behind when folders are renamed outside the app.
-fn own_folder(state: &AppState, id: &str) -> CmdResult<PathBuf> {
-    let dir = Meeting::whereabouts(&meeting_dir(state, id)?, id).map_err(err)?;
-    Meeting::load(&dir).map_err(err)?;
-    Ok(dir)
+/// The meeting's folder: `dir`, or where the meeting is now if folders were
+/// renamed outside the app and the index is a few seconds behind. Only one
+/// whose `meeting.json` has this id.
+fn own_folder(dir: &Path, id: &str) -> CmdResult<PathBuf> {
+    let dir = Meeting::whereabouts(dir, id).map_err(err)?;
+    match Meeting::load(&dir) {
+        Ok(m) if m.id == id => Ok(dir),
+        Ok(_) => Err("This meeting no longer exists.".into()),
+        Err(e) => Err(format!("Could not read the meeting: {e}")),
+    }
 }
 
 /// Removes what the app keeps about a meeting outside its folder.
@@ -1293,6 +1299,7 @@ pub fn set_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use offrecord_core::meeting::Source;
 
     #[test]
     fn null_in_a_settings_patch_is_a_choice() {
@@ -1306,5 +1313,33 @@ mod tests {
         assert_eq!(patch.transcription_language, Some(Some("ru".into())));
         assert_eq!(patch.summary_provider, None, "left as it is");
         assert_eq!(patch.summary_fallback, Some(false));
+    }
+
+    #[test]
+    fn deletes_only_a_folder_that_names_the_meeting() {
+        let library = tempfile::tempdir().unwrap();
+        let year = library.path().join("2026");
+        let add = |name: &str| {
+            let dir = year.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let meeting = Meeting::new(name, Source::Imported, Timestamp::now());
+            meeting.save(&dir).unwrap();
+            (dir, meeting.id)
+        };
+        let (first, first_id) = add("first");
+        let (second, second_id) = add("second");
+        assert_eq!(own_folder(&first, &first_id).unwrap(), first);
+
+        // Swapped outside the app: the index still has the old places.
+        let aside = year.join("aside");
+        std::fs::rename(&first, &aside).unwrap();
+        std::fs::rename(&second, &first).unwrap();
+        std::fs::rename(&aside, &second).unwrap();
+        assert_eq!(own_folder(&first, &first_id).unwrap(), second);
+        assert_eq!(own_folder(&second, &second_id).unwrap(), first);
+
+        assert!(own_folder(&first, "another").is_err());
+        std::fs::write(second.join("meeting.json"), "{").unwrap();
+        assert!(own_folder(&second, &first_id).is_err());
     }
 }

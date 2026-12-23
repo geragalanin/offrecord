@@ -1560,7 +1560,8 @@ Recycle Bin on Windows.
 - **It never deletes.** What the Trash can't take stays where it is, and the
   answer says why: the disk has no Trash (most network folders on macOS and
   Windows, shared memory on Linux, a Recycle Bin the user turned off), it is
-  too big for the Recycle Bin, or anything else, such as a file in use.
+  too big for the Recycle Bin (or its path is too long), or anything else, such
+  as a file in use.
 - **Then the user decides.** In the first two cases trying again can't help, so
   the app offers to delete the meeting permanently and says that nothing
   brings it back (`delete_meeting_permanently`). Otherwise a library on a
@@ -1571,11 +1572,11 @@ Recycle Bin on Windows.
   says that the video is still in the meeting's folder.
 - **Only this meeting, and whole.** The folder has to say in `meeting.json`
   that it is the meeting (the index can be behind when folders were renamed
-  outside the app), and a folder that is a link is refused, since its files are
-  somewhere else. The meeting is marked busy meanwhile, so no job starts on it
-  and no update restarts the app. `meeting.json` is deleted last, so a meeting
-  that can't be deleted whole stays in the library, where the user can try
-  again.
+  outside the app). The meeting is marked busy meanwhile, so no job starts on it
+  and no update restarts the app. Deleting permanently refuses a folder that is
+  a link, since its files are somewhere else, and deletes `meeting.json` last,
+  so a meeting that can't be deleted whole stays in the library, where the user
+  can try again.
 - **Our own code, not a crate.** The `trash` crate did this until its author
   archived it (5.4.2, December 2026). No crate that is maintained and used was
   there to replace it, and the one that came closest deletes for good what

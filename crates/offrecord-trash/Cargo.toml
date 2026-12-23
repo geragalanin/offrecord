@@ -1,0 +1,33 @@
+[package]
+name = "offrecord-trash"
+description = "Moves recordings to the system Trash and never deletes them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# The workspace forbids `unsafe_code`. Windows offers its Recycle Bin only
+# through COM, so `src/windows.rs` is an exception, and only that file: it
+# allows for itself what is denied here, and every block says why it is sound.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "FoundationErrors", "NSError", "NSFileManager", "NSString", "NSURL"] }
+
+# The version that Tauri's GTK crates use: Cargo allows only one that links GIO.
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }

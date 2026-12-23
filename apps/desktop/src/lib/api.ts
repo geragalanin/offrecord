@@ -471,7 +471,9 @@ export const api = {
   /** The review's frames, as data URLs. */
   namesReviewFrames: (id: string) =>
     invoke<{ file: string; url: string }[]>("names_review_frames", { id }),
-  deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
+  deleteMeeting: (id: string) => invoke<Deleted>("delete_meeting", { id }),
+  /** Only once the user knows that nothing brings it back. */
+  deleteMeetingPermanently: (id: string) => invoke<void>("delete_meeting_permanently", { id }),
   /** Returns the tag as saved, in the library's spelling if it has one. */
   addMeetingTag: (id: string, tag: string) => invoke<string>("add_meeting_tag", { id, tag }),
   removeMeetingTag: (id: string, tag: string) => invoke<void>("remove_meeting_tag", { id, tag }),
@@ -541,6 +543,10 @@ export interface Waveform {
   /** 0..1, evenly spread over the duration. */
   peaks: number[];
 }
+
+/** What came of moving a meeting to the Trash. Unless it is `in_trash`, it is
+ * still in the library, because the Trash can't take it. */
+export type Deleted = "in_trash" | "no_trash" | "too_big";
 
 export interface AudioOnlyEstimate {
   video_bytes: number;

@@ -108,7 +108,7 @@ fn move_into(folder: &Path, bundle: &Path) -> Result<PathBuf, String> {
         .status();
     if moved.exists() {
         // As Finder's Replace: the copy already there goes to the Trash.
-        if let Err(e) = crate::commands::move_to_trash(&moved) {
+        if let Err(e) = offrecord_trash::move_to_trash(&moved) {
             let _ = std::fs::remove_dir_all(&copying);
             return Err(format!(
                 "The Offrecord already in Applications can't go to the Trash ({e})"

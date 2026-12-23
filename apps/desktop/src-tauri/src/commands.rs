@@ -11,11 +11,12 @@ use offrecord_core::note_files;
 use offrecord_core::pipeline;
 use offrecord_core::providers::{self, PROVIDERS};
 use offrecord_core::staging::{SessionState, list_sessions};
-use offrecord_core::storage::{MeetingSize, meeting_size};
+use offrecord_core::storage::{self, MeetingSize, meeting_size};
 use offrecord_core::templates::{self, DEFAULT_TEMPLATE, Template};
 use offrecord_core::time::{self, Timestamp};
 use offrecord_core::transcript::Transcript;
 use offrecord_core::{naming, paths, relocate, secrets, speakers, stt, tags};
+use offrecord_trash::{TrashError, move_to_trash};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -918,37 +919,64 @@ pub fn delete_tag(app: AppHandle, tag: String) -> CmdResult<usize> {
     retag_library(&app, &tag, None)
 }
 
-#[tauri::command]
-pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<()> {
-    let state = app.state::<AppState>();
-    if state.busy.lock().expect("lock").contains_key(&id) {
-        return Err("Wait until processing finishes.".into());
-    }
-    let dir = meeting_dir(&state, &id)?;
-    move_to_trash(&dir).map_err(|e| format!("Could not move to the Trash: {e}"))?;
-    let _ = std::fs::remove_dir_all(naming::review_frames_dir(&id));
-    let conn = state.index.lock().expect("index lock");
-    index::remove_meeting(&conn, &id).map_err(err)?;
-    drop(conn);
-    changed(&app, None);
-    Ok(())
+/// What came of moving a meeting to the Trash.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Deleted {
+    InTrash,
+    /// It is still there: the disk has no Trash. The UI offers to delete it
+    /// permanently, as for `TooBig`.
+    NoTrash,
+    TooBig,
 }
 
-/// Moves a file or folder to the Trash with NSFileManager. The trash crate's
-/// default asks Finder through Apple Events, which a notarized app (hardened
-/// runtime) may not send without another entitlement and an "Offrecord wants
-/// to control Finder" prompt. The price: Finder offers no Put Back for it.
-pub(crate) fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
-    #[cfg(target_os = "macos")]
-    let trash = {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        let mut trash = trash::TrashContext::new();
-        trash.set_delete_method(DeleteMethod::NsFileManager);
-        trash
-    };
-    #[cfg(not(target_os = "macos"))]
-    let trash = trash::TrashContext::new();
-    trash.delete(path)
+#[tauri::command(async)]
+pub fn delete_meeting(app: AppHandle, id: String) -> CmdResult<Deleted> {
+    let state = app.state::<AppState>();
+    match move_to_trash(&idle_meeting_dir(&state, &id)?) {
+        Ok(()) => {
+            forget_meeting(&app, &id)?;
+            Ok(Deleted::InTrash)
+        }
+        Err(TrashError::NoTrash) => Ok(Deleted::NoTrash),
+        Err(TrashError::TooBig) => Ok(Deleted::TooBig),
+        Err(e) => Err(format!("Could not move to the Trash: {e}")),
+    }
+}
+
+/// Deletes a meeting the Trash can't take. Only for a user who was told that
+/// nothing brings it back and said yes.
+#[tauri::command(async)]
+pub fn delete_meeting_permanently(app: AppHandle, id: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let _using = state
+        .library_use
+        .try_read()
+        .map_err(|_| "Wait until the library has moved.")?;
+    let dir = idle_meeting_dir(&state, &id)?;
+    if let Err(e) = storage::delete_permanently(&dir) {
+        // What is left of it.
+        state.reindex(&dir);
+        changed(&app, Some(id));
+        return Err(format!("Could not delete all of it: {e}"));
+    }
+    forget_meeting(&app, &id)
+}
+
+fn idle_meeting_dir(state: &AppState, id: &str) -> CmdResult<PathBuf> {
+    if state.busy.lock().expect("lock").contains_key(id) {
+        return Err("Wait until processing finishes.".into());
+    }
+    meeting_dir(state, id)
+}
+
+/// Removes what the app keeps about a meeting outside its folder.
+fn forget_meeting(app: &AppHandle, id: &str) -> CmdResult<()> {
+    let _ = std::fs::remove_dir_all(naming::review_frames_dir(id));
+    let state = app.state::<AppState>();
+    index::remove_meeting(&state.index.lock().expect("index lock"), id).map_err(err)?;
+    changed(app, None);
+    Ok(())
 }
 
 #[tauri::command]

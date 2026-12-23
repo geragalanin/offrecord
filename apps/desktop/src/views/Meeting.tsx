@@ -43,6 +43,7 @@ import {
   type AudioOnlyEstimate,
   api,
   type ChosenBy,
+  type Deleted,
   errorText,
   type KeptAudio,
   type MeetingDetail,
@@ -164,6 +165,67 @@ function KeepAudioOnlyDialog({
           {error}
         </Notice>
       ) : null}
+    </Dialog>
+  );
+}
+
+/** For a meeting that the Trash can't take: `why` is null while there is none. */
+function DeletePermanentlyDialog({
+  meetingId,
+  why,
+  onClose,
+  onDone,
+}: {
+  meetingId: string;
+  why: Exclude<Deleted, "in_trash"> | null;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+
+  const close = () => {
+    setError(null);
+    onClose();
+  };
+  const run = async () => {
+    setRunning(true);
+    setError(null);
+    try {
+      await api.deleteMeetingPermanently(meetingId);
+      close();
+      onDone();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={why !== null}
+      onOpenChange={(open) => {
+        if (!open && !running) close();
+      }}
+      title="Delete this meeting permanently?"
+      description={`${
+        why === "too_big"
+          ? "The meeting is too big for the Trash."
+          : "The disk with this meeting has no Trash."
+      } The recording, transcript and notes will be deleted right away, and you can't restore them.`}
+      footer={
+        <>
+          <Button onClick={close} disabled={running}>
+            Cancel
+          </Button>
+          <Button variant="danger" loading={running} onClick={() => void run()}>
+            {running ? "Deleting…" : "Delete permanently"}
+          </Button>
+        </>
+      }
+    >
+      {error ? <Notice tone="danger">{error}</Notice> : null}
     </Dialog>
   );
 }
@@ -1521,6 +1583,7 @@ export function MeetingView({
   const [renaming, setRenaming] = useState<SpeakerRow | null>(null);
   const [merging, setMerging] = useState<SpeakerRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [notTrashed, setNotTrashed] = useState<Exclude<Deleted, "in_trash"> | null>(null);
   const [confirmAudioOnly, setConfirmAudioOnly] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInfo, setActionInfo] = useState<string | null>(null);
@@ -1847,8 +1910,9 @@ export function MeetingView({
               onClick={async () => {
                 setConfirmDelete(false);
                 try {
-                  await api.deleteMeeting(meeting.id);
-                  router.back();
+                  const deleted = await api.deleteMeeting(meeting.id);
+                  if (deleted === "in_trash") router.back();
+                  else setNotTrashed(deleted);
                 } catch (e) {
                   setActionError(errorText(e));
                 }
@@ -1858,6 +1922,12 @@ export function MeetingView({
             </Button>
           </>
         }
+      />
+      <DeletePermanentlyDialog
+        meetingId={meeting.id}
+        why={notTrashed}
+        onClose={() => setNotTrashed(null)}
+        onDone={() => router.back()}
       />
     </>
   );

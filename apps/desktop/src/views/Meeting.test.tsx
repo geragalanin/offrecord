@@ -103,12 +103,13 @@ async function open(now: MeetingDetail, before?: MeetingDetail, found?: string) 
     await client.invalidateQueries({ queryKey: keys.meeting("m") });
   }
   answer = now;
+  const back = vi.fn();
   render(
     <QueryClientProvider client={client}>
       <MeetingView
         id="m"
         found={found}
-        router={{ go() {}, back() {} } as unknown as Router}
+        router={{ go() {}, back } as unknown as Router}
         info={info}
         tab="notes"
         onTab={() => {}}
@@ -117,6 +118,7 @@ async function open(now: MeetingDetail, before?: MeetingDetail, found?: string) 
   );
   await waitFor(() => expect(client.isFetching()).toBe(0));
   await settle();
+  return { back };
 }
 const kind = () => screen.getByLabelText("Kind of notes").textContent;
 
@@ -146,6 +148,55 @@ it("gives the focus back to the menu that a dialog came from", async () => {
   fireEvent.click(screen.getByText("Cancel"));
   await settle();
   expect(document.activeElement).toBe(more);
+});
+
+const choose = async (item: RegExp) => {
+  fireEvent.keyDown(screen.getByLabelText("More"), { key: "Enter" });
+  await settle();
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+  await settle();
+};
+const press = async (button: string) => {
+  fireEvent.click(screen.getByRole("button", { name: button }));
+  await settle();
+};
+const called = (command: string) => invoke.mock.calls.filter(([c]) => c === command).length;
+
+it("offers to delete a meeting permanently only when the Trash can't take it", async () => {
+  const results: Record<string, () => unknown> = { delete_meeting: () => "in_trash" };
+  const usual = invoke.getMockImplementation();
+  invoke.mockImplementation(async (command: string) =>
+    results[command] ? results[command]() : usual?.(command),
+  );
+  const { back } = await open(meeting([]));
+  await choose(/Move to Trash/);
+  await press("Move to Trash");
+  expect(back).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  results.delete_meeting = () => "too_big";
+  await choose(/Move to Trash/);
+  await press("Move to Trash");
+  expect(screen.getByRole("dialog").textContent).toContain("too big for the Trash");
+  await press("Cancel");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(called("delete_meeting_permanently")).toBe(0);
+
+  results.delete_meeting = () => "no_trash";
+  results.delete_meeting_permanently = () => {
+    throw "Could not delete all of it: in use";
+  };
+  await choose(/Move to Trash/);
+  await press("Move to Trash");
+  expect(screen.getByRole("dialog").textContent).toContain("has no Trash");
+  await press("Delete permanently");
+  expect(screen.getByRole("dialog").textContent).toContain("in use");
+  expect(back).toHaveBeenCalledTimes(1);
+
+  results.delete_meeting_permanently = () => null;
+  await press("Delete permanently");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(back).toHaveBeenCalledTimes(2);
 });
 
 it("names the notes that are written again with the new names", async () => {

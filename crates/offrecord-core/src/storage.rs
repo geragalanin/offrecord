@@ -9,13 +9,14 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::ffmpeg::{Ffmpeg, FfmpegError};
 use crate::index;
-use crate::meeting::{Media, MediaKind, Meeting, VideoRemoved};
+use crate::meeting::{MEETING_FILE, Media, MediaKind, Meeting, VideoRemoved};
 use crate::time::Timestamp;
 
 /// Bitrate used when the video's sound is not AAC and has to be re-encoded.
@@ -36,7 +37,7 @@ pub enum AudioOnlyError {
     #[error(transparent)]
     Ffmpeg(#[from] FfmpegError),
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 }
 
 /// What keeping audio only would change, before doing it.
@@ -197,6 +198,32 @@ pub fn keep_audio_only(ff: &Ffmpeg, dir: &Path) -> Result<Converted, AudioOnlyEr
     })
 }
 
+/// Deletes a meeting's folder for good. `meeting.json` goes last: when a file
+/// can't be deleted, the meeting stays in the library and the user can try
+/// again.
+pub fn delete_permanently(dir: &Path) -> io::Result<()> {
+    let delete = |entry: &fs::DirEntry| {
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        }
+    };
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == MEETING_FILE {
+            continue;
+        }
+        match delete(&entry) {
+            // On network and exFAT disks macOS keeps a file's attributes in
+            // `._name` next to it, and deletes both when one is deleted.
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    fs::remove_dir_all(dir)
+}
+
 /// Total size of the files under `path`.
 pub fn dir_size(path: &Path) -> u64 {
     entries(path).map(|e| entry_size(&e)).sum()
@@ -316,6 +343,44 @@ mod tests {
         );
         fs::write(dir.path().join("audio.m4a"), b"x").unwrap();
         assert_eq!(audio_name(dir.path(), "video.webm"), "audio (2).m4a");
+    }
+
+    #[test]
+    fn deletes_a_meeting_with_all_it_holds() {
+        let library = tempfile::tempdir().unwrap();
+        let dir = library.path().join("2026/call");
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        for file in [MEETING_FILE, "video.mp4", "notes/email.md"] {
+            fs::write(dir.join(file), "x").unwrap();
+        }
+        delete_permanently(&dir).unwrap();
+        assert!(!dir.exists());
+        assert!(library.path().join("2026").is_dir());
+        assert!(delete_permanently(&dir).is_err());
+    }
+
+    /// A folder without write permission stands for a file that can't be
+    /// deleted: root could, so there is nothing to see then.
+    #[cfg(unix)]
+    #[test]
+    fn a_meeting_that_can_not_be_deleted_whole_stays_in_the_library() {
+        use std::os::unix::fs::PermissionsExt;
+        let library = tempfile::tempdir().unwrap();
+        let dir = library.path().join("2026/call");
+        let notes = dir.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(dir.join(MEETING_FILE), "x").unwrap();
+        fs::write(notes.join("email.md"), "x").unwrap();
+        let allow = |mode| fs::set_permissions(&notes, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o500);
+        let deleted = delete_permanently(&dir);
+        if deleted.is_ok() {
+            return;
+        }
+        assert!(dir.join(MEETING_FILE).is_file());
+        allow(0o700);
+        delete_permanently(&dir).unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

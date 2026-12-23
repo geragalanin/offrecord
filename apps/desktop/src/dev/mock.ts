@@ -1191,6 +1191,15 @@ function addTag(tags: string[], tag: string): string[] {
 /** `?broken`: files don't play, and the last one of an import fails. */
 const broken = new URLSearchParams(location.search).has("broken");
 
+/** `?trash=none|big`: there is no Trash for the meetings, or they don't fit. */
+const trash = new URLSearchParams(location.search).get("trash");
+
+function deleteMeeting(id: unknown) {
+  const at = cards.findIndex((c) => c.id === id);
+  if (at >= 0) cards.splice(at, 1);
+  void emit("library-changed", { id: null });
+}
+
 /** Goes through the files as the backend does, a few seconds for each. */
 async function importFiles(paths: string[]): Promise<number> {
   const names = paths.map((path) => path.split("/").pop() ?? path);
@@ -1379,6 +1388,12 @@ export function install() {
       case "summarize":
         writeNotes(a.from as NotesFrom);
         return null;
+      case "delete_meeting":
+        if (trash) return trash === "big" ? "too_big" : "no_trash";
+        deleteMeeting(a.id);
+        return "in_trash";
+      case "delete_meeting_permanently":
+        return new Promise((r) => setTimeout(r, 1_500)).then(() => deleteMeeting(a.id));
       case "delete_notes":
         deleteNotes(String(a.at));
         return null;
